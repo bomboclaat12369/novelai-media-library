@@ -7,7 +7,8 @@ async function fixture(custom={}){
  const photo={id:'photo',name:'Photo.png',path:'/source/Photo.png',media_type:'image',sources:['first'],sets:[],quarantined:false,discarded:false};
  const state={job:'job',scope:'fixture',collections:[{id:'job',name:'Fixture',roots:['/source']}],posts:[{id:'first',label:'Post 1',count:1,remaining:1,kind:'folder',status:'pending'},{id:'second',label:'Post 2',count:1,remaining:1,kind:'folder',status:'pending'}],sets:[],up_next:[],later_count:0,category_catalog:{categories:[],character_id:'owner'},state:{revision:1,selection:[],new_name:'',new_colors:[],new_categories:[]},images:2,indexed:2,unresolved:0,unassigned_count:2,unsorted_count:0,discarded_count:0,progress:{running:false,done:2,total:2},inventory_complete:true};
  Object.assign(state,custom.state||{});const photos=custom.photos||[photo];
- const code=fs.readFileSync(path.join(repo,'duplicate-review/organizer.html'),'utf8').replaceAll('__TOKEN__','fixture').replace('__ORGANIZER_WORKFLOW__',fs.readFileSync(path.join(repo,'duplicate-review/missing-files.js'),'utf8')+'\n'+fs.readFileSync(path.join(repo,'duplicate-review/organizer-workflow.js'),'utf8')+'\n'+fs.readFileSync(path.join(repo,'duplicate-review/organizer-search.js'),'utf8')).replace('__ORGANIZER_SESSION__',fs.readFileSync(path.join(repo,'duplicate-review/organizer-session.js'),'utf8')).replace('__UPDATER__','');
+ const scripts=names=>names.map(name=>fs.readFileSync(path.join(repo,'duplicate-review',name+'.js'),'utf8')).join('\n');
+ const code=fs.readFileSync(path.join(repo,'duplicate-review/organizer.html'),'utf8').replaceAll('__TOKEN__','fixture').replace('__ORGANIZER_WORKFLOW__',scripts(['missing-files','organizer-workflow','organizer-search'])).replace('__ORGANIZER_SESSION__',scripts(['organizer-session','organizer-commit','organizer-selection','organizer-set-decisions'])).replace('__UPDATER__','');
  const vc=new VirtualConsole();vc.on('jsdomError',e=>{if(!e.message.includes('Not implemented:'))errors.push(e.message)});
  const dom=new JSDOM(code,{url:'http://127.0.0.1:8844/organizer',runScripts:'dangerously',pretendToBeVisual:true,virtualConsole:vc,beforeParse(w){
  w.HTMLDialogElement.prototype.showModal=function(){this.open=true};w.HTMLDialogElement.prototype.close=function(){this.open=false;this.dispatchEvent(new w.Event('close'))};w.HTMLElement.prototype.scrollIntoView=function(){};w.ResizeObserver=class{observe(){}disconnect(){}};
@@ -18,7 +19,7 @@ async function fixture(custom={}){
   data={label:kind==='up_next'?'Up next':kind==='imports'?'Individual import queue':state.posts.find(p=>p.id===id)?.label||state.sets.find(s=>s.id===id)?.name,total:ids.length,offset,ids,images:ids.slice(offset,offset+60).map(id=>photos.find(p=>p.id===id)||photo),job:'job'};
   if(!query.peek)state.state.view={kind,id,offset,order:query.order};
  }
- else if(route==='draft'){state.state.selection=body.ids;state.state.new_name=body.new_name;data={ok:true};}
+ else if(route==='draft'){state.state.selection=body.ids;state.state.new_name=body.new_name;data={saved:true};}
  else if(route==='pin'){state.up_next=body.pinned?['photo']:[];state.state.revision++;}
  else if(route==='post'){state.posts.find(p=>p.id===body.id).status=body.status;state.later_count=state.posts.filter(p=>p.status==='deferred').length;state.state.revision++;}
  else if(route==='related')data={images:[],posts:[],sets:[],total:0};
@@ -37,6 +38,30 @@ test('organizer stars do not change selection and Later moves to the next active
 });
 test('organizer transfer preview blocks Apply when source issues are present',async()=>{
  const f=await fixture();try{f.d.getElementById('applyDrafts').click();await ready(()=>f.d.getElementById('transferDialog').open);const dialog=f.d.getElementById('transferDialog');assert.ok(dialog.textContent.includes('Source file missing'));assert.ok([...dialog.querySelectorAll('button')].find(b=>b.textContent==='Apply changes').disabled);assert.ok(!f.calls.some(c=>c.route==='transfer-apply'));assert.deepEqual(f.errors,[]);
+ }finally{f.dom.window.close()}
+});
+
+test('recently updated orders Sets and the destination chooser without changing the selected destination',async()=>{
+ const sets=[
+  {id:'older',name:'Alpha draft',recent_updated:1760000000.000150},
+  {id:'library',name:'Beta Library Set',library_id:'saved-id',recent_updated:1760000000.000250},
+  {id:'newer',name:'Zulu draft',recent_updated:1760000000.000370},
+ ].map(set=>({...set,members:[],count:0}));
+ const f=await fixture({state:{sets}});
+ try{
+  const sort=f.d.getElementById('setSort'),target=f.d.getElementById('target');
+  const options=()=>[...target.options].map(option=>option.value);
+  f.d.getElementById('setsTab').click();
+  target.value='library';
+  target.dispatchEvent(new f.dom.window.Event('change',{bubbles:true}));
+  assert.deepEqual(options(),['','older','library','newer']);
+  sort.value='updatedDesc';
+  sort.dispatchEvent(new f.dom.window.Event('change',{bubbles:true}));
+  assert.equal(sort.selectedOptions[0].textContent,'Recently updated');
+  assert.deepEqual([...f.d.querySelectorAll('#postList .post strong')].map(row=>row.textContent),['Zulu draft','Beta Library Set','Alpha draft']);
+  assert.deepEqual(options(),['','newer','library','older']);
+  assert.equal(target.value,'library');
+  assert.deepEqual(f.errors,[]);
  }finally{f.dom.window.close()}
 });
 
@@ -203,7 +228,7 @@ test('failed import preview stays visible and can be retried without applying an
  const f=await fixture({route(route){if(route==='transfer-preview'&&++attempts===1)throw Error('Import preview: the companion closed the connection.');}});
  try{
   f.d.getElementById('applyDrafts').click();await ready(()=>f.d.getElementById('transferDialog').textContent.includes('Retry preview'));
-  const dialog=f.d.getElementById('transferDialog');assert.ok(dialog.open);assert.match(dialog.textContent,/companion closed the connection/);
+  const dialog=f.d.getElementById('transferDialog');assert.ok(dialog.open);assert.match(dialog.textContent,/Workbench did not respond/);
   [...dialog.querySelectorAll('button')].find(b=>b.textContent==='Retry preview').click();
   await ready(()=>dialog.textContent.includes('Source file missing'));assert.equal(attempts,2);
   assert.ok(!f.calls.some(c=>['transfer-import','transfer-apply'].includes(c.route)));assert.deepEqual(f.errors,[]);

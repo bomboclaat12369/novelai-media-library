@@ -1,14 +1,47 @@
-import copy,json,sys,tempfile
+import copy,json,os,subprocess,sys,tempfile
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from test_organizer import fixture,add_instagram
 from app import make_server
 with tempfile.TemporaryDirectory() as temp:
     engine,bulk,org,ids=fixture(temp)
-    if any(flag in sys.argv for flag in ('--auto-sets','--likely-sets','--split-sets','--source-post')):
+    if any(flag in sys.argv for flag in ('--auto-sets','--likely-sets','--split-sets','--source-post','--selection-review')):
         def offline(*args,**kwargs):raise ValueError('Offline test library.')
         engine.library.request=offline
     add_instagram(bulk,ids)
+    selection_info={}
+    if '--selection-review' in sys.argv:
+        from shutil import copy2
+        from engine import sha256,stat_key
+        from test_organizer_evidence import add_large_post
+        add_large_post(bulk,ids,count=65)
+        # Start with two conflicting Set memberships and a genuinely cold selection page.
+        org.mutate('save',{'job':'fixture-job','revision':0,'name':'Other shoot','ids':[ids[6]]})
+        original=bulk.current
+        bulk.current=copy.deepcopy(original)
+        other=Path(temp)/'another-collection';other.mkdir()
+        source=bulk.current['source_catalog'][ids[2]]
+        source['path']=str(copy2(source['path'],other/'another-copy.jpg'))
+        bulk.current['id']='other-job'
+        bulk.current['config']['roots']=[str(other)]
+        bulk.current.pop('collection_id',None);bulk.current.pop('organizer_scope',None)
+        bulk.persist()
+        bulk.activate(original['id'])
+        clip=Path(temp)/'clip.mp4';clip.write_bytes(b'Disposable test clip')
+        digest=sha256(clip);video='video:'+digest
+        frame=bulk.current['source_catalog'][ids[4]]['path']
+        origin={'key':'post:clip','kind':'folder','label':'Disposable clip','path':str(clip)}
+        row={'id':video,'sha':digest,'path':str(clip),'stamp':stat_key(clip),'media_type':'video',
+             'analysis_sha':sha256(Path(frame)),'matching_frame_path':frame,'frame_seconds':5,
+             'sources':{origin['key']:origin},'origins':[origin],'copies':[],'existing_sets':[]}
+        with org.db() as db:
+            db.execute('INSERT INTO video_references VALUES (?,?,?)',(org.scope,digest,json.dumps(row)))
+        def verify_desktop_open(command):
+            opened=command if isinstance(command,str) else command[-1]
+            if Path(opened)!=clip:raise AssertionError('Opened a different file than the disposable clip.')
+        if os.name=='nt':os.startfile=verify_desktop_open
+        else:subprocess.Popen=verify_desktop_open
+        selection_info={'video':video}
     if '--split-sets' in sys.argv:
         from test_split_sets import seed_legacy
         seed_legacy(org,ids)
@@ -44,13 +77,13 @@ with tempfile.TemporaryDirectory() as temp:
         org.bound=None;org.bind()
         org.mutate('save',{'job':'alice-job','revision':0,'name':'Alice Shoot','ids':[ids[3]]})
         bulk.activate('fixture-job')
-    info={}
+    info=selection_info
     if '--source-post' in sys.argv:
         from test_source_navigation import browser_inventory
         info=browser_inventory(bulk,org,ids)
     server=make_server(engine)
     print(json.dumps({'url':f'http://127.0.0.1:{server.server_port}/organizer','ids':ids,**info}),flush=True)
-    if '--source-post' in sys.argv:
+    if '--source-post' in sys.argv or '--selection-review' in sys.argv:
         import threading
         worker=threading.Thread(target=server.serve_forever)
         worker.start()

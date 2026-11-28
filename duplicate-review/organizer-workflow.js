@@ -119,6 +119,7 @@ async function showTransfer(plan){
    await refresh();if(view)await open(currentKind,currentId,offset,false);
    const outcomes=Object.values(result.individuals||{}),review=outcomes.filter(i=>i.destination==='review').length;
    transferDialog.replaceChildren(el('h2','Import complete'),el('p',outcomes.length+' individual images processed · '+result.sets+' sets applied.'));
+   if(result.unchanged_sets)transferDialog.append(el('p',result.unchanged_sets+' sets already up to date.'));
    if(review)transferDialog.append(el('p',review+' images are in the library’s persistent Rapid Review queue. Select this girl in the library and choose Resume Rapid Review for crops, categories, favorites, flags and individual or bulk decisions.'));
    if(result.library_url){const link=el('a','Open Media Library');link.href=result.library_url;link.target='_blank';link.rel='noopener';transferDialog.append(link);}
    transferDialog.append(el('p','Original source files remain in place. A checkpoint was created before applying changes.','muted'),button('Close',()=>transferDialog.close()));
@@ -340,6 +341,7 @@ async function editIndividualImports(owner='',ids=[...selection]){
 let rangeAnchor='';const individualCard=card;
 card=function(i,suggestion=false){const c=individualCard(i,suggestion),pick=c.querySelector('[data-pick]');
  if(pick){pick.title='Select image · Shift-click selects a range on this page';pick.onclick=event=>{
+  if(draftEditsLocked())return;
   if(!suggestion&&event.shiftKey&&view?.images.some(r=>r.id===rangeAnchor)){
    const ids=view.images.filter(r=>!r.quarantined&&!r.discarded).map(r=>r.id),a=ids.indexOf(rangeAnchor),b=ids.indexOf(i.id);
    if(a>=0&&b>=0){for(const id of ids.slice(Math.min(a,b),Math.max(a,b)+1))selection.add(id);updateSelection();return;}
@@ -347,7 +349,7 @@ card=function(i,suggestion=false){const c=individualCard(i,suggestion),pick=c.qu
   rangeAnchor=i.id;toggle(i);
  };}return c;
 };
-const originalQuality=button('Original quality',()=>{const i=images.get(viewerIds[viewerAt]);if(!i||i.media_type==='video')return;$('largeImage').src='/api/organizer/original?'+new URLSearchParams({id:i.id,token:TOKEN});originalQuality.disabled=true;originalQuality.textContent='Original quality selected';});
+const originalQuality=button('Original quality',()=>{const i=images.get(viewerIds[viewerAt]);if(!i||i.media_type==='video')return;$('largeImage').src='/api/organizer/original?'+new URLSearchParams({id:i.id,token:TOKEN})+selectedViewerParams();originalQuality.disabled=true;originalQuality.textContent='Original quality selected';});
 originalQuality.id='originalQuality';$('viewerOriginal').before(originalQuality);
 const individualViewer=drawViewer;drawViewer=function(){individualViewer();const i=images.get(viewerIds[viewerAt]);originalQuality.disabled=i?.media_type==='video';originalQuality.textContent='Original quality';};
 

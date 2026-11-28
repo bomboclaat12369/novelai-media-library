@@ -33,8 +33,10 @@ async function openManualBrowser(compare=null,historyFirst=false){
  const comparison=el('section');comparison.id='comparisonImages';if(compare)form.before(comparison);
  async function act(row){
   try{if(compare){await showComparison(row);return;}
+   if(draftEditsLocked())return;
    let ids=[row.id],target=kind.value==='sets'?row.id:null;
    if(scope.value==='library'){const attached=await api('attach-library',{job:data.job,character_id:owner,library_instance:result.library_instance,...(kind.value==='sets'?{set_id:row.id}:{media_ids:[row.id]})});ids=attached.ids;target=attached.target;await refresh();}
+   if(draftEditsLocked())return;
    if(kind.value==='sets'){$('target').value=target;targetChanged();}else{for(const id of ids)selection.add(id);await saveDraft();controls();renderCounts();if(view)await open(currentKind,currentId,offset,false);}
    dialog.close();toast(kind.value==='sets'?'Set selected as the destination. Save your selected images when ready.':'Image added to your selection. Name and save a Set when ready.');
   }catch(e){status.textContent=e.message;}

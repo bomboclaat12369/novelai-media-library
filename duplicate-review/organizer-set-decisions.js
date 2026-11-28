@@ -2,20 +2,14 @@
 let applyPendingSetDetails=null;
 (()=>{
  const filter=$('setFilter'),reviewOption=new Option('Sets under review','under_review');
+ const sort=$('setSort');
+ sort.querySelector('[value="updatedDesc"]').textContent='Recently updated';
+ const byName=(a,b)=>a.name.localeCompare(b.name,undefined,{numeric:true,sensitivity:'base'});
+ const byRecent=(a,b)=>(b.recent_updated||0)-(a.recent_updated||0)||byName(a,b);
  filter.add(reviewOption,1);
  if(localStorage.getItem('organizer-setFilter')==='under_review')filter.value='under_review';
 
- const saveHeld=button('Save for review',()=>task(async()=>{
-  const target=$('target').value;
-  const result=await mutate('save',{ids:[...selection],target,hold_for_review:true,
-   name:target?'':$('setName').value,...(target?{}:{colors:draftColors,categories:draftCategories,favorite:draftFavorite})});
-  if(!result)return;
-  $('setName').value='';$('target').value='';targetChanged(false);
-  if(view)await open(currentKind,currentId,offset);
-  await related();
-  toast(result.save_result.saved+' selected images saved in Sets under review.'+
-   (result.save_result.skipped?' '+result.save_result.skipped+' already-assigned photos skipped.':''));
- }));
+ const saveHeld=button('Save for review',()=>task(()=>submitOrganizerSet(true)));
  saveHeld.id='saveForReview';
  saveHeld.title='Keep this shoot together in Workbench until you promote it';
  $('save').after(saveHeld);
@@ -29,7 +23,10 @@ let applyPendingSetDetails=null;
  change.id='setReviewStatus';change.classList.add('hidden');$('editSetColors').before(change);
  const previousControls=controls;
  controls=function(){
-  previousControls();saveHeld.disabled=$('save').disabled;
+  previousControls();
+  const retryHeld=pendingSetSave?.holdForReview;
+  saveHeld.disabled=busy||(!retryHeld&&$('save').disabled)||pendingSetSave?.holdForReview===false;
+  saveHeld.textContent=retryHeld?'Retry Set save':'Save for review';
   const group=currentKind==='set'&&data?.sets.find(g=>g.id===currentId);
   change.classList.toggle('hidden',!group);change.disabled=busy||!view;
   change.textContent=group?.under_review?'Promote to regular Set':'Confirm Set and hold for review';
@@ -38,20 +35,32 @@ let applyPendingSetDetails=null;
  const previousRenderSets=renderSets;
  renderSets=function(target){
   previousRenderSets(target);
-  const held=new Set(data.sets.filter(g=>g.under_review).map(g=>g.id));
-  for(const option of $('target').options)if(held.has(option.value))option.textContent+=' · under review';
+  const destination=$('target'),options=new Map([...destination.options].map(option=>[option.value,option]));
+  const selected=destination.value;
+  const groups=sort.value==='updatedDesc'?data.sets.slice().sort(byRecent):data.sets;
+  for(const group of groups){
+   const option=options.get(group.id);
+   if(!option)continue;
+   if(group.under_review)option.textContent+=' · under review';
+   if(sort.value==='updatedDesc')destination.append(option);
+  }
+  destination.value=selected;
  };
+ sort.addEventListener('change',()=>{if(data)renderSets()});
  const previousFiltered=filtered;
  filtered=function(){
   if(tab!=='sets')return previousFiltered();
-  if(filter.value!=='under_review')return previousFiltered().filter(g=>!g.under_review);
+  if(filter.value!=='under_review'){
+   const rows=previousFiltered().filter(g=>!g.under_review);
+   return sort.value==='updatedDesc'?rows.sort(byRecent):rows;
+  }
   const search=$('search').value.trim().toLowerCase(),mode=$('setSort').value;
   const rows=data.sets.filter(g=>g.under_review&&[g.name,...(g.colors||[])].join(' ').toLowerCase().includes(search));
-  const byName=(a,b)=>a.name.localeCompare(b.name,undefined,{numeric:true,sensitivity:'base'});
   if(mode==='nameAsc'||mode==='nameDesc')rows.sort((a,b)=>(mode==='nameAsc'?1:-1)*byName(a,b));
-  else if(['createdAsc','createdDesc','updatedDesc'].includes(mode)){
-   const field=mode==='updatedDesc'?'updated':'created',direction=mode==='createdAsc'?1:-1;
-   rows.sort((a,b)=>{const x=Number(a[field])||0,y=Number(b[field])||0;return !x||!y?(!!y-!!x)||byName(a,b):direction*(x-y)||byName(a,b)});
+  else if(mode==='updatedDesc')rows.sort(byRecent);
+  else if(['createdAsc','createdDesc'].includes(mode)){
+   const direction=mode==='createdAsc'?1:-1;
+   rows.sort((a,b)=>{const x=Number(a.created)||0,y=Number(b.created)||0;return !x||!y?(!!y-!!x)||byName(a,b):direction*(x-y)||byName(a,b)});
   }
   return rows;
  };
@@ -59,6 +68,7 @@ let applyPendingSetDetails=null;
  const previousRestore=restoreSession;
  restoreSession=function(){
   const ui=previousRestore(),address=new URL(location.href);
+  renderSets();
   if(address.searchParams.get('setList')!=='under_review')return ui;
   $('search').value='';$('setsTab').click();filter.value='under_review';
   filter.dispatchEvent(new Event('change',{bubbles:true}));
@@ -69,7 +79,15 @@ let applyPendingSetDetails=null;
 
  // The same details editor can stage fields for a likely group until approval.
  const originalOpen=openColors,originalSave=$('saveSetColors').onclick;
- openColors=function(target=''){applyPendingSetDetails=null;originalOpen(target)};
+ openColors=function(target=''){
+  applyPendingSetDetails=null;originalOpen(target);
+  const group=target&&data.sets.find(g=>g.id===target);
+  if(group){
+   const format=seconds=>new Date(seconds*1000).toLocaleString();
+   $('setDates').textContent='Created: '+(group.display_created?format(group.display_created):'Not recorded')+
+    (group.recent_updated?' · Last modified: '+format(group.recent_updated):'');
+  }
+ };
  $('colorDetails').addEventListener('close',()=>{applyPendingSetDetails=null});
  $('saveSetColors').onclick=event=>{
   if(!applyPendingSetDetails)return originalSave(event);

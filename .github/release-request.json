@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "id": "translucent-card-and-crop-edge-buttons-2.9.43",
+  "id": "workbench-selected-photos-and-set-recency-2.0.51",
   "components": ["standalone", "runtime", "workbench"],
   "publish": true,
-  "workbench_notes": "Includes the companion update that saves edge-to-edge card positioning for very wide and very tall photos."
+  "workbench_notes": "Review all selected photos across posts, recover your Set selection after a disconnect, and find recently edited Sets in Workbench and Media Library."
 }

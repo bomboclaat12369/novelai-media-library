@@ -193,6 +193,35 @@ class IndividualHTTPTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'reached the Library'):org.mutate('undo',{'job':job,'revision':org.state()['revision']})
         self.assertIn('decision.set_review_status',{e['kind'] for e in org.export()['tracking']['events']})
 
+    def test_skipped_draft_does_not_replay_an_unrelated_acknowledged_set(self):
+        org=self.server.organizer
+        job=self.request('state')['job']
+        owner=self.owner['id']
+        conflict, separate=self.ids[6:8]
+        path=Path(org.catalog[conflict]['path'])
+        existing,_=self.store.import_bytes(path.read_bytes(),path.name,owner,[],{},'image/png')
+        original=self.store.create_set(owner,'Existing assignment',[existing['id']])
+        for name, member in [('Partial Draft',conflict),('Completed Draft',separate)]:
+            org.mutate('save',dict(job=job,revision=org.state()['revision'],ids=[member],name=name))
+        first=self.request('transfer-preview',dict(job=job))
+        self.assertEqual([row['id'] for row in first['conflicts']],[conflict])
+        for row in first['imports']:
+            self.request('transfer-import',dict(job=job,token=first['token'],id=row['id']))
+        receipt=self.request('transfer-apply',dict(job=job,token=first['token'],conflicts='skip'))
+        partial=next(g for g in org.sets().values() if g['name']=='Partial Draft')
+        complete=next(g for g in org.sets().values() if g['name']=='Completed Draft')
+        self.assertTrue(partial['applied_partial'])
+        self.assertFalse(complete['applied_partial'])
+        completed_id=receipt['mapping'][complete['id']]
+        later=copy.deepcopy(self.store.update_set(completed_id,name='Changed in Library',favorite=True,media_ids=[]))
+        repeat=self.request('transfer-preview',dict(job=job))
+        self.assertEqual([row['id'] for row in repeat['conflicts']],[conflict])
+        self.assertEqual({g['id']:g['action'] for g in repeat['sets']},{partial['id']:'update',complete['id']:'unchanged'})
+        again=self.request('transfer-apply',dict(job=job,token=repeat['token'],conflicts='skip'))
+        self.assertEqual((again['sets'],again['unchanged_sets']),(1,1))
+        self.assertEqual(self.store.set_item(completed_id),later)
+        self.assertEqual(self.store.set_item(original['id'])['media_ids'],[existing['id']])
+
     def test_holding_a_move_preserves_previously_imported_memberships(self):
         org=self.server.organizer;job=self.request('state')['job']
         def act(action,**fields):

@@ -147,7 +147,9 @@ class LibraryEditor:
         org = self.org
         fields = {key: copy.deepcopy(saved.get(key)) for key in self.SET_FIELDS}
         # Refresh metadata without replacing pending member additions or removals.
-        org.bulk.current.setdefault('library_sets', {}).setdefault(saved['id'], {'id': saved['id']}).update(fields)
+        dates = {key: saved[key] for key in ('created_at', 'updated_at') if key in saved}
+        dates['recent_updated_at'] = saved.get('recent_updated_at')
+        org.bulk.current.setdefault('library_sets', {}).setdefault(saved['id'], {'id': saved['id']}).update(fields | dates)
         with org.db() as db:
             for ident, raw in db.execute('SELECT id,data FROM sets WHERE scope=?', (org.scope,)).fetchall():
                 group = json.loads(raw)
@@ -156,7 +158,6 @@ class LibraryEditor:
                 # Editing one library field must not erase unrelated draft edits.
                 group.update({key: copy.deepcopy(fields[key]) for key in changed})
                 if 'in_purgatory' in changed:group['purgatory_edited'] = False
-                if changed:group['updated'] = time.time()
                 db.execute('UPDATE sets SET data=? WHERE scope=? AND id=?', (json.dumps(group), org.scope, ident))
             catalog = org.category_catalog()
             categories = {c['id']: c for c in catalog['categories']}

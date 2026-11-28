@@ -32,13 +32,18 @@ if '--pick-folder' in sys.argv:
 from engine import Engine, VERSION, load_image
 
 
+class WorkbenchHTTPServer(ThreadingHTTPServer):
+    # A page can queue 60 thumbnail requests through the suite proxy alongside controls.
+    request_queue_size = 96
+
+
 def make_server(engine, port=0, token=None):
     token = token or secrets.token_urlsafe(32)
     html = (Path(__file__).parent / 'ui.html').read_text(encoding='utf-8')
     html = html.replace('__HISTORY_REVIEW__', (Path(__file__).parent / 'history-review.js').read_text(encoding='utf-8'))
     from bulk.workbench import Workbench
     bulk = Workbench(engine)
-    from organizer import Organizer
+    from organizer import Organizer, OrganizerRevisionChanged
     import organizer_likely_sets
     from updater import Updater
     organizer = Organizer(engine, bulk)
@@ -58,7 +63,8 @@ def make_server(engine, port=0, token=None):
     bulk_html = bulk_html.replace('</body>','<script nonce="__TOKEN__">'+bulk_review_js+'</script>'+update_tag+'</body>')
     organizer_html = organizer_html.replace('__UPDATER__',update_js)
     organizer_html = organizer_html.replace('__ORGANIZER_WORKFLOW__',(Path(__file__).parent/'missing-files.js').read_text(encoding='utf-8')+'\n'+(Path(__file__).parent/'organizer-workflow.js').read_text(encoding='utf-8')+'\n'+(Path(__file__).parent/'organizer-search.js').read_text(encoding='utf-8'))
-    review_scripts = ('organizer-session.js', 'organizer-match-review.js', 'organizer-likely.js', 'organizer-splits.js','organizer-set-decisions.js')
+    review_scripts = ('organizer-session.js', 'organizer-commit.js', 'organizer-selection.js',
+                      'organizer-match-review.js', 'organizer-likely.js', 'organizer-splits.js','organizer-set-decisions.js')
     review_js = '\n'.join((Path(__file__).parent/name).read_text(encoding='utf-8') for name in review_scripts)
     # A gallery request from either entry point belongs to the collection shown in its tab.
     gallery_params = 'new URLSearchParams({kind,id,offset:page,'
@@ -133,7 +139,7 @@ def make_server(engine, port=0, token=None):
                 if url.path == '/api/organizer/missing-status':
                     return self.send(200,organizer.file_finder().status(params.get('id',[None])[0],params.get('offset',[0])[0],params.get('limit',[100])[0]))
                 if url.path in ('/api/organizer/video-file','/api/organizer/original','/api/organizer/library-image'):
-                    path=organizer.original_path(params.get('id',[''])[0]) if url.path.endswith('/original') else getattr(organizer,'video_files',{}).get(params.get('id',[''])[0])
+                    path=organizer.original_path(params.get('id',[''])[0],params.get('job',[None])[0],params.get('scope',[None])[0]) if url.path.endswith('/original') else getattr(organizer,'video_files',{}).get(params.get('id',[''])[0])
                     if url.path.endswith('/library-image'):
                         with image_slots:path=organizer.library_image_path(params.get('owner',[''])[0],params.get('id',[''])[0],int(params.get('size',[0])[0]))
                     if not path or not path.is_file():raise ValueError('Refresh the video list.')
@@ -174,7 +180,7 @@ def make_server(engine, port=0, token=None):
                     return self.send(200, organizer.export())
                 if url.path == '/api/organizer/image':
                     with image_slots:
-                        payload=organizer.preview(params['id'][0],int(params.get('size',[1000])[0]))
+                        payload=organizer.preview(params['id'][0],int(params.get('size',[1000])[0]),params.get('job',[None])[0],params.get('scope',[None])[0])
                     return self.send(200,payload,'image/jpeg')
                 if url.path == '/api/bulk/state':
                     return self.send(200, bulk.status())
@@ -235,6 +241,8 @@ def make_server(engine, port=0, token=None):
                 path = urlparse(self.path).path
                 if updater.restart:
                     raise ValueError('The app is restarting to apply an update.')
+                if path == '/api/organizer/selection-images':
+                    return self.send(200,organizer.selection_images(body))
                 if organizer.job['running'] and not (path.startswith('/api/organizer/') or path in ('/api/ui-preferences','/api/quit','/api/history/open','/api/history/reveal','/api/update/check','/api/update/install')):
                     raise ValueError('Pause visual analysis before changing the source inventory or restarting.')
                 if bulk.current and bulk.current['running'] and path not in ('/api/ui-preferences','/api/bulk/cancel','/api/pick','/api/quit'):
@@ -386,7 +394,10 @@ def make_server(engine, port=0, token=None):
                     result = {'path': child.stdout.strip()}
                 elif path in ('/api/open','/api/reveal','/api/history/open','/api/history/reveal'):
                     if path.startswith('/api/history/'):
-                        file = bulk.preview_path(str(body['id']))
+                        if 'job' in body or 'scope' in body:
+                            file = organizer.original_path(str(body['id']),body.get('job') or '',body.get('scope'),allow_video=True)
+                        else:
+                            file = bulk.preview_path(str(body['id']))
                     else:
                         record = engine.record(int(body['id']))
                         file = engine.validate(record, verify_hash=False)
@@ -412,10 +423,12 @@ def make_server(engine, port=0, token=None):
                 else:
                     return self.send(404, {'error': 'Not found'})
                 self.send(200, result)
+            except OrganizerRevisionChanged as e:
+                return self.send(409, {'error': str(e), 'code': 'review_changed'})
             except Exception as e:
                 self.send(400, {'error': str(e)})
 
-    server = ThreadingHTTPServer(('127.0.0.1', port), Handler)
+    server = WorkbenchHTTPServer(('127.0.0.1', port), Handler)
     server.bulk = bulk
     server.organizer = organizer
     server.updater = updater

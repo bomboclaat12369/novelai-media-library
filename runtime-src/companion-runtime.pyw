@@ -95,6 +95,32 @@ def now_iso() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
+def set_change_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec='microseconds').replace('+00:00', 'Z')
+
+
+def set_change_date(value):
+    if not isinstance(value, str):
+        return None
+    try:
+        date = datetime.fromisoformat(value.replace('Z', '+00:00'))
+        return date if date.tzinfo is not None else None
+    except ValueError:
+        return None
+
+
+def organizer_set_change_iso(group):
+    for field in ('updated', 'created'):
+        value = group.get(field)
+        if type(value) not in (int, float) or value <= 0:
+            continue
+        try:
+            return datetime.fromtimestamp(value, timezone.utc).isoformat(timespec='microseconds').replace('+00:00', 'Z')
+        except (ValueError, OverflowError, OSError):
+            continue
+    return None
+
+
 def default_library_root() -> Path:
     home = Path.home()
     docs = home / "Documents"
@@ -3293,6 +3319,7 @@ class LibraryStore:
         self.timings={}
         self.recent_errors=[]
         self._tracking_start()
+        self._legacy_set_dates = self._recover_set_recency()
         self.original_posts = OriginalPostHistory(self)
         matching_deps=self.root/'.outfit-search'/('python-'+str(sys.version_info.major)+'.'+str(sys.version_info.minor))
         if matching_deps.is_dir() and str(matching_deps) not in sys.path:sys.path.insert(0,str(matching_deps))
@@ -3331,6 +3358,116 @@ class LibraryStore:
         store = self.data['_tracking_store']
         ident = uuid.uuid5(uuid.NAMESPACE_URL, store + kind + str(entity) + TrackingJournal.encode(payload)).hex if deterministic else uuid.uuid4().hex
         return {'id': ident, 'store': store, 'at': now_iso(), 'kind': kind, 'entity': str(entity), 'payload': payload}
+
+    def _recover_set_recency(self):
+        """Recover imported draft order where the saved identity and journal agree."""
+        import sqlite3
+        drafts = {}
+        groups = {g['id']: g for g in self.data.get('sets', [])}
+        for namespace, links in self.data.get('organizer_links', {}).items():
+            for draft, ident in links.items():
+                group = groups.get(ident)
+                if not group:
+                    continue
+                owner_suffix = ':' + group.get('character_id', '')
+                if namespace.endswith(owner_suffix):
+                    entity = TrackingJournal.encode([namespace.removesuffix(owner_suffix), draft])
+                    drafts.setdefault(ident, []).append(entity)
+        recovered = {}
+        with closing(sqlite3.connect(self.tracking.path)) as db:
+            cursor = self.data.get('_set_recency_restore_event')
+            if cursor is not None:
+                fence = db.execute('SELECT seq FROM tracking_events WHERE id=?',(cursor,)).fetchone()
+                if not fence:
+                    return recovered
+                through = fence[0]
+            else:
+                through = db.execute('SELECT coalesce(max(seq),0) FROM tracking_events').fetchone()[0]
+            for ident, entities in drafts.items():
+                stamp = groups[ident].get('updated_at')
+                if len(entities) != 1 or not isinstance(stamp,str) or not re.fullmatch(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ',stamp):
+                    continue
+                history = db.execute("SELECT seq,payload FROM tracking_events WHERE kind='library.sets' AND entity=? AND store=? AND seq<=? ORDER BY seq DESC",
+                                     (ident,self.data['_tracking_store'],through))
+                date = self._legacy_imported_set_date(db, history, entities[0], stamp)
+                if date and date != stamp:
+                    recovered[ident] = (stamp,date)
+        return recovered
+
+    @staticmethod
+    def _legacy_imported_set_date(db, history, draft_entity, stamp):
+        transfer_seq = None
+        expected = stamp
+        library_date = None
+        skipped_repeats = False
+        for seq, raw in history:
+            payload = json.loads(raw)
+            event = payload.get('change', {})
+            fields = event.get('changes', {})
+            after = event.get('after') or {}
+            touched = fields.get('updated_at')
+            operation = payload.get('operation')
+            if transfer_seq is None:
+                # Follow only a continuous history of no-op Apply rewrites.
+                written = touched.get('after') if touched else after.get('updated_at')
+                if (touched or after) and written != expected:
+                    return None
+                if operation != 'organizer_apply':
+                    return expected if skipped_repeats and written and operation else None
+                if after or fields.keys() - {'updated_at','organizer_name_resolution'}:
+                    # A member loss without other draft evidence can have come from
+                    # moving an image to a different Set in that transfer.
+                    membership = fields.get('media_ids', {})
+                    if membership.get('removed') and not membership.get('added') and fields.keys() <= {'updated_at','media_ids','cover_media_id','cover_source'}:
+                        return expected if skipped_repeats else None
+                    transfer_seq = seq
+                    if after:
+                        break
+                else:
+                    skipped_repeats = True
+                if touched:
+                    expected = touched.get('before')
+            elif operation != 'organizer_apply':
+                recorded = (touched or {}).get('after') or after.get('updated_at') or after.get('created_at')
+                if set_change_date(recorded):
+                    library_date = recorded
+                    break
+        if transfer_seq is None:
+            return None
+        dates = {}
+        for raw, in db.execute("SELECT payload FROM tracking_events WHERE kind='organizer.set' AND entity=? AND seq<? ORDER BY seq DESC",
+                              (draft_entity,transfer_seq)):
+            event = json.loads(raw).get('change', {})
+            fields = event.get('changes', {})
+            if 'after' in event and event['after'] is None:
+                return None
+            after = event.get('after', {})
+            for field in ('updated','created','under_review'):
+                if field in fields:
+                    dates.setdefault(field,fields[field].get('after'))
+                elif field in after:
+                    dates.setdefault(field,after[field])
+            if ('updated' in dates and 'under_review' in dates) or 'after' in event:
+                break
+        draft_date = organizer_set_change_iso(dates)
+        if dates.get('under_review') or not draft_date or draft_date[:19] > stamp[:19]:
+            return None
+        if library_date and set_change_date(library_date) > set_change_date(draft_date):
+            return library_date
+        return draft_date
+
+    def _set_recency(self, group):
+        if self._legacy_set_dates is None:
+            self._legacy_set_dates = self._recover_set_recency()
+        stamp = group.get('updated_at')
+        original, recovered = self._legacy_set_dates.get(group['id'], (None,None))
+        return recovered if stamp == original and recovered else stamp
+
+    def _advance_set_recency(self, group, stamp):
+        previous = set_change_date(self._set_recency(group)) or set_change_date(group.get('created_at'))
+        date = set_change_date(stamp)
+        if date is not None and (previous is None or date > previous):
+            group['updated_at'] = stamp
 
     def _source_observation(self, item, source, original_name=None, record=None):
         payload = {'sha256': item.get('sha256'), 'original_name': original_name or item.get('original_name'),
@@ -3459,7 +3596,9 @@ class LibraryStore:
                 if all((directory/str(i)).is_file() for i in range(total)):
                     raw=''.join((directory/str(i)).read_text('utf-8') for i in range(total)).encode()
                     if hashlib.sha256(raw).hexdigest()!=digest:raise ValueError('Tracking transfer checksum mismatch.')
-                    self.tracking.ingest(TrackingJournal.decode(raw));shutil.rmtree(directory)
+                    events=TrackingJournal.decode(raw)
+                    self.tracking.ingest(events);shutil.rmtree(directory)
+                    if any(event['kind']=='organizer.set' for event in events):self._legacy_set_dates=None
                     return {'received':1,'complete':True}
                 return {'received':0,'complete':False}
         events = body.get('events', [])
@@ -3469,6 +3608,7 @@ class LibraryStore:
             '\n'.join(TrackingJournal.encode(e) for e in events).encode())
         with self.lock:
             self.tracking.ingest(events)
+            if any(event['kind']=='organizer.set' for event in events):self._legacy_set_dates=None
         return {'received': len(events)}
 
     def _empty(self) -> dict[str, Any]:
@@ -4030,7 +4170,7 @@ class LibraryStore:
             destinations.setdefault(key, []).append(group)
         for (kind, ident), drafts in sorted(destinations.items()):
             # Existing transfers apply edits to the same explicit target in order.
-            last = drafts[-1]
+            last = next((g for g in reversed(drafts) if not g['already_applied']), drafts[-1])
             requested = last['name']
             target = self.set_item(ident) if kind == 'library' else None
             current = target['name'] if target else ''
@@ -4063,6 +4203,15 @@ class LibraryStore:
             linked=self.data.get('organizer_links',{}).get(namespace,{})
             catalog=draft.get('source_catalog',{});known={m['sha256']:m for m in self.data['media'] if m['character_id']==owner}
             mapping={};imports=[];issues=[];conflicts=[];claims={};plan=[]
+            for group in groups:
+                acknowledged=group.get('applied_at')
+                edited=group.get('updated') or group.get('created')
+                # A confirmed, complete transfer cannot reapply stale metadata or
+                # memberships after an independent edit in Library.
+                group['already_applied']=bool(group.get('library_id') and group['library_id']==linked.get(group['id'])
+                    and not group.get('applied_partial') and not group.get('purgatory_edited')
+                    and type(acknowledged) in (int,float) and type(edited) in (int,float)
+                    and 0 < edited <= acknowledged and math.isfinite(acknowledged))
             solo={}
             individual_rows=draft.get('individuals',[])
             if not isinstance(individual_rows,list) or len(individual_rows)>15000:raise ValueError('Choose up to 15,000 individual images per transfer.')
@@ -4081,7 +4230,7 @@ class LibraryStore:
                 solo[ident]=options
             hashes=[catalog.get(i,{}).get('sha') for i in solo]
             if len(set(hashes))!=len(hashes):raise ValueError('Select each image once for individual import; duplicate hashes have conflicting choices.')
-            set_members=set(i for g in groups for i in g['members'])
+            set_members={i for g in groups if not g['already_applied'] for i in g['members']}
             if any(solo[i]['destination'] in ('review','purgatory') for i in set_members.intersection(solo)):
                 issues.append('An image is queued for both a set and Review/Purgatory. Apply these separately or choose Main for that image.')
             pending={m['sha256']:m for m in self.data.get('rapid_queue',[]) if m['character_id']==owner}
@@ -4120,12 +4269,15 @@ class LibraryStore:
                 sid=group.get('library_id') or linked.get(group['id'])
                 target=self.set_item(sid) if sid else None
                 if sid and (not target or target.get('character_id')!=owner):issues.append('Destination set unavailable: '+group['name']);continue
+                if group['already_applied']:
+                    group['name']=target['name']
                 name=target['name'] if target and group['name']==target['name'] else title_case_label(group['name'])
                 if not name or (len(name)>250 and not (target and target['name']==name)):issues.append('Invalid set name.');continue
                 group.update(destination_id=sid, name=name)
                 plan.append(group)
             self._plan_organizer_names(owner, plan, namespace, linked)
             for group in plan:
+                if group['already_applied']:continue
                 sid, name = group['destination_id'], group['name']
                 for ident in group['members']:
                     if ident in claims and claims[ident]!=group['id']:issues.append('Image appears in two saved drafts: '+ident)
@@ -4140,7 +4292,7 @@ class LibraryStore:
             while len(sessions)>=8:sessions.pop(next(iter(sessions)))
             sessions[token]={'owner':owner,'namespace':namespace,'groups':plan,'mapping':mapping,'imports':imports,'issues':issues,'conflicts':conflicts,
                 'tracking':draft.get('tracking') or {},'fingerprint':self._organizer_fingerprint(owner),'catalog':copy.deepcopy(catalog),'categories':draft.get('category_catalog',{}).get('categories',[]),'individuals':solo,'reused_pending':reused_pending,'resolutions':resolutions,'created':time.monotonic()}
-            return {'token':token,'duplicates':resolutions,'character_id':owner,'sets':[{'id':g['id'],'name':g['name'],'count':len(g['members']),'action':'update' if g['destination_id'] else 'create'} for g in plan],
+            return {'token':token,'duplicates':resolutions,'character_id':owner,'sets':[{'id':g['id'],'name':g['name'],'count':len(g['members']),'action':'unchanged' if g['already_applied'] else 'update' if g['destination_id'] else 'create'} for g in plan],
                     'imports':[{'id':i['id'],'name':i['name']} for i in imports],'existing_count':len(mapping),'conflicts':conflicts,'issues':list(dict.fromkeys(issues)),
                     'individuals':[{'id':i,'name':Path(catalog[i]['path']).name,'options':v,'status':'already_in_review' if i in reused_pending else 'existing' if i in mapping else 'new'} for i,v in solo.items()]}
 
@@ -4201,8 +4353,10 @@ class LibraryStore:
             if mode not in ('move','skip'):raise ValueError('Choose Move or Skip.')
             if self._organizer_fingerprint(session['owner'])!=session['fingerprint']:raise ValueError('Library membership changed. Preview again before applying.')
             mapping=session['mapping'];groups=session['groups'];catalog=session['catalog'];owner=session['owner']
+            pending_groups=[g for g in groups if not g['already_applied']]
+            set_members={i for g in pending_groups for i in g['members']}
             solo=session.get('individuals',{});pending_by_id={m['id']:m for m in self.data.get('rapid_queue',[])}
-            for ident in {i for g in groups for i in g['members']}|set(solo):
+            for ident in set_members|set(solo):
                 media=self.media_item(mapping.get(ident,'')) or pending_by_id.get(mapping.get(ident,''))
                 if not media or media['character_id']!=owner or media['sha256']!=session.get('resolutions',{}).get(ident,{}).get('expected_sha',catalog[ident]['sha']):raise ValueError('Imports are incomplete or changed. Preview again to resume.')
                 if media['id'] in pending_by_id and ident not in session.get('reused_pending',set()):raise ValueError('Review queue changed. Preview again.')
@@ -4217,7 +4371,7 @@ class LibraryStore:
                         match={'id':uuid.uuid4().hex,'name':title_case_label(category['name']),'created_at':now_iso()};categories.append(match)
                     category_map[category['id']]=match['id']
                 skipped={c['id'] for c in session['conflicts']} if mode=='skip' else set()
-                for ident in {i for g in groups for i in g['members']} - skipped:
+                for ident in set_members - skipped:
                     item=self.media_item(mapping[ident]);seconds=catalog[ident].get('frame_seconds')
                     if item.get('media_type')!='video' or seconds is None:continue
                     current=item.get('video_match_frame') or {}
@@ -4231,22 +4385,31 @@ class LibraryStore:
                     if ident in catalog:
                         self._source_observation(self.media_item(mid) or pending_by_id.get(mid), {'kind':'organizer'}, record=catalog[ident])
                 links=self.data.setdefault('organizer_links',{}).setdefault(session['namespace'],{})
-                for group in groups:
+                transfer_at=set_change_iso()
+                for group in pending_groups:
                     sid=group['destination_id'] or uuid.uuid4().hex;target=self.set_item(sid)
                     members=[mapping[i] for i in group['members'] if i not in skipped]
-                    if target is None:
-                        target={'id':sid,'character_id':owner,'kind':'set','created_at':now_iso(),'cover_source':'auto','cover_media_id':None}
+                    created=target is None
+                    changed_at=organizer_set_change_iso(group) or transfer_at
+                    if created:
+                        target={'id':sid,'character_id':owner,'kind':'set','created_at':transfer_at,'updated_at':changed_at,
+                                'cover_source':'auto','cover_media_id':None}
                         self.data.setdefault('sets',[]).append(target)
                     # Do not lose unrepresented library members in an older inventory.
                     removed={mapping[i] for i in group.get('removed_members',[]) if i in mapping and i not in skipped}
                     old=target.get('media_ids',[])
                     members=list(dict.fromkeys([mid for mid in old if mid not in removed]+members))
-                    self._detach_set_members(owner,members,except_set_id=sid)
+                    self._detach_set_members(owner,members,except_set_id=sid,changed_at=changed_at)
                     if group['name'] != group['requested_name']:
                         target['organizer_name_resolution'] = dict(namespace=session['namespace'], draft=group['id'],
                             requested=group['requested_name'], assigned=group['name'])
-                    target.update(name=group['name'],media_ids=members,colors=self._set_details(colors=group.get('colors',[])).get('colors',[]),
-                        in_purgatory=bool(group.get('in_purgatory',False) if not group.get('destination_id') or group.get('purgatory_edited') else target.get('in_purgatory',False)),favorite=bool(group.get('favorite')),categories=[category_map.get(c,c) for c in group.get('categories',[])],updated_at=now_iso())
+                    fields=dict(name=group['name'],media_ids=members,colors=self._set_details(colors=group.get('colors',[])).get('colors',[]),
+                        in_purgatory=bool(group.get('in_purgatory',False) if created or group.get('purgatory_edited') else target.get('in_purgatory',False)),
+                        favorite=bool(group.get('favorite')),categories=[category_map.get(c,c) for c in group.get('categories',[])])
+                    defaults={'colors':[], 'categories':[], 'media_ids':[], 'favorite':False, 'in_purgatory':False}
+                    if not created and any(target.get(key,defaults.get(key))!=value for key,value in fields.items()):
+                        self._advance_set_recency(target,changed_at)
+                    target.update(fields)
                     self._validate_set_categories(owner,target['categories'])
                     for mid in members:
                         item=self.media_item(mid)
@@ -4293,7 +4456,8 @@ class LibraryStore:
             except Exception:
                 self.data=before
                 raise
-            result={'sets':len(groups),'mapping':dict(links),'individuals':individual_results,'skipped':sorted(skipped),'checkpoint':checkpoint['id']}
+            result={'sets':len(pending_groups),'unchanged_sets':len(groups)-len(pending_groups),'mapping':dict(links),
+                    'individuals':individual_results,'skipped':sorted(skipped),'checkpoint':checkpoint['id']}
             session['result']=result
             return copy.deepcopy(result)
 
@@ -4400,7 +4564,11 @@ class LibraryStore:
                             os.replace(temporary,target)
                         finally:temporary.unlink(missing_ok=True)
                 self._tracking_flush()
-                if 'tracking.jsonl' in files:self.tracking.ingest(TrackingJournal.decode(files['tracking.jsonl']))
+                restored_events=TrackingJournal.decode(files['tracking.jsonl']) if 'tracking.jsonl' in files else []
+                self.tracking.ingest(restored_events)
+                # Legacy Set dates must use the restored checkpoint's timeline.
+                # The durable journal retains later activity after a restore.
+                library.setdefault('_set_recency_restore_event',restored_events[-1]['id'] if restored_events else '')
                 library['_tracking_store']=self.data['_tracking_store']
                 self.data=library
                 self._refresh_set_metadata()
@@ -4412,6 +4580,7 @@ class LibraryStore:
                     temp=self.battles.path.with_suffix('.restore');temp.write_bytes(files['battles.json']);os.replace(temp,self.battles.path)
                 else:self.battles.path.unlink(missing_ok=True)
                 self.data=library;self._saved_data=copy.deepcopy(library);self._encoded_media=None;self._media_lookup=None;self.battles.data=None;self.revision=uuid.uuid4().hex
+                self._legacy_set_dates=None
                 shutil.rmtree(journal)
             except Exception:
                 self._recover_restore();self.data=self._load();self._saved_data=copy.deepcopy(self.data);self.battles.data=None
@@ -4597,9 +4766,11 @@ class LibraryStore:
             group = self.set_item(ident)
             if not group or not isinstance(ids, list) or len(ids) != len(set(ids)) or set(ids) != set(group.get('media_ids', [])):
                 raise ValueError('Set contents changed. Reopen the Set before ordering its images.')
+            if ids == group.get('media_ids', []) and group.get('manual_order'):
+                return copy.deepcopy(group)
             group['media_ids'] = ids
             group['manual_order'] = True
-            group['updated_at'] = now_iso()
+            self._advance_set_recency(group,set_change_iso())
             self.save()
             return copy.deepcopy(group)
 
@@ -4633,7 +4804,7 @@ class LibraryStore:
                 group.pop('after_hours_evolution', None)
             else:
                 group['after_hours_evolution'] = copy.deepcopy(value)
-            group['updated_at'] = now_iso()
+            self._advance_set_recency(group,set_change_iso())
             self.save()
             return copy.deepcopy(group)
 
@@ -4674,7 +4845,7 @@ class LibraryStore:
                 group.pop('after_hours_duo', None)
             else:
                 group['after_hours_duo'] = copy.deepcopy(duo)
-            group['updated_at'] = now_iso()
+            self._advance_set_recency(group,set_change_iso())
             self.save()
             return copy.deepcopy(group)
 
@@ -4708,7 +4879,12 @@ class LibraryStore:
 
     def public_library(self) -> dict[str, Any]:
         with self.lock:
-            return json.loads(json.dumps({**{k: v for k, v in self.data.items() if k not in ("undo_history", "duplicate_replacements", "duplicate_cleanups", "rapid_queue", "rapid_states", "review_sets", "_tracking_store", "_tracking_pending", "_tracking_batch")}, "revision": self.revision}))
+            result = json.loads(json.dumps({**{k: v for k, v in self.data.items() if k not in ("undo_history", "duplicate_replacements", "duplicate_cleanups", "rapid_queue", "rapid_states", "review_sets", "_tracking_store", "_tracking_pending", "_tracking_batch", "_set_recency_restore_event")}, "revision": self.revision}))
+            for group in result.get('sets', []):
+                date = self._set_recency(group)
+                if date != group.get('updated_at'):
+                    group['recent_updated_at'] = date
+            return result
 
     def duplicate_catalog(self, character_id: str = "") -> dict[str, Any]:
         """Only live image records; filesystem leftovers are never reference images."""
@@ -4739,9 +4915,11 @@ class LibraryStore:
                                   "set_under_review": item['id'] in held_media,
                                   "sets": [g['name'] for g in memberships.get(item['id'],[])],
                                   "set_ids": [g['id'] for g in memberships.get(item['id'],[])]})
+            set_dates = {g['id']: {'created_at':g.get('created_at'),'updated_at':self._set_recency(g)}
+                         for g in self.data.get('sets',[]) if character_id and g.get('character_id') == character_id}
             return {"library_id": library_id, "stable_library_id":self.data["_tracking_store"], "root": str(self.root.resolve()), "revision": self.revision,
                     "characters": [{"id": c["id"], "name": c["name"]} for c in self.data["characters"]],
-                    "coverage_version": 2, "library_cleanup": True, "files": files}
+                    "coverage_version": 2, "library_cleanup": True, "files": files, "set_dates": set_dates}
 
     def duplicate_cleanup_status(self, operation: str, library_id: str) -> dict[str, Any]:
         with self.lock:
@@ -4783,6 +4961,7 @@ class LibraryStore:
             before_media, before_sets = self.data["media"], self.data.get("sets", [])
             records = [{"index": i, "media": copy.deepcopy(m)} for i, m in enumerate(before_media) if m["id"] in targets]
             changes, next_sets = [], []
+            stamp = set_change_iso()
             for item in before_sets:
                 if not targets.intersection(item.get("media_ids", [])):
                     next_sets.append(item)
@@ -4792,7 +4971,7 @@ class LibraryStore:
                 if updated.get("cover_media_id") not in updated["media_ids"]:
                     updated["cover_media_id"] = next(iter(updated["media_ids"]), None)
                     updated["cover_source"] = "auto"
-                updated["updated_at"] = now_iso()
+                self._advance_set_recency(updated,stamp)
                 changes.append({"id": item["id"], "before": copy.deepcopy(item), "after": copy.deepcopy(updated)})
                 next_sets.append(updated)
             history = self.data.setdefault("duplicate_cleanups", {})
@@ -6014,10 +6193,11 @@ class LibraryStore:
                     continue
                 if name is None:
                     owner["set_categories"] = [c for c in categories if c["id"] != category_id]
+                    stamp = set_change_iso()
                     for item in (*self.data.get("sets", []), *self.data.get("review_sets", [])):
                         if item.get("character_id") == owner["id"] and category_id in item.get("categories", []):
                             item["categories"] = [c for c in item["categories"] if c != category_id]
-                            item["updated_at"] = now_iso()
+                            self._advance_set_recency(item,stamp)
                             if item.get('under_review'):
                                 item['review_revision'] = uuid.uuid4().hex
                 else:
@@ -6796,8 +6976,11 @@ class LibraryStore:
             result.append(media_id)
         return result
 
-    def _detach_set_members(self, character_id: str, media_ids: list[str], except_set_id: str | None = None) -> None:
+    def _detach_set_members(self, character_id: str, media_ids: list[str], except_set_id: str | None = None, *, changed_at: str | None = None) -> None:
         member_ids = set(media_ids)
+        if not member_ids:
+            return
+        stamp = changed_at or set_change_iso()
         kept_sets = []
         for item in self.data.get("sets", []):
             if item.get("kind", "set") != "set" or item.get("character_id") != character_id or item.get("id") == except_set_id:
@@ -6810,7 +6993,7 @@ class LibraryStore:
                 if item.get("cover_media_id") not in new_members:
                     item["cover_media_id"] = new_members[0] if new_members else None
                     item["cover_source"] = "auto"
-                item["updated_at"] = now_iso()
+                self._advance_set_recency(item,stamp)
             kept_sets.append(item)
         self.data["sets"] = kept_sets
 
@@ -6917,7 +7100,7 @@ class LibraryStore:
             if bool(target_id) != bool(regular):
                 raise ValueError('The original Set changed. Review the held files before continuing.')
             self._check_review_members(owner, members, ident, target_id)
-            stamp = now_iso()
+            stamp = set_change_iso()
             if regular:
                 previous = set(regular['media_ids'])
                 members = [mid for mid in members if mid not in previous]
@@ -6927,7 +7110,8 @@ class LibraryStore:
                 self.data['sets'].append(regular)
             for mid in members:
                 self.media_item(mid)['set_added_at'] = stamp
-            regular.update(updated_at=stamp, promoted_at=stamp, promoted_review_revision=revision)
+            self._advance_set_recency(regular,stamp)
+            regular.update(promoted_at=stamp, promoted_review_revision=revision)
             self.data['review_sets'].remove(held)
             self.save()
             return copy.deepcopy(regular)
@@ -6971,8 +7155,9 @@ class LibraryStore:
                     raise ValueError('This Set was already changed. Reopen Sets under review.')
                 self._check_review_members(character_id, members)
             name = self._unique_set_name(character_id, name)
+            stamp = set_change_iso()
             if not under_review:
-                self._detach_set_members(character_id, members)
+                self._detach_set_members(character_id, members, changed_at=stamp)
             joined_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
             # Holding a shoot records its relationships without changing individual placement.
             for media_id in ([] if under_review else members):
@@ -6990,7 +7175,6 @@ class LibraryStore:
             cover = str(cover_media_id or "")
             if cover not in members:
                 cover = members[0] if members else None
-            stamp = now_iso()
             item = {
                 "id": uuid.uuid4().hex,
                 "character_id": character_id,
@@ -7027,6 +7211,7 @@ class LibraryStore:
             item = self.set_item(set_id)
             if not item:
                 raise KeyError("Set not found")
+            previous = item.copy()
             character_id = str(item.get("character_id", ""))
             kind = item.get("kind", "set")
             next_name = str(item.get("name", "")) if name is None else title_case_label(name)
@@ -7054,8 +7239,9 @@ class LibraryStore:
             assigned_ids = set(add_media_ids) if add_media_ids is not None else (set(members) - previous_member_ids if media_ids is not None else set())
             if remove_media_ids is not None:
                 assigned_ids = set()
+            stamp = set_change_iso()
             if kind == "set" and assigned_ids:
-                self._detach_set_members(character_id, list(assigned_ids - previous_member_ids), except_set_id=set_id)
+                self._detach_set_members(character_id, list(assigned_ids - previous_member_ids), except_set_id=set_id, changed_at=stamp)
             joined_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
             for media_id in members:
                 media = self.media_item(media_id)
@@ -7090,7 +7276,11 @@ class LibraryStore:
             item["colors"]=set_name_colors(next_name,item.get("colors",[]))
             item["media_ids"] = members
             item["cover_media_id"] = cover
-            item["updated_at"] = now_iso()
+            if any(previous.get(key, default) != item.get(key, default) for key, default in (
+                    ('name', ''), ('media_ids', []), ('cover_media_id', None), ('cover_source', 'unknown'),
+                    ('categories', []), ('aliases', []), ('colors', []), ('notes', ''), ('favorite', False),
+                    ('in_purgatory', False), ('possible_duo', False), ('possible_evolution', False))):
+                self._advance_set_recency(item,stamp)
             self._release_set_members(previous_member_ids - set(members))
             self.save()
             return item
@@ -7102,7 +7292,11 @@ class LibraryStore:
             if not isinstance(ids,list) or not ids or len(ids)>10000 or any(not isinstance(i,str) for i in ids) or not isinstance(held,bool):raise ValueError('Choose Sets and their Purgatory status.')
             targets=[self.set_item(i) for i in dict.fromkeys(ids)]
             if any(not g or g.get('character_id')!=owner for g in targets):raise ValueError('Sets changed or belong to another girl. Refresh before saving.')
-            for group in targets:group.update(in_purgatory=held,updated_at=now_iso())
+            stamp=set_change_iso()
+            for group in targets:
+                if bool(group.get('in_purgatory'))!=held:
+                    group['in_purgatory']=held
+                    self._advance_set_recency(group,stamp)
             self.save()
             return {'updated':len(targets),'in_purgatory':held}
 
@@ -7121,7 +7315,7 @@ class LibraryStore:
                 updated = list(dict.fromkeys(current + categories)) if action == "add" else [c for c in current if c not in categories]
                 if updated != current:
                     item["categories"] = updated
-                    item["updated_at"] = now_iso()
+                    self._advance_set_recency(item,set_change_iso())
             try:
                 self.save()
             except Exception:
@@ -7354,6 +7548,7 @@ class LibraryStore:
                 raise KeyError("Media not found")
             previous_media, previous_sets = self.data["media"], self.data.get("sets", [])
             changes, next_sets = [], []
+            stamp = set_change_iso()
             for item in previous_sets:
                 if media_id not in item.get("media_ids", []):
                     next_sets.append(item)
@@ -7363,7 +7558,7 @@ class LibraryStore:
                 if updated.get("cover_media_id") not in updated["media_ids"]:
                     updated["cover_media_id"] = next(iter(updated["media_ids"]), None)
                     updated["cover_source"] = "auto"
-                updated["updated_at"] = now_iso()
+                self._advance_set_recency(updated,stamp)
                 changes.append({"id": item["id"], "before": copy.deepcopy(item), "after": copy.deepcopy(updated)})
                 next_sets.append(updated)
             entry = {"kind": "delete", "label": "Delete media", "media_id": media_id,

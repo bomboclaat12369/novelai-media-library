@@ -31,6 +31,15 @@ def set_name_colors(name, colors=None):
     return runtime_helpers()['set_name_colors'](name,colors)
 
 
+def library_set_date(group,field):
+    value=runtime_helpers()['set_change_date'](group.get(field))
+    return value.timestamp() if value is not None else 0
+
+
+class OrganizerRevisionChanged(ValueError):
+    pass
+
+
 class Organizer:
     def __init__(self, engine, bulk):
         self.engine=engine;self.bulk=bulk;self.path=engine.state_dir/'organizer.sqlite3'
@@ -336,7 +345,7 @@ class Organizer:
 
     def summary(self):
         with self.lock,self.bulk.lock:
-            self.bind();self.refresh_library_placement(force=True);state=self.state();state['selection']=[i for i in state.get('selection',[]) if i in self.catalog and i not in self.discarded];sets=self.sets();assigned={i for g in sets.values() for i in g['members']}
+            self.bind();self.refresh_library_placement(force=True);state=self.state();state.pop('save_receipts',None);state['selection']=[i for i in state.get('selection',[]) if i in self.catalog and i not in self.discarded];sets=self.sets();assigned={i for g in sets.values() for i in g['members']}
             reference=state.get('suggestion_reference')
             if reference not in self.catalog or reference in self.discarded or self.catalog[reference].get('quarantine_only'):state['suggestion_reference']='';reference=None
             with self.db() as db:statuses=dict(db.execute('SELECT id,status FROM posts WHERE scope=?',(self.scope,)))
@@ -347,12 +356,25 @@ class Organizer:
             posts.sort(key=lambda p:(p['status']!='pending',p['remaining']==0,natural(p['label'])))
             total=sum(not r.get('quarantine_only') and i not in self.discarded for i,r in self.catalog.items())
             stills=organizer_auto_sets.available_stills(self)
-            return {'job':(self.bulk.current or {}).get('id'),'section_id':(self.bulk.current or {}).get('section_id'),'roots':(self.bulk.current or {}).get('config',{}).get('roots',[]),'inventory_running':bool((self.bulk.current or {}).get('running')),'scope':self.scope,'collections':self.bulk.collections(),'posts':posts,'sets':[dict(g,count=len(g['members'])) for g in sets.values()],
+            return {'job':(self.bulk.current or {}).get('id'),'section_id':(self.bulk.current or {}).get('section_id'),'roots':(self.bulk.current or {}).get('config',{}).get('roots',[]),'inventory_running':bool((self.bulk.current or {}).get('running')),'scope':self.scope,'collections':self.bulk.collections(),'posts':posts,'sets':self.set_summaries(sets),
                 'individuals':self.individual_imports(),'up_next':self.pinned_ids(state),'later_count':sum(p['status']=='deferred' for p in posts),
                 'match_stills':len(stills),'match_analyzed':len(stills.intersection(self.vector_by_id)),
                 'reference_image':self.image(reference)|{'analyzed':reference in self.vector_by_id} if reference else None,'category_catalog':self.category_catalog(),'state':state,'images':total,'unresolved':sum(bool(r.get('quarantine_only')) for i,r in self.catalog.items() if i not in self.discarded),'indexed':sum(i in self.vector_by_id for i,r in self.catalog.items() if not r.get('quarantine_only') and i not in self.discarded),
                 'unassigned_count':sum(not r.get('quarantine_only') and i not in self.discarded and i not in assigned for i,r in self.catalog.items()),'unsorted_count':len(self.unsorted_ids()),'discarded_count':sum(not self.catalog[i].get('quarantine_only') for i in self.discarded),
                 'progress':dict(self.job),'inventory_complete':bool((self.bulk.current or {}).get('inventory_complete') or (self.bulk.current or {}).get('complete'))}
+
+    def set_summaries(self,sets):
+        inventory=(self.bulk.current or {}).get('library_sets',{})
+        live=(self.library_placement or {}).get('set_dates',{})
+        rows=[]
+        for group in sets.values():
+            sid=group.get('library_id')
+            dates=live.get(sid,inventory.get(sid,{}))
+            created=library_set_date(dates,'created_at')
+            updated=library_set_date(dates,'recent_updated_at') or library_set_date(dates,'updated_at') or created
+            rows.append(dict(group,count=len(group['members']),display_created=group.get('created') or (created if not group['saved'] else None),
+                            recent_updated=max(group.get('updated') or group.get('created') or 0,updated) or None))
+        return rows
 
     def scores(self,seeds):
         vectors=[self.vector_by_id[i] for i in seeds if i in self.vector_by_id]
@@ -398,7 +420,8 @@ class Organizer:
         key=(self.scope,config.get('character_id'),config.get('library_instance'))
         cached=self.library_placement
         if not force and cached and cached['key']==key and time.monotonic()-cached['at']<5:return
-        result={'key':key,'at':time.monotonic(),'main':None,'review':None,'purgatory':None}
+        result={'key':key,'at':time.monotonic(),'main':None,'review':None,'purgatory':None,
+                'set_dates':cached.get('set_dates',{}) if cached and cached['key']==key else {}}
         self.library_placement=result
         owner=config.get('character_id') or self.category_catalog().get('character_id')
         if not owner:return
@@ -428,19 +451,35 @@ class Organizer:
                 if current_sets:set_ids_by_sha.setdefault(digest,set()).update(current_sets)
             result.update(main=main,review=review,purgatory=purgatory,held_hashes=held,set_ids_by_sha=set_ids_by_sha,
                           held_set_hashes=held_sets,set_names=set_names)
+            if 'set_dates' in catalog:result['set_dates']=catalog['set_dates']
         except (ValueError,OSError,KeyError,TypeError):
             # Disconnected or changed library is unknown, never "not in Main".
             pass
 
-    def image(self,ident):
-        self.refresh_library_placement()
-        r=self.catalog[ident];main=self.library_placement['main']
+    def image(self,ident,*,refresh_placement=True):
+        if refresh_placement:self.refresh_library_placement()
+        r=self.catalog[ident];placement=self.library_placement or {}
+        main=placement.get('main') if placement.get('key',(None,))[0]==self.scope else None
         present=None if main is None else r.get('sha') in main
         in_main=None if main is None else main.get(r.get('sha'),False)
         in_review=None if main is None else r.get('sha') in self.library_placement['review']
         in_purgatory=None if main is None else r.get('sha') in self.library_placement['purgatory']
         return {'id':ident,'dimensions':self.photo_sizes.get(ident),'library_present':present,'in_main':in_main,'in_review':in_review,'in_purgatory':in_purgatory,'name':re.split(r'[\\/]',r['path'])[-1],'path':r['path'],'media_type':r.get('media_type','image'),'frame_seconds':r.get('frame_seconds'),'quarantined':bool(r.get('quarantine_only')),
                 'sources':list(r.get('sources',{})),'origins':r.get('origins',[]),'reference':bool(r.get('reference')),'discarded':ident in self.discarded}
+
+    def check_selection_scope(self,job,scope):
+        if not job or not self.bound or job!=(self.bulk.current or {}).get('id') or job!=self.bound[0] or scope!=self.scope:
+            raise ValueError('The active collection changed. Reopen this Workbench collection to continue.')
+
+    def selection_images(self,body):
+        with self.lock,self.bulk.lock:
+            self.check_selection_scope(body.get('job'),body.get('scope'))
+            ids=body.get('ids')
+            if not isinstance(ids,list) or len(ids)>60 or any(not isinstance(i,str) for i in ids):
+                raise ValueError('Choose up to 60 selected photos per page.')
+            return {'images':[self.image(i,refresh_placement=False)|{'display_name':self.original_name(i,None)}
+                    for i in dict.fromkeys(ids) if i in self.catalog and not self.catalog[i].get('quarantine_only')
+                    and i not in self.discarded]}
 
     def pinned_ids(self,state=None):
         """Resolve saved hashes through verified keeper/copy provenance after rescans."""
@@ -560,13 +599,13 @@ class Organizer:
                 row=files[mid];path=Path(row['path'])
                 if linked(path) or not path.is_file() or sha256(path)!=row['sha']:raise ValueError('Library original changed or is missing.')
                 memberships=[sid for sid,g in groups.items() if mid in g.get('media_ids',[])]
-                for sid in memberships:current.setdefault('library_sets',{})[sid]={k:groups[sid].get(k) for k in ('id','name','categories','colors','favorite','in_purgatory')}
+                for sid in memberships:current.setdefault('library_sets',{})[sid]={k:groups[sid].get(k) for k in ('id','name','categories','colors','favorite','in_purgatory','created_at','updated_at','recent_updated_at')}
                 ident=next((i for i,v in self.catalog.items() if v.get('sha')==row['sha']),row['sha'])
                 old=copy.deepcopy(current.setdefault('source_catalog',{}).get(ident,{}));source={'key':'library:'+mid,'kind':'library','label':'Media library','path':str(path),'quarantine':False}
                 if not old:old={'id':ident,'path':str(path),'stamp':stat_key(path),'sha':row['sha'],'sources':{source['key']:source},'origins':[source],'copies':[],'reference':True}
                 old['existing_sets']=memberships;old.setdefault('sources',{})[source['key']]=source
                 current['source_catalog'][ident]=old;attached.append(ident)
-            if target:current.setdefault('library_sets',{})[target['id']]={k:target.get(k) for k in ('id','name','categories','colors','favorite','in_purgatory')}
+            if target:current.setdefault('library_sets',{})[target['id']]={k:target.get(k) for k in ('id','name','categories','colors','favorite','in_purgatory','created_at','updated_at','recent_updated_at')}
             current.setdefault('config',{})['library_instance']=info['library_instance']
             current['config']['character_id']=owner
             self.bulk.persist();self.bound=None;self.bind()
@@ -620,9 +659,12 @@ class Organizer:
 
     def related(self,body):
         with self.lock,self.bulk.lock:
-            self.bind();selection=self.valid_ids(body.get('ids',[]));allsets=self.sets()
+            self.bind()
+            if 'scope' in body:self.check_selection_scope(body.get('job'),body['scope'])
+            selection=self.valid_ids(body.get('ids',[]));allsets=self.sets()
+            selected_ids=set(selection)
             members=allsets.get(str(body.get('target','')),{}).get('members',[])
-            seeds=list(dict.fromkeys([i for i in members if i not in selection]+selection))
+            seeds=list(dict.fromkeys([i for i in members if i not in selected_ids]+selection))
             reference=body.get('suggestion_reference') or ''
             if reference:self.valid_ids([reference])
             evidence_ids=[reference] if reference else seeds
@@ -779,6 +821,16 @@ class Organizer:
             self.bind()
             if body.get('job')!=self.bound[0]:raise ValueError('Inventory changed. Reopen the organizer.')
             state=self.state()
+            request_id=body.get('request_id') if action=='save' else None
+            if request_id is not None:
+                if not isinstance(request_id,str) or not re.fullmatch(r'[a-f0-9]{32}',request_id):
+                    raise ValueError('Invalid Set save request.')
+                self.check_selection_scope(body.get('job'),body.get('scope'))
+                fingerprint=hashlib.sha256(json.dumps(body,sort_keys=True).encode()).hexdigest()
+                receipt=state.get('save_receipts',{}).get(request_id)
+                if receipt:
+                    if receipt['fingerprint']!=fingerprint:raise ValueError('This Set save request has already been used.')
+                    return {'save_receipt':receipt['result']}
             if action=='session':
                 ui=self.session_preferences(body.get('ui'))
                 with self.db() as db:
@@ -798,10 +850,13 @@ class Organizer:
                 if 'new_colors' in body:fields['new_colors']=self.colors(body['new_colors'])
                 with self.db() as db:
                     db.execute('BEGIN IMMEDIATE');state=self.state(db)
+                    if 'scope' in body:self.check_selection_scope(body.get('job'),body['scope'])
+                    if 'revision' in body and body['revision']!=state.get('revision',0):
+                        raise OrganizerRevisionChanged('Review changed in another window. Refresh before saving your draft.')
                     if 'new_categories' in body:fields['new_categories']=self.categories(body['new_categories'],state.get('new_categories',[]))
                     self.put_state(db,dict(state,**fields))
                 return {'saved':True}
-            if int(body.get('revision',-1))!=state.get('revision',0):raise ValueError('Review changed in another window. Reload before saving.')
+            if int(body.get('revision',-1))!=state.get('revision',0):raise OrganizerRevisionChanged('Review changed in another window. Reload before saving.')
             match_result=None
             unavailable_targets=set()
             likely_action=action in ('approve_likely','dismiss_likely','discard_likely')
@@ -827,7 +882,7 @@ class Organizer:
                 db.execute('BEGIN IMMEDIATE')
                 state=self.state(db)
                 if int(body.get('revision',-1))!=state.get('revision',0):
-                    raise ValueError('Review changed in another window. Reload before saving.')
+                    raise OrganizerRevisionChanged('Review changed in another window. Reload before saving.')
                 previous_undo=copy.deepcopy(state.get('undo'))
                 if likely_action:
                     review,offer,choices=organizer_likely_sets.validate(self,action,body,state,db)
@@ -926,7 +981,7 @@ class Organizer:
                     categories=self.categories(body.get('categories',(previous or {}).get('categories',state.get('new_categories',[]))),(previous or {}).get('categories',[]))
                     stamp=time.time()
                     favorite=self.favorite(body.get('favorite',(previous or {}).get('favorite',state.get('new_favorite',False))))
-                    group=dict(previous or {},id=ident,name=name,colors=set_name_colors(name,colors),categories=categories,favorite=favorite,members=members,updated=stamp,library_id=(previous or {}).get('library_id'))
+                    group=dict(previous or {},id=ident,name=name,colors=set_name_colors(name,colors),categories=categories,favorite=favorite,members=members,library_id=(previous or {}).get('library_id'))
                     if likely_action and 'in_purgatory' in body:
                         if body['in_purgatory'] != bool(group.get('in_purgatory')):
                             group.update(in_purgatory=body['in_purgatory'], purgatory_edited=True)
@@ -940,6 +995,11 @@ class Organizer:
                             'original_members':list(proposal.get('original_members',proposal['members']))},notes=str(body.get('notes','')))
                     if body.get('hold_for_review') is True:
                         self.set_review_status(db,group,True,action)
+                    if previous is None or any(group.get(key,default)!=previous.get(key,default) for key,default in (
+                            ('name',''),('colors',[]),('categories',[]),('favorite',False),('members',[]),
+                            ('in_purgatory',False),('under_review',False),('removed_members',[]),
+                            ('auto_reviewed',[]),('evaluation_source',None),('notes',''))):
+                        group['updated']=stamp
                     if group.get('under_review'):
                         state['undo']['set_review']=True
                     db.execute('INSERT OR REPLACE INTO sets VALUES (?,?,?)',(self.scope,ident,json.dumps(group)))
@@ -963,11 +1023,14 @@ class Organizer:
                     colors=self.colors(body.get('colors',group.get('colors',[])))
                     categories=self.categories(body.get('categories',group.get('categories',[])),group.get('categories',[]))
                     old=db.execute('SELECT data FROM sets WHERE scope=? AND id=?',(self.scope,target)).fetchone()
-                    state['undo']={'action':'set','id':target,'previous':old[0] if old else None,'selection':state.get('selection',[])}
                     favorite=self.favorite(body.get('favorite',group.get('favorite',False)))
-                    if 'in_purgatory' in body and self.favorite(body['in_purgatory'])!=bool(group.get('in_purgatory')):group['purgatory_edited']=True
-                    group.update(name=name,colors=set_name_colors(name,colors),categories=categories,favorite=favorite,in_purgatory=self.favorite(body.get('in_purgatory',group.get('in_purgatory',False))),updated=time.time())
-                    db.execute('INSERT OR REPLACE INTO sets VALUES (?,?,?)',(self.scope,target,json.dumps(group)))
+                    purgatory=self.favorite(body.get('in_purgatory',group.get('in_purgatory',False)))
+                    fields=dict(name=name,colors=set_name_colors(name,colors),categories=categories,favorite=favorite,in_purgatory=purgatory)
+                    if any(value!=group.get(key,False if key=='in_purgatory' else None) for key,value in fields.items()):
+                        state['undo']={'action':'set','id':target,'previous':old[0] if old else None,'selection':state.get('selection',[])}
+                        if purgatory!=bool(group.get('in_purgatory')):group['purgatory_edited']=True
+                        group.update(fields,updated=time.time())
+                        db.execute('INSERT OR REPLACE INTO sets VALUES (?,?,?)',(self.scope,target,json.dumps(group)))
                 elif action=='set_review':
                     target=str(body.get('target',''))
                     group=self.sets(include_discarded=True).get(target)
@@ -1168,7 +1231,14 @@ class Organizer:
                     rows,remaining_key=organizer_likely_sets.advance(self,review,offer,consumed,state,unavailable_targets,
                         keep_remaining and action in ('approve_likely','discard_likely'),retained,placed,
                         consumed if action=='discard_likely' else ())
-                state['revision']=state.get('revision',0)+1;self.put_state(db,state)
+                state['revision']=state.get('revision',0)+1
+                if request_id is not None:
+                    result={'id':ident,'name':name,'saved':len(ids),'revision':state['revision']}
+                    saved=state.get('save_receipts',{})
+                    saved[request_id]={'fingerprint':fingerprint,'result':result}
+                    state['save_receipts']=dict(list(saved.items())[-32:])
+                self.put_state(db,state)
+            if request_id is not None:return {'save_receipt':result}
             if likely_action or action=='merge_likely_post':
                 review.revision=state['revision']
                 review.rows=rows
@@ -1277,17 +1347,23 @@ class Organizer:
         finally:
             with self.lock:self.load_vectors();self.job['running']=False
 
-    def original_path(self,ident):
+    def original_path(self,ident,expected_job=None,expected_scope=None,*,allow_video=False):
         with self.lock,self.bulk.lock:
-            self.bind();item=self.catalog.get(ident)
-            if not item or item.get('media_type','image')!='image':raise ValueError('Choose an image from the saved inventory.')
+            if expected_job is None:self.bind()
+            else:self.check_selection_scope(expected_job,expected_scope)
+            item=self.catalog.get(ident)
+            allowed=('image','video') if allow_video else ('image',)
+            if not item or item.get('media_type','image') not in allowed:
+                raise ValueError('Choose a photo or clip from the saved inventory.' if allow_video else 'Choose an image from the saved inventory.')
             path=Path(item['path'])
             if linked(path) or (stat_key(path)!=item['stamp'] and not self.engine.recovered_original(item)):raise ValueError('Image changed or moved since inventory.')
             return path
 
-    def preview(self,ident,size):
+    def preview(self,ident,size,expected_job=None,expected_scope=None):
         with self.lock,self.bulk.lock:
-            self.bind();item=self.catalog.get(ident)
+            if expected_job is None:self.bind()
+            else:self.check_selection_scope(expected_job,expected_scope)
+            item=self.catalog.get(ident)
             if not item:raise ValueError('Image is not in the saved inventory.')
             path=Path(item['path']);stamp=stat_key(path)
             if linked(path) or (stamp!=item['stamp'] and not self.engine.recovered_original(item)):raise ValueError('Image changed or moved since inventory.')
@@ -1351,6 +1427,7 @@ class Organizer:
                 if starting_revision!=self.state()['revision']:raise ValueError('Drafts changed. Preview again to resume safely.')
                 self.transfer_plan={'token':result['token'],'revision':starting_revision,'scope':self.scope,'individuals':draft['individuals'],'protected_auto_conflicts':protected}
                 self.transfer_plan['set_names'] = {g['id']: g['name'] for g in result['sets']}
+                self.transfer_plan['set_members'] = {g['id']: set(g['members']) | set(g.get('removed_members', [])) for g in draft['sets']}
                 return result
             plan=getattr(self,'transfer_plan',{})
             if plan.get('token')!=body.get('token') or plan.get('scope')!=self.scope or plan.get('revision')!=self.state()['revision']:
@@ -1364,6 +1441,7 @@ class Organizer:
                 if plan['revision']!=self.state(db)['revision']:raise ValueError('Drafts changed. Preview again to resume safely.')
                 if action=='import':return self.engine.library.request('/api/organizer/import',{'token':body['token'],'id':body.get('id')})
                 result=self.engine.library.request('/api/organizer/apply',{'token':body['token'],'conflicts':body.get('conflicts','move')})
+                skipped=set(result.get('skipped',[]))
                 for row in plan.get('individuals',[]):
                     outcome=result.get('individuals',{}).get(row['id'])
                     if not outcome:continue
@@ -1373,7 +1451,9 @@ class Organizer:
                     if ident not in plan['set_names']:continue
                     row=db.execute('SELECT data FROM sets WHERE scope=? AND id=?',(self.scope,ident)).fetchone()
                     if not row:continue
-                    group=json.loads(row[0]);group['library_id']=sid;group['applied_at']=time.time();group['purgatory_edited']=False;group['applied_partial']=bool(result.get('skipped'))
+                    group=json.loads(row[0]);group['library_id']=sid;group['applied_at']=time.time();group['purgatory_edited']=False
+                    requested=plan['set_members'].get(ident)
+                    group['applied_partial']=bool(skipped if requested is None else skipped.intersection(requested))
                     group['name'] = plan['set_names'][ident]
                     if 'auto_pending' in group:
                         # Only unapplied conflicts remain removable in the local draft.

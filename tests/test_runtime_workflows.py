@@ -1,5 +1,6 @@
 """Recovery, organizer transfer, video-frame and ranking concurrency regressions."""
 import copy,hashlib,json,random,shutil,subprocess,threading,unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 import test_runtime_stability as fixtures
@@ -45,6 +46,108 @@ class WorkflowTests(unittest.TestCase):
         again=self.store.organizer_preview(draft);self.assertEqual(again['imports'],[])
         self.store.organizer_apply({'token':again['token'],'conflicts':'move'})
         self.assertEqual(len(self.store.data['media']),2);self.assertEqual(len(self.store.data['sets']),2)
+
+    def test_set_transfer_recency_uses_saved_edits_and_preserves_later_library_changes(self):
+        owner = self.character['id']
+        originals = [self.import_image(i) for i in range(3)]
+        write_clock = self.store.organizer_apply.__wrapped__.__globals__
+        with patch.dict(write_clock, set_change_iso=lambda:'2026-01-02T00:00:00.000010Z'):
+            old = self.store.create_set(owner, 'Source', [originals[0]['id']])
+            middle = self.store.create_set(owner, 'Library', [])
+        with patch.dict(write_clock, set_change_iso=lambda:'2026-01-02T00:00:00.000250Z'):
+            self.store.update_set(middle['id'],notes='A direct Library edit')
+        base = datetime(2026,1,2,tzinfo=timezone.utc).timestamp()
+        catalog = {str(i):{'id':str(i),'path':str(self.store.root / m['stored_rel']), 'sha':m['sha256']}
+                   for i,m in enumerate(originals)}
+        groups = [{'id':'newer','name':'Zulu Newer','members':['0','1'],'updated':base+.000371,'saved':True},
+                  {'id':'older','name':'Alpha Older','members':['2'],'created':base+.000150,'saved':True}]
+        draft = {'character_id':owner,'draft':{'format':'folder-organizer-2','scope':'recency','sets':groups,'source_catalog':catalog}}
+        plan = self.store.organizer_preview(draft)
+        self.assertEqual(plan['issues'],[])
+        result = self.store.organizer_apply({'token':plan['token']})
+        newer, older = (self.store.set_item(result['mapping'][k]) for k in ('newer','older'))
+        self.assertEqual([g['updated_at'] for g in (newer,old,middle,older)], [
+            '2026-01-02T00:00:00.000371Z', '2026-01-02T00:00:00.000371Z',
+            '2026-01-02T00:00:00.000250Z', '2026-01-02T00:00:00.000150Z'])
+        self.assertEqual(old['media_ids'],[])
+        self.assertEqual(newer['media_ids'],[m['id'] for m in originals[:2]])
+        self.assertEqual(self.store.duplicate_catalog(owner)['set_dates'][newer['id']]['updated_at'],newer['updated_at'])
+        with patch.dict(write_clock, set_change_iso=lambda:'2026-01-02T00:00:00.000600Z'):
+            self.store.update_set(newer['id'], name='Changed in Library', remove_media_ids=[originals[1]['id']])
+        groups[0].update(library_id=newer['id'],applied_at=base+1)
+        groups[1].update(library_id=older['id'],applied_at=base+1)
+        before = copy.deepcopy(self.store.data['sets'])
+        retry = self.store.organizer_preview(draft)
+        self.assertEqual(retry['issues'],[])
+        self.assertEqual(retry['sets'][0]['name'],'Changed in Library')
+        self.assertEqual([g['action'] for g in retry['sets']],['unchanged','unchanged'])
+        retry_receipt=self.store.organizer_apply({'token':retry['token']})
+        self.assertEqual((retry_receipt['sets'],retry_receipt['unchanged_sets']),(0,2))
+        self.assertEqual(self.store.data['sets'],before)
+        self.store.update_set(newer['id'],name='Changed in Library')
+        self.assertEqual(newer['updated_at'],'2026-01-02T00:00:00.000600Z')
+        with patch.dict(write_clock, set_change_iso=lambda:'2026-01-02T00:00:00.000800Z'):
+            self.store.delete_media(originals[0]['id'])
+        self.assertEqual(self.store.set_item(newer['id'])['updated_at'],'2026-01-02T00:00:00.000800Z')
+        self.assertEqual(self.store.set_item(newer['id'])['media_ids'],[])
+
+    def test_legacy_set_recency_recovers_original_draft_order_from_journal(self):
+        owner = self.character['id']
+        store = self.store
+        stamp = '2026-01-01T00:00:40Z'
+        repeat = '2026-01-01T00:01:00Z'
+        base = datetime(2026,1,1,tzinfo=timezone.utc).timestamp()
+        log = fixtures.RUNTIME['TrackingJournal']
+        drafts = {'newer':base+2.3,'older':base+1.2,'direct':base+3.4,'ambiguous':base+4.5,
+                  'native-before-repeat':base+5.1,'donor-before-repeat':base+6.2}
+        for name,updated in drafts.items():
+            change={'before':None,'after':{'id':name,'scope':'legacy','name':name,'updated':updated,'members':[]}}
+            store.tracking.ingest([store._tracking_event('organizer.set',log.encode(['legacy',name]),{'change':change})])
+        # Reproduce the old companion's whole-second writes and journal entries.
+        @log.action('manual')
+        def organizer_apply(retry=False):
+            if retry:
+                for item in store.data['sets']:
+                    item['updated_at'] = repeat
+            else:
+                links = store.data.setdefault('organizer_links',{}).setdefault('legacy:'+owner,{})
+                for name in drafts:
+                    links[name] = name
+                    store.data['sets'].append(dict(id=name,name=name,character_id=owner,kind='set',media_ids=[],
+                                                   colors=[],created_at=stamp,updated_at=stamp,cover_source='auto'))
+                links['another-draft'] = 'ambiguous'
+            store.save()
+        organizer_apply()
+        native_date = '2026-01-01T00:00:45Z'
+        loss_date = '2026-01-01T00:00:50Z'
+        native = store.set_item('native-before-repeat')
+        donor = store.set_item('donor-before-repeat')
+        with patch.dict(store.update_set.__wrapped__.__globals__,set_change_iso=lambda:native_date):
+            store.update_set(native['id'],notes='Direct edit before an unchanged repeat')
+        old = copy.deepcopy(donor)
+        old['media_ids']=['lost']
+        donor['updated_at']=loss_date
+        loss = {'operation':'organizer_apply','change':log.delta(old,donor)}
+        store.tracking.ingest([store._tracking_event('library.sets',donor['id'],loss)])
+        store._saved_data['sets'] = copy.deepcopy(store.data['sets'])
+        organizer_apply(retry=True)
+        store.update_set('direct', notes='Later Library edit')
+        snapshot = copy.deepcopy(store.data['sets'])
+        reopened = type(store)(store.root)
+        visible = {g['id']:g for g in reopened.public_library()['sets']}
+        self.assertEqual(visible['newer']['recent_updated_at'],'2026-01-01T00:00:02.300000Z')
+        self.assertEqual(visible['older']['recent_updated_at'],'2026-01-01T00:00:01.200000Z')
+        self.assertNotIn('recent_updated_at',visible['direct'])
+        self.assertNotIn('recent_updated_at',visible['ambiguous'])
+        self.assertEqual(visible[native['id']]['recent_updated_at'],native_date)
+        self.assertEqual(visible[donor['id']]['recent_updated_at'],loss_date)
+        self.assertEqual(reopened.data['sets'],snapshot)
+        checkpoint = reopened.create_checkpoint({'label':'Before later edits'})
+        reopened.update_set('newer',notes='After checkpoint')
+        preview = reopened.checkpoint_preview({'id':checkpoint['id']})
+        reopened.checkpoint_restore({'id':checkpoint['id'],'token':preview['token']})
+        self.assertEqual(reopened.public_library()['sets'],list(visible.values()))
+        self.assertEqual(type(store)(store.root).public_library()['sets'],list(visible.values()))
 
     def test_opening_battles_preserves_pending_import_preview(self):
         draft = self.draft(True)

@@ -836,6 +836,18 @@
   }
   root.naiSyncSetsVisibility = ensureControls;
 
+  function setChangeTime(set) {
+    for (const stamp of [set.recent_updated_at,set.updated_at,set.created_at]) {
+      if (typeof stamp !== 'string') continue;
+      const millis=Date.parse(stamp);
+      if (Number.isFinite(millis)) {
+        const fraction=(stamp.match(/\.(\d+)/)?.[1] || '').padEnd(6,'0');
+        return millis*1000+Number(fraction.slice(3,6));
+      }
+    }
+    return 0;
+  }
+
   function visibleCollections() {
     const q=String(searchInput.value || '').trim().toLowerCase(),stats=new Map();
     let sets=setsForCurrentCharacter(true).filter(s=>{
@@ -850,7 +862,10 @@
     if(collectionSort==='images-desc')sets.sort((a,b)=>stats.get(b.id).images-stats.get(a.id).images || name(a,b));
     if(collectionSort==='images-asc')sets.sort((a,b)=>stats.get(a.id).images-stats.get(b.id).images || name(a,b));
     if(collectionSort==='name')sets.sort(name);
-    if(collectionSort==='updated')sets.sort((a,b)=>(Date.parse(b.updated_at||b.created_at)||0)-(Date.parse(a.updated_at||a.created_at)||0)||name(a,b));
+    if(collectionSort==='updated'){
+      const updated=new Map(sets.map(set=>[set.id,setChangeTime(set)]));
+      sets.sort((a,b)=>updated.get(b.id)-updated.get(a.id)||name(a,b));
+    }
     return root.naiSortRankedSets?.(sets,collectionSort) || sets;
   }
 
