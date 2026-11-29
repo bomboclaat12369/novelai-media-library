@@ -166,11 +166,15 @@ class ReviewSetTests(unittest.TestCase):
         self.store._thumbnail_queue.join()
         self.store = type(self.store)(self.store.root)
         current = self.store.review_set_item(sid)
-        self.store.edit_review_set(sid, {'review_revision':current['review_revision'], 'name':'Library review edit'})
+        retained = current['media_ids'][1:]
+        self.store.edit_review_set(sid, {'review_revision':current['review_revision'], 'name':'Library review edit',
+                                        'media_ids':retained})
         retried = self.store.organizer_preview(request)
         self.assertEqual(retried['review_mapping'], {'held': sid})
         self.assertEqual(retried['review_dispositions'], {'held':'held'})
         self.assertEqual(retried['sets'][0]['name'], 'Library Review Edit')
+        self.assertEqual(retried['sets'][0]['count'], 1)
+        self.assertFalse(retried['imports'])
         current = self.store.review_set_item(sid)
         self.store.promote_review_set(sid, current['review_revision'])
         retried = self.store.organizer_preview(request)
@@ -193,7 +197,7 @@ class ReviewSetTests(unittest.TestCase):
         extra = self.import_image(1)
         independent = self.store.create_set(owner, 'Independent', [])
         unavailable = self.store.create_set(owner, 'Unavailable', [])
-        request = self.organizer_draft(['whole-one', 'whole-two', 'new-local'])
+        request = self.organizer_draft(['whole-one', 'whole-two', 'unsent-addition', 'new-local'])
         draft = request['draft']
         draft.pop('review_set_transfer')
         whole = dict(id='whole', saved=True, name='Old Workbench name', members=['whole-one', 'whole-two'])
@@ -208,7 +212,9 @@ class ReviewSetTests(unittest.TestCase):
         self.store.update_set(sid, name='Library decision', media_ids=[part_two, extra['id']],
                               aliases=['Library alias'], notes='Library notes', possible_duo=True)
         baseline = copy.deepcopy(self.store.set_item(sid))
+        self.store.delete_media(part_one)
         whole.update(under_review=True, library_id=sid)
+        whole['members'].append('unsent-addition')
         target.update(under_review=True)
         stale.update(under_review=True)
         self.store.delete_set(unavailable['id'])
@@ -237,9 +243,49 @@ class ReviewSetTests(unittest.TestCase):
         self.assertEqual([s['id'] for s in self.store.data['sets']], [independent['id']])
         result = self.transfer_organizer(request)
         self.assertEqual(result['reconciled_sets'], 0)
+        self.assertEqual(self.store.data['organizer_review_links']['test-workbench:'+owner]['whole']['members'],
+                         ['whole-one', 'whole-two'])
+        draft['sets'] = [whole]
+        draft.pop('review_set_reconcile_only')
+        plan = self.store.organizer_preview(request)
+        self.assertEqual([row['id'] for row in plan['imports']], ['unsent-addition'])
+        applied = self.transfer_organizer(request, plan)
+        self.assertEqual(applied['review_mapping'], {'whole':sid})
+        held = self.store.review_set_item(sid)
+        self.assertEqual(held['media_ids'][:2], [part_two, extra['id']])
+        self.assertEqual(self.store.media_item(held['media_ids'][2])['original_name'], 'unsent-addition.png')
+        plan = self.store.organizer_preview(request)
+        self.assertFalse(plan['imports'])
+        self.assertEqual(plan['sets'][0]['action'], 'unchanged')
+        self.assertEqual(plan['sets'][0]['count'], 3)
+        self.assertEqual(self.transfer_organizer(request, plan)['review_sets'], 0)
         promoted = self.store.promote_review_set(sid, held['review_revision'])
         self.assertEqual(promoted['name'], 'Library Decision')
-        self.assertEqual(promoted['media_ids'], [part_two, extra['id']])
+        self.assertEqual(promoted['media_ids'], held['media_ids'])
+
+    def test_organizer_status_only_respects_native_promotion_until_a_new_hold(self):
+        request = self.organizer_draft(['first', 'second', 'third'])
+        draft = request['draft']
+        group = dict(id='held', saved=True, name='Second Decision', under_review=True, members=['first', 'second'],
+                     review_decision_at=10)
+        draft['sets'] = [group]
+        sid = self.transfer_organizer(request)['review_mapping']['held']
+        held = self.store.review_set_item(sid)
+        regular = self.store.promote_review_set(sid, held['review_revision'])
+        draft['review_set_reconcile_only'] = True
+        self.assertEqual(self.store.organizer_preview(request)['sets'], [])
+        group['review_decision_at'] = 20
+        group['members'].append('third')
+        plan = self.store.organizer_preview(request)
+        self.assertEqual([(row['action'], row['count']) for row in plan['sets']], [('reconcile', 2)])
+        self.assertFalse(plan['imports'])
+        self.assertEqual(self.transfer_organizer(request, plan)['reconciled_sets'], 1)
+        held = self.store.review_set_item(sid)
+        self.assertEqual(held['media_ids'], regular['media_ids'])
+        self.assertEqual(self.store.organizer_preview(request)['sets'], [])
+        draft.pop('review_set_reconcile_only')
+        followup = self.store.organizer_preview(request)
+        self.assertEqual([row['id'] for row in followup['imports']], ['third'])
 
     def test_organizer_explicit_library_target_holds_only_additions(self):
         existing = self.import_image(1)

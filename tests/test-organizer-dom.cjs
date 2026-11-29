@@ -268,6 +268,38 @@ test('Import preview includes both queues by default and keeps an explicit scope
  }finally{f.dom.window.close()}
 });
 
+test('Import completion shows actual held, regular, reconciled and unchanged outcomes',async t=>{
+ const cases=[
+  ['held only',{sets:0,review_sets:1,unchanged_sets:1},[
+   '1 Set sent to Sets under review.','1 Set already up to date.']],
+  ['mixed',{sets:1,review_sets:3,reconciled_sets:1,unchanged_sets:2,
+   individuals:{photo:{destination:'main'},second:{destination:'review'}}},[
+   '1 regular Set applied.','2 Sets sent to Sets under review.','1 Set moved to Sets under review.',
+   '2 individual images processed.','2 Sets already up to date.']],
+  ['already up to date',{sets:0,review_sets:0,unchanged_sets:1},['1 Set already up to date.']],
+  ['no changes',{sets:0,review_sets:0},['No import changes were needed.']],
+ ];
+ for(const [name,result,expected] of cases)await t.test(name,async()=>{
+  const set={id:'held',name:'Held shoot',saved:true,under_review:true,count:1,members:['photo']};
+  const f=await fixture({state:{sets:[set]},route(route){
+   if(route==='transfer-preview')return {token:'transfer',sets:[{...set,action:'create'}],
+    individuals:[],imports:[],existing_count:1,conflicts:[],issues:[]};
+   if(route==='transfer-apply')return result;
+  }});try{
+   f.d.getElementById('applyDrafts').click();
+   const dialog=f.d.getElementById('transferDialog');
+   const apply=()=>[...dialog.querySelectorAll('button')].find(b=>b.textContent==='Apply changes');
+   await ready(apply);apply().click();
+   await ready(()=>dialog.querySelector('h2')?.textContent==='Import complete');
+   const messages=[...dialog.querySelectorAll('p')].map(p=>p.textContent);
+   assert.deepEqual(messages.slice(0,expected.length),expected);
+   assert.ok(!messages.some(message=>message.startsWith('0 ')));
+   if(name==='mixed')assert.match(messages[expected.length],/^1 image is in the library’s persistent Rapid Review queue/);
+   assert.deepEqual(f.errors,[]);
+  }finally{f.dom.window.close()}
+ });
+});
+
 test('Only update review status previews and applies the existing Set separately',async()=>{
  const sets=[{id:'existing',name:'Existing shoot',saved:true,under_review:true,members:[],count:0}];
  const pending={id:'photo',options:{destination:'main'}};

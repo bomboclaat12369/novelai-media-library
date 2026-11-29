@@ -116,7 +116,7 @@ async function showTransfer(plan){
  const regular=readySets-reconcile-held;
  const queued=(data.individuals||[]).length;
  const imageCount=amount=>amount+' individual '+(amount===1?'image':'images');
- const setCount=amount=>amount+' '+(amount===1?'Set':'Sets');
+ const setCount=(amount,label='Set')=>amount+' '+label+(amount===1?'':'s');
  const summary=transferReconcileOnly?[reconcile?setCount(reconcile)+' to move to Sets under review':'No previously imported Sets need a review status update']:[
   transferIncludeIndividuals?imageCount(individuals.length)+' queued':imageCount(queued)+' excluded',
   transferIncludeSets?regular+' regular Set '+(regular===1?'change':'changes'):'Saved Set drafts excluded',
@@ -163,12 +163,16 @@ async function showTransfer(plan){
    const result=await api('transfer-apply',{job:data.job,revision:data.state.revision,token:plan.token,conflicts:mode});
    await refresh();if(view)await open(currentKind,currentId,offset,false);
    const outcomes=Object.values(result.individuals||{}),review=outcomes.filter(i=>i.destination==='review').length;
-   const applied=transferReconcileOnly?setCount(result.reconciled_sets??reconcile)+' moved to Sets under review.':
-    imageCount(outcomes.length)+' processed · '+setCount(result.sets)+' applied.';
-   transferDialog.replaceChildren(el('h2','Import complete'),el('p',applied));
-   if(!transferReconcileOnly&&result.review_sets)transferDialog.append(el('p',setCount(result.review_sets)+' sent to Sets under review.'));
-   if(result.unchanged_sets)transferDialog.append(el('p',result.unchanged_sets+' sets already up to date.'));
-   if(review)transferDialog.append(el('p',review+' images are in the library’s persistent Rapid Review queue. Select this girl in the library and choose Resume Rapid Review for crops, categories, favorites, flags and individual or bulk decisions.'));
+   const moved=result.reconciled_sets||0,sent=(result.review_sets||0)-moved;
+   const messages=[];
+   if(result.sets)messages.push(setCount(result.sets,'regular Set')+' applied.');
+   if(sent>0)messages.push(setCount(sent)+' sent to Sets under review.');
+   if(moved)messages.push(setCount(moved)+' moved to Sets under review.');
+   if(outcomes.length)messages.push(imageCount(outcomes.length)+' processed.');
+   if(result.unchanged_sets)messages.push(setCount(result.unchanged_sets)+' already up to date.');
+   if(!messages.length)messages.push('No import changes were needed.');
+   transferDialog.replaceChildren(el('h2','Import complete'),...messages.map(message=>el('p',message)));
+   if(review)transferDialog.append(el('p',review+(review===1?' image is':' images are')+' in the library’s persistent Rapid Review queue. Select this girl in the library and choose Resume Rapid Review for crops, categories, favorites, flags and individual or bulk decisions.'));
    if(result.library_url){const link=el('a','Open Media Library');link.href=result.library_url;link.target='_blank';link.rel='noopener';transferDialog.append(link);}
    transferDialog.append(el('p','Original source files remain in place. A checkpoint was created before applying changes.','muted'),button('Close',()=>transferDialog.close()));
   }catch(e){status.textContent=e.message+' Preview again to resume safely.';cancel.disabled=false;retry.hidden=false;retry.disabled=false;}

@@ -4176,16 +4176,17 @@ class LibraryStore:
             return None
         store = self.data['_tracking_store']
         with closing(sqlite3.connect(self.tracking.path)) as db:
-            history = "SELECT payload FROM tracking_events WHERE kind=? AND entity=? AND store=? ORDER BY seq"
-            transfers = [json.loads(raw) for raw, in db.execute(history, ('library.sets', sid, store))]
-            creation = next((event for event in reversed(transfers)
-                             if event.get('change', {}).get('before', False) is None and event['change'].get('after')), {})
+            history = "SELECT seq,payload FROM tracking_events WHERE kind=? AND entity=? AND store=? ORDER BY seq"
+            transfers = [(seq, json.loads(raw)) for seq, raw in db.execute(history, ('library.sets', sid, store))]
+            created_seq, creation = next(((seq, event) for seq, event in reversed(transfers)
+                                          if event.get('change', {}).get('before', False) is None
+                                          and event['change'].get('after')), (0, {}))
             created = creation.get('change', {}).get('after', {})
             operation = creation.get('operation_id')
             if (not operation or creation.get('operation') != 'organizer_apply'
                     or created.get('character_id') != target['character_id']):
                 return None
-            for raw, in db.execute(history, ('library.organizer_links', namespace, store)):
+            for _, raw in db.execute(history, ('library.organizer_links', namespace, store)):
                 event = json.loads(raw)
                 if event.get('operation_id') != operation:
                     continue
@@ -4193,13 +4194,49 @@ class LibraryStore:
                 added = (change.get('after') or {}).get(draft_id, change.get('changes', {}).get(draft_id, {}).get('after'))
                 previous = (change.get('before') or {}).get(draft_id, change.get('changes', {}).get(draft_id, {}).get('before'))
                 if added == sid and previous is None:
-                    imported = set(created.get('media_ids', []))
-                    for transfer in transfers:
-                        if transfer.get('operation') == 'organizer_apply':
+                    imported = {mid: [created_seq] for mid in created.get('media_ids', [])}
+                    for seq, transfer in transfers:
+                        if seq > created_seq and transfer.get('operation') == 'organizer_apply':
                             delta = transfer['change'].get('changes', {}).get('media_ids', {})
-                            imported.update(mid for _, mid in delta.get('added', []))
-                    return imported
+                            for _, mid in delta.get('added', []):
+                                imported.setdefault(mid, []).append(seq)
+                    # Bound source evidence by the recorded import membership.
+                    # Only use bytes current at each transfer, including saved
+                    # source aliases of those bytes from explicit keeper decisions.
+                    sources, digests = set(), set()
+                    for mid, positions in imported.items():
+                        for through in positions:
+                            snapshots = [json.loads(raw) for raw, in db.execute(
+                                "SELECT payload FROM tracking_events WHERE kind='source.appearance' "
+                                "AND entity=? AND store=? AND seq<=? ORDER BY seq DESC", (mid, store, through))]
+                            if snapshots:
+                                digest = snapshots[0].get('sha256')
+                                digests.add(digest)
+                                for snapshot in snapshots:
+                                    if snapshot.get('sha256') == digest:
+                                        record = snapshot.get('catalog_record') or {}
+                                        sources.add(record.get('id'))
+                                        digests.add(record.get('sha'))
+                    sources.discard(None)
+                    digests.discard(None)
+                    return set(imported), sources, digests
         return None
+
+    def _can_reconcile_organizer_review(self, owner, namespace, draft_id, regular, issues):
+        sid = regular['id']
+        if self.review_set_item(sid):
+            issues.append('Resolve the existing held additions to “' + regular['name'] + '” in Library before holding the whole Set.')
+            return False
+        if any(other == sid and (scope, ident) != (namespace, draft_id)
+               for scope, links in self.data.get('organizer_links', {}).items() for ident, other in links.items()):
+            issues.append('“' + regular['name'] + '” is linked to another Workbench draft. Verify its Library destination first.')
+            return False
+        try:
+            self._check_review_members(owner, regular['media_ids'], sid, sid)
+        except ValueError as error:
+            issues.append(str(error))
+            return False
+        return True
 
     def _plan_organizer_review(self, group, owner, namespace, linked, receipt, repair_only, issues):
         draft_id = group['id']
@@ -4237,11 +4274,14 @@ class LibraryStore:
                          destination_id=review_id, name=(held or regular or group)['name'],
                          source_members=additions, already_applied=not (held or regular))
             return True
-        if receipt and not repair_only:
+        if receipt:
             known = set(receipt.get('members', []))
             additions = [member for member in group['members'] if member not in known]
             explicit_hold = (type(group.get('review_decision_at')) in (int, float)
                              and group['review_decision_at'] > receipt.get('decision_at', 0))
+            rehold = bool(regular and receipt['disposition'] == 'promoted' and receipt['kind'] == 'whole' and explicit_hold)
+            if repair_only and not rehold:
+                return False
             target = held or regular
             # An unchanged retry must never reopen a Library-reviewed decision.
             changed = bool(additions or explicit_hold)
@@ -4249,19 +4289,16 @@ class LibraryStore:
                 mode = 'unchanged'
             elif held:
                 mode = 'update'
-            elif explicit_hold and receipt['kind'] == 'whole':
-                if self.review_set_item(review_id):
-                    issues.append('Resolve the existing held additions to “' + regular['name'] + '” in Library before holding the whole Set.')
+            elif rehold:
+                if not self._can_reconcile_organizer_review(owner, namespace, draft_id, regular, issues):
                     return False
                 mode = 'reconcile'
             else:
                 mode = 'target'
             group.update(review_mode=mode, review_kind=receipt['kind'], name=(target or group)['name'],
-                         destination_id=review_id, source_members=additions if mode != 'unchanged' else [],
+                         destination_id=review_id, source_members=additions if mode != 'unchanged' and not repair_only else [],
                          already_applied=mode == 'unchanged')
             return True
-        if receipt and repair_only:
-            return False
         if regular_id and not regular:
             issues.append('Destination Set unavailable: ' + group['name'])
             return False
@@ -4271,13 +4308,7 @@ class LibraryStore:
                 issues.append('Could not verify that Workbench created “' + group['name'] + '”. Its Library Set stays in place.')
             return False
         if imported is not None:
-            if self.review_set_item(regular_id):
-                issues.append('Resolve the existing held additions to “' + regular['name'] + '” in Library before holding the whole Set.')
-                return False
-            try:
-                self._check_review_members(owner, regular['media_ids'], regular_id, regular_id)
-            except ValueError as error:
-                issues.append(str(error))
+            if not self._can_reconcile_organizer_review(owner, namespace, draft_id, regular, issues):
                 return False
             mode, kind = 'reconcile', 'whole'
         elif regular:
@@ -4285,9 +4316,14 @@ class LibraryStore:
         else:
             mode, kind = 'create', 'whole'
         target = (self.review_set_item(regular_id) or regular) if mode == 'target' else regular
+        previous_members, seen_sources, digests = imported or (set(), set(), set())
+        acknowledged = [ident for ident in group['members']
+                        if ident in seen_sources or ident.removeprefix('video:') in digests]
+        acknowledged_set = set(acknowledged)
         group.update(review_mode=mode, review_kind=kind, name=target['name'] if target else title_case_label(group['name']),
-                     destination_id=regular_id, source_members=[] if repair_only else group['members'],
-                     previous_members=imported, already_applied=False)
+                     destination_id=regular_id,
+                     source_members=[] if repair_only else [ident for ident in group['members'] if ident not in acknowledged_set],
+                     previous_members=previous_members, acknowledged_members=acknowledged, already_applied=False)
         return True
 
     def _plan_organizer_names(self, owner, groups, namespace, linked):
@@ -4357,9 +4393,6 @@ class LibraryStore:
                         not regular_acknowledged)):
                     if self._plan_organizer_review(group, owner, namespace, linked, receipt, repair_only,
                                                    review_warnings if repair_only else issues):
-                        prior = group.get('previous_members') or set()
-                        group['source_members'] = [ident for ident in group['source_members']
-                                                   if known.get(catalog.get(ident, {}).get('sha'), {}).get('id') not in prior]
                         if group['review_mode'] == 'create' and (not group['name'] or len(group['name']) > 250):
                             issues.append('Invalid Set name.')
                         if group['review_mode'] in ('create', 'target'):
@@ -4447,7 +4480,8 @@ class LibraryStore:
                 if group.get('review_mode') == 'target':
                     current = set(self.set_item(sid)['media_ids'])
                     if all(mapping.get(ident) in current for ident in group['source_members']):
-                        group.update(review_mode='target_noop', already_applied=True, source_members=[])
+                        group.update(review_mode='target_noop', already_applied=True,
+                                     acknowledged_members=group['source_members'], source_members=[])
                         review_warnings.append('All selected files already belong to “'+name+'”. There are no additions to review.')
                         continue
                 for ident in group['source_members']:
@@ -4480,8 +4514,11 @@ class LibraryStore:
                     row['under_review'] = bool(group.get('under_review'))
                     if row['under_review'] and group.get('review_mode') == 'unchanged':
                         ident, sid = group['id'], group['destination_id']
+                        disposition = self._organizer_review_disposition(sid, receipts[ident])
                         result['review_mapping'][ident] = sid
-                        result['review_dispositions'][ident] = self._organizer_review_disposition(sid, receipts[ident])
+                        result['review_dispositions'][ident] = disposition
+                        target = self.review_set_item(sid) if disposition == 'held' else self.set_item(sid) if disposition == 'promoted' else None
+                        row['count'] = len(target['media_ids']) if target else 0
                     if group.get('review_mode') == 'reconcile':
                         row['action'] = 'reconcile'
                         target = self.set_item(group['destination_id'])
@@ -4523,7 +4560,8 @@ class LibraryStore:
         if mode == 'link':
             return sid, 'promoted', False
         if mode == 'target_noop':
-            return sid, 'unchanged_target', False
+            receipt = self.data.get('organizer_review_links', {}).get(session['namespace'], {}).get(group['id'], {})
+            return sid, self._organizer_review_disposition(sid, receipt), False
         if mode == 'unchanged':
             receipt = self.data['organizer_review_links'][session['namespace']][group['id']]
             return sid, self._organizer_review_disposition(sid, receipt), False
@@ -4680,13 +4718,14 @@ class LibraryStore:
                                 decision = group.get('review_decision_at')
                                 receipt = receipts.get(ident, {})
                                 receipts[ident] = dict(id=sid, kind=group['review_kind'], disposition=disposition,
-                                    members=list(dict.fromkeys(receipt.get('members', []) + group['members'])),
+                                    members=list(dict.fromkeys(receipt.get('members', []) + group.get('acknowledged_members', [])
+                                                               + group['source_members'])),
                                     decision_at=decision if type(decision) in (int, float) else receipt.get('decision_at', 0))
                         elif disposition == 'promoted':
                             links[ident] = sid
                             regular_count += changed
                             receipt = receipts[ident]
-                            receipt['members'] = list(dict.fromkeys(receipt.get('members', []) + group['members']))
+                            receipt['members'] = list(dict.fromkeys(receipt.get('members', []) + group['source_members']))
                         continue
                     if group['already_applied']:
                         continue
