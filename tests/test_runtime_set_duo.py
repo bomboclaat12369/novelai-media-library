@@ -31,6 +31,34 @@ class DuoTests(unittest.TestCase):
     def write(self, value, expected=None):
         return self.post(self.path, {'expected': expected, 'duo': value})[0]
 
+    def test_multiple_duos_compete_once_and_edit_independently(self):
+        a, b, c, d = self.ids
+        first, second = duo(a, b), duo(c, d)
+        slot = 'a' * 32
+        path = self.path + '/' + slot
+        def edit(expected, value):
+            return self.post(path, {'expected':expected, 'duo':value})[0]
+        def entries():
+            return self.store.battles.request('summary', {'character_id':self.character['id']})['entries']
+        self.assertEqual(self.write(first), 200)
+        self.assertEqual(edit(None, duo(b, c)), 400)
+        self.assertEqual(edit(None, second), 200)
+        self.assertEqual(edit(None, second), 200)
+        board = entries()
+        self.assertCountEqual([row['images'] for row in board], [[a,b], [c,d]])
+        self.assertTrue(all(row['duo_side'] for row in board))
+        ratings = {row['id']:row['rating'] for row in board}
+        self.assertEqual(edit(second, duo(d,c)), 200)
+        self.assertEqual({row['id']:row['rating'] for row in entries()}, ratings)
+        self.assertEqual(edit(second, None), 400)
+        other = self.store.create_set(self.character['id'], 'Overlap', [a,d])
+        with self.assertRaisesRegex(ValueError, 'already belongs'):
+            self.store.set_duo(other['id'], {'expected':None, 'duo':duo(a,d)})
+        self.assertEqual(self.write(None, first), 200)
+        self.assertEqual(self.store.set_item(self.group['id'])['after_hours_duos'][slot], duo(d,c))
+        self.assertEqual(edit(duo(d,c), None), 200)
+        self.assertNotIn('after_hours_duos', self.store.set_item(self.group['id']))
+
     def test_two_distinct_set_photos_and_version_compatibility(self):
         a, b, *_ = self.ids
         other = self.store.add_character('Other')['id']

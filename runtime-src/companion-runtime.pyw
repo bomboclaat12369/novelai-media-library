@@ -148,6 +148,15 @@ def json_bytes(obj: Any) -> bytes:
     return json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
+def set_duo_recipes(group):
+    first = group.get('after_hours_duo')
+    if first is not None:
+        yield None, first
+    extra = group.get('after_hours_duos', {})
+    if isinstance(extra, dict):
+        yield from extra.items()
+
+
 class OutfitMatcher:
     """On-demand local image retrieval. Never writes library metadata or originals."""
     MODEL_URL = 'https://huggingface.co/Marqo/marqo-fashionSigLIP/resolve/c56244cc94f92419e8369fa71efdaf403b124ce8/onnx/vision_model.onnx'
@@ -1114,30 +1123,32 @@ class BattleRankings:
                            'categories':list(m.get('categories',[])), 'flagged_for_removal':bool(m.get('flagged_for_removal')),
                            'sets':memberships.get(ident,[]),'captain_sets':captains.get(ident,[])}
                     for ident,m in media.items() if self.store._in_main(m)}
+            claimed = set()
             for group in groups:
-                duo = group.get('after_hours_duo')
-                if (group.get('in_purgatory') or not isinstance(duo, dict)
-                        or type(duo.get('version')) is not int or duo['version'] != 1):
-                    continue
-                sides = duo.get('media_ids')
-                if (not isinstance(sides, list) or len(sides) != 2
-                        or any(not isinstance(mid, str) or not mid for mid in sides)
-                        or sides[0] == sides[1] or self.store._set_photo_problem(group, sides, media)):
-                    continue
-                # The same two originals keep one identity when their front and back swap.
-                ident = 'duo:' + uuid.uuid5(uuid.NAMESPACE_URL, json.dumps(sorted(sides))).hex
-                if ident in entries:
-                    continue
-                for mid in sides:
-                    entries.pop(mid, None)
-                entries[ident] = {
-                    'id':ident, 'name':group.get('name', 'Set'), 'duo_side':'front',
-                    'images':list(sides), 'count':2, 'preview_id':sides[0],
-                    'favorite':any(media[mid].get('favorite') for mid in sides),
-                    'categories':list(dict.fromkeys(c for mid in sides for c in media[mid].get('categories', []))),
-                    'flagged_for_removal':False, 'sets':[{'id':group['id'], 'name':group.get('name', 'Set')}],
-                    'captain_sets':[label for mid in sides for label in captains.get(mid, [])],
-                }
+                for _, duo in set_duo_recipes(group):
+                    if (group.get('in_purgatory') or not isinstance(duo, dict)
+                            or type(duo.get('version')) is not int or duo['version'] != 1):
+                        continue
+                    sides = duo.get('media_ids')
+                    if (not isinstance(sides, list) or len(sides) != 2
+                            or any(not isinstance(mid, str) or not mid for mid in sides)
+                            or sides[0] == sides[1] or self.store._set_photo_problem(group, sides, media)):
+                        continue
+                    # The same two originals keep one identity when their front and back swap.
+                    ident = 'duo:' + uuid.uuid5(uuid.NAMESPACE_URL, json.dumps(sorted(sides))).hex
+                    if claimed.intersection(sides):
+                        continue
+                    claimed.update(sides)
+                    for mid in sides:
+                        entries.pop(mid, None)
+                    entries[ident] = {
+                        'id':ident, 'name':group.get('name', 'Set'), 'duo_side':'front',
+                        'images':list(sides), 'count':2, 'preview_id':sides[0],
+                        'favorite':any(media[mid].get('favorite') for mid in sides),
+                        'categories':list(dict.fromkeys(c for mid in sides for c in media[mid].get('categories', []))),
+                        'flagged_for_removal':False, 'sets':[{'id':group['id'], 'name':group.get('name', 'Set')}],
+                        'captain_sets':[label for mid in sides for label in captains.get(mid, [])],
+                    }
             return entries
         entries = {}
         for group in groups:
@@ -5158,7 +5169,7 @@ class LibraryStore:
             return copy.deepcopy(group)
 
     @TrackingJournal.action('manual')
-    def set_duo(self, set_id, body):
+    def set_duo(self, set_id, body, slot=None):
         """Keep the two side identities on the Set, including if a member later moves."""
         with self.lock:
             group = self.set_item(set_id)
@@ -5166,7 +5177,12 @@ class LibraryStore:
                 raise ValueError('Choose a library Set.')
             if not isinstance(body, dict) or 'expected' not in body or 'duo' not in body:
                 raise ValueError('Reopen the Duo editor before saving.')
-            previous = group.get('after_hours_duo')
+            extra = group.get('after_hours_duos', {})
+            if not isinstance(extra, dict):
+                raise ValueError('Update the Library to edit this Duo collection.')
+            if slot is not None and not re.fullmatch(r'[0-9a-f]{32}', slot):
+                raise ValueError('Invalid Duo identifier.')
+            previous = extra.get(slot) if slot is not None else group.get('after_hours_duo')
             if previous is not None and (not isinstance(previous, dict)
                     or type(previous.get('version')) is not int or previous['version'] != 1):
                 raise ValueError('Update the Library to edit this Duo format.')
@@ -5186,11 +5202,27 @@ class LibraryStore:
                 if problem:
                     raise ValueError(problem)
                 self._require_set_originals(ids, media)
+                for other in self.data.get('sets', []):
+                    for other_slot, recipe in set_duo_recipes(other):
+                        if other['id'] == set_id and other_slot == slot:
+                            continue
+                        if isinstance(recipe, dict) and isinstance(recipe.get('media_ids'), list) and any(
+                                mid in recipe['media_ids'] for mid in ids):
+                            raise ValueError('A selected photo already belongs to another Duo.')
             if previous == duo:
                 return copy.deepcopy(group)
             if previous != body['expected']:
                 raise ValueError('The saved Duo changed. Reopen the editor to see the current sides.')
-            if duo is None:
+            if slot is not None:
+                if duo is None:
+                    extra.pop(slot, None)
+                else:
+                    extra[slot] = copy.deepcopy(duo)
+                if extra:
+                    group['after_hours_duos'] = extra
+                else:
+                    group.pop('after_hours_duos', None)
+            elif duo is None:
                 group.pop('after_hours_duo', None)
             else:
                 group['after_hours_duo'] = copy.deepcopy(duo)
@@ -8902,9 +8934,9 @@ class MediaHandler(BaseHTTPRequestHandler):
             if match:
                 self._send_json(200, self.store.set_evolution(match.group(1), self._read_json()))
                 return
-            match = re.fullmatch(r"/api/sets/([0-9a-f]+)/duo", path)
+            match = re.fullmatch(r"/api/sets/([0-9a-f]+)/duo(?:/([0-9a-f]{32}))?", path)
             if match:
-                self._send_json(200, self.store.set_duo(match.group(1), self._read_json()))
+                self._send_json(200, self.store.set_duo(match.group(1), self._read_json(), match.group(2)))
                 return
             match = re.fullmatch(r"/api/sets/([0-9a-f]+)", path)
             if match:

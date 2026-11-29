@@ -348,10 +348,10 @@
     flip.focus();
   }
 
-  root.naiEditSetDuo = function(group, library, request, onSave) {
+  root.naiEditSetDuo = function(group, library, request, onSave, slot=null) {
     const owner = library.characters.find(character => character.id === group.character_id);
     if (!owner || (group.kind || 'set') !== 'set' || root.naiViewerOnly) return;
-    const expected = group.after_hours_duo ?? null;
+    const expected = (slot ? group.after_hours_duos?.[slot] : group.after_hours_duo) ?? null;
     const dialog = root.naiCards.modal('Duo · ' + group.name);
     dialog.wrap.classList.add('naiDuoEditor');
     if (expected !== null && expected.version !== 1) {
@@ -359,6 +359,13 @@
       return;
     }
     const photos = setPhotos(group, library);
+    for (const other of library.sets || []) {
+      const recipes = [[null, other.after_hours_duo], ...Object.entries(other.after_hours_duos || {})];
+      for (const [key, recipe] of recipes) {
+        if (other.id === group.id && key === slot) continue;
+        for (const id of recipe?.media_ids || []) photos.delete(id);
+      }
+    }
     const ids = sides.map((_, i) => expected?.media_ids?.[i] || null);
     let side = 0;
     const slots = make('div');
@@ -418,16 +425,18 @@
     dialog.body.className = 'naiDuoWorkspace';
     dialog.body.append(selection, choices);
     if (group.in_purgatory) dialog.error.textContent = 'Restore this Set from Purgatory before saving its Duo.';
+    else if (photos.size < 2) dialog.error.textContent = 'This Duo needs two available Set photos. Photos already used in another Duo are excluded.';
 
     async function persist(duo) {
       let saved;
       await dialog.run(async () => {
         try {
-          saved = await request({method:'POST', path:'/api/sets/' + encodeURIComponent(group.id) + '/duo',
+          saved = await request({method:'POST', path:'/api/sets/' + encodeURIComponent(group.id) + '/duo' + (slot ? '/' + slot : ''),
             headers:{'Content-Type':'application/json'}, data:JSON.stringify({expected, duo})});
         } catch (error) {
           // Older companions serve the updated editor but have no Duo endpoint.
           if (error.message === 'Not found' || error.message === 'Request failed (404)') {
+            if (slot) throw new Error('Multiple Duos need companion 2.7.92 or later. Update and restart the companion.');
             throw new Error('Duo saves need Media Library companion 2.7.82 or later. Update and restart the companion, then try again.');
           }
           throw error;

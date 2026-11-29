@@ -156,6 +156,26 @@ async function run() {
       await editor.waitFor({state:'detached'});
       const saved = (await library()).sets.find(row => row.id === group.id).after_hours_duo;
       assert.deepEqual(saved, {version:1, media_ids:[b,a]});
+      if (i === 0) {
+        const [c,d] = group.media_ids.slice(2,4);
+        await page.getByRole('button', {name:'Create another Duo',exact:true}).click();
+        assert.equal(await pick(a).count(), 0);
+        assert.equal(await pick(b).count(), 0);
+        await pick(c).click();
+        await pick(d).click();
+        await action(editor,'Save Duo').click();
+        await editor.waitFor({state:'detached'});
+        const updated = (await library()).sets.find(row=>row.id===group.id);
+        assert.deepEqual(updated.after_hours_duo,saved);
+        assert.deepEqual(Object.values(updated.after_hours_duos),[{version:1,media_ids:[c,d]}]);
+        await page.getByRole('button',{name:/^Edit Duo · /}).click();
+        page.once('dialog', dialog=>dialog.accept());
+        await action(editor,'Remove Duo').click();
+        await editor.waitFor({state:'detached'});
+        const remaining = (await library()).sets.find(row=>row.id===group.id);
+        assert.deepEqual(remaining.after_hours_duo,saved);
+        assert.equal(remaining.after_hours_duos,undefined);
+      }
       await page.getByRole('button', {name:'Edit Duo', exact:true}).click();
       assert((await action(editor, 'Choose front photo').innerText()).includes(initial.media.find(row => row.id === b).original_name));
       const boardRequest=page.waitForResponse(response=>response.url().endsWith('/api/battles/summary'));

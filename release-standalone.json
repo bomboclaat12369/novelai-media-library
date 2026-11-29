@@ -23,7 +23,7 @@
     "ui-src/set-scan.js",
     "ui-src/set-picker.js",
     "ui-src/sets.js",
-    "payload/userscript-2.9.37.set-cards.txt",
+    "ui-src/set-evolution.js",
     "ui-src/set-import.js",
     "payload/userscript-2.8.82.crop-bridge.txt",
     "payload/userscript-2.8.4.drag-safety.txt",
@@ -58,8 +58,8 @@
     "payload/userscript-2.9.24.project-tools.txt",
     "payload/userscript-2.8.3.transport-end.txt"
   ],
-  "release_build": 199,
-  "version": "2.9.45",
+  "release_build": 200,
+  "version": "2.9.46",
   "title_artwork": {
     "team_captain": "assets/cards/captain-royal-ink.webp",
     "former_number_one": "assets/cards/former-number-one-legacy-gold.webp"
@@ -68,7 +68,6 @@
   "base_catalog": "assets/cards/base/catalog.json",
   "minify_javascript": true,
   "module_sources": {
-    "payload/userscript-2.9.37.set-cards.txt": "ui-src/set-evolution.js",
     "payload/userscript-2.9.37.encore.txt": "ui-src/encore-card.js",
     "payload/userscript-2.9.24.project-tools.txt": "ui-src/project-tools.js",
     "payload/userscript-2.9.24.missing-files.txt": "duplicate-review/missing-files.js",

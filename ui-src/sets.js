@@ -524,13 +524,27 @@
     evolutionButton.type='button';evolutionButton.id='naiCurateEvolution';
     const duoButton=document.createElement('button');
     duoButton.type='button';duoButton.id='naiCurateDuo';
+    const moreDuos=document.createElement('div');
+    moreDuos.className='naiSetReminders';
     function labelCards(group){
       const status=group.after_hours_evolution?.status;
       evolutionButton.textContent='Curate After Hours evolution'+(status==='ready'?' · Ready':status==='candidate'?' · Candidate':'');
       duoButton.textContent=group.after_hours_duo?'Edit Duo':'Create Duo';
+      moreDuos.replaceChildren();
+      const addButton=(text,slot)=>{
+        const button=document.createElement('button');
+        button.type='button';button.textContent=text;
+        button.onclick=()=>editCards(root.naiEditSetDuo,slot || crypto.randomUUID().replaceAll('-',''));
+        moreDuos.append(button);
+      };
+      for(const [slot,recipe] of Object.entries(group.after_hours_duos || {})){
+        const names=(recipe?.media_ids || []).map(id=>mediaById(id)?.original_name || 'Unavailable photo');
+        addButton('Edit Duo · '+names.join(' / '),slot);
+      }
+      if(group.after_hours_duo)addButton('Create another Duo');
     }
     labelCards(set);
-    async function editCards(editor){
+    async function editCards(editor,slot){
       try{
         await refreshLibrary();
         const current=setById(id);
@@ -538,12 +552,12 @@
         editor(current,library,gmRequest,async updated=>{
           labelCards(updated);
           await applySetChanges();
-        });
+        },slot);
       }catch(error){dialog.wrap.querySelector('.naiSetDialogStatus').textContent=error.message;}
     }
     evolutionButton.onclick=()=>editCards(root.naiEditSetEvolution);
     duoButton.onclick=()=>editCards(root.naiEditSetDuo);
-    dialog.wrap.querySelector('.naiSetDialogStatus').before(evolutionButton,duoButton);
+    dialog.wrap.querySelector('.naiSetDialogStatus').before(evolutionButton,duoButton,moreDuos);
     dialog.save.onclick=()=>dialog.run(async()=>{
       if(!name.value.trim())throw Error('Enter a Set name.');
       const changes={};
