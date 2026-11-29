@@ -50,6 +50,31 @@ def add_instagram(bulk,ids):
 
 
 class OrganizerTests(unittest.TestCase):
+    def test_exact_move_keeps_original_post_and_preview(self):
+        with tempfile.TemporaryDirectory() as temp:
+            engine,bulk,org,ids=fixture(temp)
+            ident=ids[0]
+            record=copy.deepcopy(org.catalog[ident])
+            source=Path(record['path'])
+            keeper=Path(temp)/'library.jpg'
+            keeper.write_bytes(source.read_bytes())
+            quarantine=Path(temp)/'quarantined.jpg'
+            source.rename(quarantine)
+            with engine.db() as db:
+                db.execute("INSERT INTO moves(id,src,dst,sha,state,created,keeper_sha,keeper_path) VALUES (?,?,?,?,?,?,?,?)",
+                           ('m',str(source),str(quarantine),ident,'moved',1,ident,str(keeper)))
+            self.assertEqual(org.original_path(ident),keeper)
+            self.assertTrue(org.preview(ident,400).startswith(b'\xff\xd8'))
+            self.assertEqual(org.catalog[ident],record)
+            self.assertTrue(quarantine.is_file())
+            with engine.db() as db:db.execute("UPDATE moves SET state='restored' WHERE id='m'")
+            with self.assertRaisesRegex(ValueError,'could not be verified'):org.preview(ident,400)
+            with engine.db() as db:db.execute("UPDATE moves SET state='moved',keeper_sha='different' WHERE id='m'")
+            with self.assertRaisesRegex(ValueError,'could not be verified'):org.original_path(ident)
+            with engine.db() as db:db.execute("UPDATE moves SET keeper_sha=? WHERE id='m'",(ident,))
+            keeper.write_bytes(b'other bytes')
+            with self.assertRaisesRegex(ValueError,'could not be verified'):org.preview(ident,400)
+
     def test_dated_instagram_carousel_order_from_recovered_origins(self):
         with tempfile.TemporaryDirectory() as temp:
             engine,bulk,org,ids=fixture(temp)

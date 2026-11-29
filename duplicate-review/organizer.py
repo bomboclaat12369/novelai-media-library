@@ -42,6 +42,14 @@ def set_transfer_receipts(group):
     return group.get('applied_at'), group.get('review_applied_at')
 
 
+@lru_cache(maxsize=1024)
+def keeper_digest(path, stamp):
+    digest = sha256(path)
+    if stat_key(path) != stamp:
+        raise ValueError('The duplicate keeper changed while being read.')
+    return digest
+
+
 class OrganizerRevisionChanged(ValueError):
     pass
 
@@ -1532,6 +1540,39 @@ class Organizer:
         finally:
             with self.lock:self.load_vectors();self.job['running']=False
 
+    def readable_source(self, item):
+        path = Path(item['path'])
+        try:
+            stamp = stat_key(path)
+        except FileNotFoundError:
+            # Keep the inventory ID and original post path. Only the bytes used
+            # for reading follow a completed, byte-exact duplicate decision.
+            digest = item['sha']
+            if item.get('quarantine_only') or item.get('media_type', 'image') != 'image':
+                raise
+            with self.engine.db() as db:
+                seen = {path}
+                while True:
+                    row = db.execute(
+                        "SELECT keeper_path,keeper_sha FROM moves WHERE src=? AND state='moved' AND sha=? "
+                        "ORDER BY created DESC,rowid DESC LIMIT 1", (str(path), digest)).fetchone()
+                    if not row or not row[0] or row[1] != digest:
+                        break
+                    path = Path(row[0])
+                    if (path in seen or not path.is_absolute() or path.resolve() != path
+                            or '_duplicate_review_quarantine' in (p.casefold() for p in path.parts)):
+                        break
+                    seen.add(path)
+                    if path.is_file() and not linked(path):
+                        stamp = stat_key(path)
+                        if keeper_digest(path, stamp) == digest:
+                            return path, stamp
+                        break
+            raise ValueError('The original is missing and its exact duplicate keeper could not be verified. Check Missing files.')
+        if linked(path) or (stamp != item['stamp'] and not self.engine.recovered_original(item)):
+            raise ValueError('Image changed or moved since inventory.')
+        return path, stamp
+
     def original_path(self,ident,expected_job=None,expected_scope=None,*,allow_video=False):
         with self.lock,self.bulk.lock:
             if expected_job is None:self.bind()
@@ -1540,9 +1581,7 @@ class Organizer:
             allowed=('image','video') if allow_video else ('image',)
             if not item or item.get('media_type','image') not in allowed:
                 raise ValueError('Choose a photo or clip from the saved inventory.' if allow_video else 'Choose an image from the saved inventory.')
-            path=Path(item['path'])
-            if linked(path) or (stat_key(path)!=item['stamp'] and not self.engine.recovered_original(item)):raise ValueError('Image changed or moved since inventory.')
-            return path
+            return self.readable_source(item)[0]
 
     def preview(self,ident,size,expected_job=None,expected_scope=None):
         with self.lock,self.bulk.lock:
@@ -1550,8 +1589,7 @@ class Organizer:
             else:self.check_selection_scope(expected_job,expected_scope)
             item=self.catalog.get(ident)
             if not item:raise ValueError('Image is not in the saved inventory.')
-            path=Path(item['path']);stamp=stat_key(path)
-            if linked(path) or (stamp!=item['stamp'] and not self.engine.recovered_original(item)):raise ValueError('Image changed or moved since inventory.')
+            path,stamp=self.readable_source(item)
             size=min(2400,max(240,int(size)))
             key=hashlib.sha256((item.get('analysis_sha',item['sha'])+':'+stamp+':'+str(size)+':preview-v1').encode()).hexdigest()
             path=Path(item.get('matching_frame_path') or path)

@@ -1,8 +1,7 @@
 {
   "schema": 1,
-  "id": "alice-set-pixel-sort-2.9.45",
-  "components": [
-    "standalone"
-  ],
-  "publish": true
+  "id": "workbench-exact-copy-keeper-previews-2.0.55",
+  "components": ["workbench"],
+  "publish": true,
+  "workbench_notes": "Workbench can show photos from their verified keepers after Select exact copies and move, including keepers in Media Library. Your Set membership and original post order are preserved."
 }
