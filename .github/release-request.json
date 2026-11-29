@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "id": "workbench-finish-shoot-original-post-2.0.52",
+  "id": "workbench-finish-shoot-review-ui-2.0.53",
   "components": ["workbench"],
   "publish": true,
-  "workbench_notes": "Finish a shoot from its original post, select consecutive photos across pages, and check likely additions from other posts. Queue individual photos to Main with a saved category and review both individual and Set changes together before importing."
+  "workbench_notes": "Open Finish this shoot from a photo, select a range in its original post, and switch between other posts and your full selection. Choose the destination and save the Set from the same review."
 }

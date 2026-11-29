@@ -681,11 +681,13 @@ def _anchor(organizer, review, body):
             pos = eligible[ident]
             review.seen[ident][(post, pos+1, 'anchor')] = {
                 'post':post, 'position':pos+1, 'surface':'anchor', 'view':'review', 'reason':'Explicit original-order range'}
-        range_offer = {'start': first, 'end': last, 'ids': included, 'excluded': last-first+1-len(included)}
+        range_offer = {'start': first, 'end': last, 'ids': included,
+                       'positions': [eligible[ident]+1 for ident in included],
+                       'excluded': last-first+1-len(included)}
     at = lambda n: _row(organizer, order[n], post, n+1) if 0 <= n < count else None
     anchor = {'id': 'anchor:'+post, 'post': _post(c.posts, post, count), 'before': at(offset-1),
               'after': at(end), 'rows': rows, 'focus_id': focus, 'focus_position': focus_at+1,
-              'offset': offset, 'total': count, 'has_before': offset>0, 'has_after': end<count,
+              'offset': offset, 'total': count, 'page_size': ANCHOR_SIZE, 'has_before': offset>0, 'has_after': end<count,
               'suggested_range': range_hint, 'mixed': post in c.mixed}
     return anchor, options, range_offer
 
@@ -773,7 +775,9 @@ def validate(organizer, body, state):
     if not ids and not (action == 'add' and review.starting):
         raise ValueError('Select at least one photo.')
     allowed = ('held', 'different') if action == 'reconsider' else ('review',)
-    if any(not any(proof['view'] in allowed for proof in review.evidence(i)) for i in ids):
+    starting = set(review.starting)
+    if any(not (action == 'add' and i in starting)
+           and not any(proof['view'] in allowed for proof in review.evidence(i)) for i in ids):
         raise ValueError('Select photos shown as eligible in this shoot review.')
     if action != 'add' and not review.group:
         raise ValueError('Save the shoot as a Set before recording these decisions.')
@@ -793,7 +797,9 @@ def validate(organizer, body, state):
             raise ValueError('This destination is no longer in the active Library.')
     if action != 'add':
         return review, action, ids, None
-    chosen = ids if review.target else list(dict.fromkeys([*review.starting, *ids]))
+    # The Selected view supplies the starting photo's exact position in the ordered choices.
+    ordered = body.get('use_selection_order') is True and starting.issubset(ids)
+    chosen = ids if ordered or not starting else list(dict.fromkeys([*review.starting, *ids]))
     if len(chosen) != len(independent(organizer.catalog, chosen, 15000)):
         raise ValueError('Some selected photos are recorded copies. Choose one keeper for each photo.')
     # Only explicitly selected, surviving, unassigned photos can create a Set.

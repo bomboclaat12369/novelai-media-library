@@ -592,9 +592,18 @@ class Organizer:
             ids=body.get('ids')
             if not isinstance(ids,list) or len(ids)>60 or any(not isinstance(i,str) for i in ids):
                 raise ValueError('Choose up to 60 selected photos per page.')
-            return {'images':[self.image(i,refresh_placement=False)|{'display_name':self.original_name(i,None)}
-                    for i in dict.fromkeys(ids) if i in self.catalog and not self.catalog[i].get('quarantine_only')
-                    and i not in self.discarded]}
+            posts=body.get('source_posts',{})
+            if not isinstance(posts,dict) or len(posts)>60 or any(not isinstance(post,str) for post in posts.values()):
+                raise ValueError('Choose recorded source posts for the selected photos.')
+            images=[]
+            for ident in dict.fromkeys(ids):
+                if ident not in self.catalog or self.catalog[ident].get('quarantine_only') or ident in self.discarded:
+                    continue
+                post=posts.get(ident)
+                if post not in self.catalog[ident].get('sources',{}):
+                    post=None
+                images.append(self.image(ident,refresh_placement=False)|{'display_name':self.original_name(ident,post)})
+            return {'images':images}
 
     def pinned_ids(self,state=None):
         """Resolve saved hashes through verified keeper/copy provenance after rescans."""
