@@ -243,9 +243,11 @@ test('Import preview includes both queues by default and keeps an explicit scope
  const sets=[{id:'ready',name:'New shoot',saved:true,members:[],count:0},{id:'held',name:'Held shoot',saved:true,under_review:true,members:[],count:0}];
  const f=await fixture({state:{individuals:[row],sets},route(route,body){
   if(route==='transfer-preview')return {token:'combined',sets:body.include_sets?[
-    {name:'New shoot',action:'create',count:2},{name:'Held shoot',action:'create',under_review:true,count:3},
+    {name:'New shoot',action:'create',count:1},{name:'Held shoot',action:'create',under_review:true,count:3},
     {name:'Existing shoot',action:'unchanged',count:4}]:[],
-   individuals:body.include_individuals?[row]:[],imports:[],existing_count:2,conflicts:[],issues:[]};
+   individuals:body.include_individuals?[row]:[],
+   imports:[...(body.include_sets?[{id:'set-photo',name:'Set photo.png'}]:[]),...(body.include_individuals?[{id:'photo',name:'Photo.png'}]:[])],
+   existing_count:2,conflicts:[],issues:[]};
  }});try{
   f.d.getElementById('applyDrafts').click();
   const dialog=f.d.getElementById('transferDialog'),scopeInputs=()=>[...dialog.querySelectorAll('input')];
@@ -253,10 +255,13 @@ test('Import preview includes both queues by default and keeps an explicit scope
   await ready(()=>scopeInputs().length===3);
   assert.deepEqual(previews(),[[true,true]]);
   assert.match(dialog.textContent,/1 individual image queued · 1 regular Set change · 1 Set to send to Sets under review · 1 Set up to date/);
-  assert.match(dialog.textContent,/New shoot — Create regular Set · 2 items/);
-  assert.match(dialog.textContent,/Held shoot — Create under review · 3 items/);
+  const rows=[...dialog.querySelectorAll('p')].map(p=>p.textContent);
+  assert.ok(rows.includes('New shoot — Create regular Set · 1 item'));
+  assert.ok(rows.includes('Held shoot — Create under review · 3 items'));
+  assert.match(dialog.textContent,/2 new files · 2 already imported or queued/);
   const tick=(n)=>{scopeInputs()[n].checked=!scopeInputs()[n].checked;scopeInputs()[n].dispatchEvent(new f.dom.window.Event('change',{bubbles:true}))};
   tick(0);await ready(()=>dialog.textContent.includes('individual image excluded'));
+  assert.match(dialog.textContent,/1 new file · 2 already imported or queued/);
   assert.deepEqual(previews(),[[true,true],[true,false]]);
   await f.dom.window.eval('task(()=>previewTransfer({keepScope:true}))');
   assert.deepEqual(previews(),[[true,true],[true,false],[true,false]]);

@@ -123,14 +123,14 @@ async function showTransfer(plan){
   ...(held?[setCount(held)+' to send to Sets under review']:[]),
   ...(reconcile?[setCount(reconcile)+' to move to Sets under review']:[]),
   ...(unchanged?[setCount(unchanged)+' up to date']:[]),
-  plan.imports.length+' new files',plan.existing_count+' already imported or queued',
+  plan.imports.length+(plan.imports.length===1?' new file':' new files'),plan.existing_count+' already imported or queued',
  ];
  transferDialog.replaceChildren(el('h2','Import to library'),el('p',summary.join(' · ')+'.'),transferScope());
  const list=el('div');list.style.cssText='max-height:40vh;overflow:auto';
  for(const g of plan.sets){
   const action={reconcile:'Move to Sets under review',unchanged:'Up to date',promote:'Promote to regular Set'}[g.action]||
    (g.action==='create'?'Create':'Update')+(g.under_review?' under review':' regular Set');
-  list.append(el('p',g.name+' — '+action+' · '+g.count+' items'));
+  list.append(el('p',g.name+' — '+action+' · '+g.count+(g.count===1?' item':' items')));
  }
  const names={main:'Main',categories:'Selected categories',review:'Review first',purgatory:'Purgatory'};
  for(const destination of Object.keys(names)){
