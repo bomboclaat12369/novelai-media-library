@@ -196,12 +196,13 @@ def apply_matches(organizer, state, db, prepared, hold_new=False):
 
 
 def undo_matches(organizer, db, undo):
+    from organizer import set_transfer_receipts
     db.executemany('DELETE FROM split_fragments WHERE scope=? AND id=?',((organizer.scope,k) for k in undo.get('held_fragments',())))
     for ident, previous in undo['previous'].items():
         row = db.execute('SELECT data FROM sets WHERE scope=? AND id=?',(organizer.scope,ident)).fetchone()
         current = json.loads(row[0]) if row else {}
         old = json.loads(previous) if previous is not None else {}
-        if current.get('applied_at') != old.get('applied_at'):
+        if set_transfer_receipts(current) != set_transfer_receipts(old):
             raise ValueError('This batch reached the Library. Restore its import checkpoint to undo that transfer.')
     for ident, previous in undo['previous'].items():
         if previous is None:

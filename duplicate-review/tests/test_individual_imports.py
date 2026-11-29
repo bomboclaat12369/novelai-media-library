@@ -111,6 +111,7 @@ class IndividualHTTPTests(unittest.TestCase):
         change('save',name='Ready shoot',ids=[focus,set_only])
         ready=next(g for g in state['sets'] if g['name']=='Ready Shoot')
         change('save',name='Held shoot',ids=[held],hold_for_review=True)
+        held_set=next(g for g in state['sets'] if g.get('under_review'))['id']
         change('discard',ids=[discarded])
         change('queue_individuals',ids=[queued],options={'destination':'main','favorite':True},character_id=owner)
         self.request('draft',{'job':job,'scope':scope,'revision':state['state']['revision'],
@@ -135,26 +136,27 @@ class IndividualHTTPTests(unittest.TestCase):
         self.assertEqual(state['state']['revision'],revision)
 
         plan=self.request('transfer-preview',{'job':job,'include_sets':True,'include_individuals':True})
-        self.assertEqual([g['id'] for g in plan['sets']],[ready['id']])
-        self.assertEqual(plan['under_review_count'],1)
+        self.assertEqual({g['id']:g['under_review'] for g in plan['sets']},{ready['id']:False,held_set:True})
         self.assertEqual({p['id'] for p in plan['individuals']},{focus,queued})
-        self.assertEqual({p['id'] for p in plan['imports']},{focus,set_only,queued})
+        self.assertEqual({p['id'] for p in plan['imports']},{focus,set_only,queued,held})
         for p in plan['imports']:
             self.request('transfer-import',{'job':job,'token':plan['token'],'id':p['id']})
         result=self.request('transfer-apply',{'job':job,'token':plan['token']})
         self.assertEqual(result['sets'],1)
+        self.assertEqual(result['review_sets'],1)
         media={row['sha256']:row for row in self.store.data['media']}
         self.assertTrue(media[focus]['in_all'])
         self.assertIn(category['id'],media[focus]['categories'])
         self.assertTrue(media[queued]['favorite'])
         self.assertEqual(self.store.set_item(result['mapping'][ready['id']])['media_ids'],[media[focus]['id'],media[set_only]['id']])
+        self.assertEqual(self.store.review_set_item(result['review_mapping'][held_set])['media_ids'],[media[held]['id']])
         refreshed=self.request('state')
         self.assertEqual(refreshed['state']['selection'],expected_selection)
         self.assertTrue(any(g.get('under_review') for g in refreshed['sets']))
         self.assertFalse(refreshed['individuals'])
         self.assertEqual({i:Path(org.catalog[i]['path']).read_bytes() for i in originals},originals)
         plan=self.request('transfer-preview',{'job':job,'include_sets':True,'include_individuals':True})
-        self.assertEqual([g['action'] for g in plan['sets']],['unchanged'])
+        self.assertEqual({(g['id'],g['action']) for g in plan['sets']},{(ready['id'],'unchanged'),(held_set,'unchanged')})
         self.assertFalse(plan['imports'])
 
     def test_main_shortcut_validates_current_categories_before_queueing_any_photo(self):
@@ -269,13 +271,13 @@ class IndividualHTTPTests(unittest.TestCase):
             held = dict(id='held', name='Held shoot', under_review=True, members=[self.ids[10]])
             db.execute('INSERT INTO sets VALUES (?,?,?)', (org.scope, 'held', json.dumps(held)))
         expected = dict(a='Night Shoot 6', b='Night Shoot 7', c='Night Shoot 5', d='Night Shoot 8',
-                        e='Pink Dress', f='Pink Dress 1', g='Night Shoot')
+                        e='Pink Dress', f='Pink Dress 1', g='Night Shoot', held='Held Shoot')
 
         def preview():
             plan = self.request('transfer-preview', {'job': job})
             self.assertEqual(plan['issues'], [])
             self.assertEqual({g['id']: g['name'] for g in plan['sets']}, expected)
-            self.assertEqual(plan['under_review_count'], 1)
+            self.assertEqual({g['id'] for g in plan['sets'] if g['under_review']}, {'held'})
             return plan
 
         first = preview()
@@ -284,6 +286,7 @@ class IndividualHTTPTests(unittest.TestCase):
         self.request('transfer-import', dict(job=job, token=first['token'], id=first['imports'][0]['id']))
         original = org.export(include_tracking=False)
         original['scope'] = org.scope
+        original['review_set_transfer'] = 1
         plan = preview()
         for row in plan['imports']:
             self.request('transfer-import', dict(job=job, token=plan['token'], id=row['id']))
@@ -293,19 +296,26 @@ class IndividualHTTPTests(unittest.TestCase):
         self.assertEqual((mapping['g'], mapping['d']), (existing['id'], linked['id']))
         self.assertEqual(org.sets()['held']['members'], held['members'])
         self.assertNotIn('held', mapping)
+        held_id = result['review_mapping']['held']
+        self.assertEqual(self.store.review_set_item(held_id)['name'], expected['held'])
+        self.assertEqual(org.sets()['held']['library_review_id'], held_id)
         for index, (ident, _, _) in enumerate(drafts):
             saved = self.store.set_item(mapping[ident])
             self.assertEqual(org.sets()[ident]['name'], expected[ident])
             self.assertEqual(saved['name'], expected[ident])
             self.assertEqual([self.store.media_item(mid)['sha256'] for mid in saved['media_ids']], [self.ids[index+2]])
         self.assertEqual(preview()['imports'], [])
+        self.store._thumbnail_queue.join()
         reopened = type(self.store)(self.store.root)
         retry = reopened.organizer_preview(dict(character_id=owner, draft=original))
         self.assertEqual(retry['issues'], [])
         self.assertEqual({g['id']: g['name'] for g in retry['sets']}, expected)
-        self.assertEqual(reopened.organizer_apply({'token': retry['token']})['mapping'], mapping)
+        retried = reopened.organizer_apply({'token': retry['token']})
+        self.assertEqual(retried['mapping'], mapping)
+        self.assertEqual(retried['review_mapping'], {'held':held_id})
+        self.assertEqual(retried['review_sets'], 0)
 
-    def test_set_review_stays_local_through_import_and_promotes_same_draft(self):
+    def test_set_review_transfers_and_promotes_the_same_draft_and_library_set(self):
         org=self.server.organizer;job=self.request('state')['job']
         def decide(action,**fields):
             return self.request(action,dict(job=job,revision=org.state()['revision'],**fields))
@@ -320,14 +330,23 @@ class IndividualHTTPTests(unittest.TestCase):
         self.assertFalse({gid}.intersection(g['id'] for g in org.manual_search({'source':'inventory','placement':'main','kind':'sets','job':job})['rows']))
         decide('queue_individuals',ids=photos[:1],options={'destination':'main'},character_id=self.owner['id'])
         plan=self.request('transfer-preview',{'job':job})
-        self.assertEqual((plan['under_review_count'],plan['sets'],[r['id'] for r in plan['imports']]),(1,[],photos[:1]))
+        self.assertEqual([(g['id'],g['action'],g['under_review']) for g in plan['sets']],[(gid,'create',True)])
+        self.assertEqual({r['id'] for r in plan['imports']},set(photos))
         exported=org.export()
         direct=self.store.organizer_preview({'character_id':self.owner['id'],'draft':exported})
         self.assertFalse(direct['sets'])
         for r in plan['imports']:self.request('transfer-import',{'job':job,'token':plan['token'],'id':r['id']})
-        self.request('transfer-apply',{'job':job,'token':plan['token']})
-        self.assertEqual(len(self.store.data['media']),1)
+        result=self.request('transfer-apply',{'job':job,'token':plan['token']})
+        review_id=result['review_mapping'][gid]
+        held=self.store.review_set_item(review_id)
+        self.assertEqual([self.store.media_item(mid)['sha256'] for mid in held['media_ids']],photos)
+        self.assertTrue(self.store._in_main(self.store.media_item(held['media_ids'][0])))
+        self.assertTrue(org.sets()[gid]['under_review'])
+        self.assertEqual(org.sets()[gid]['library_review_id'],review_id)
         self.assertFalse(self.store.data['sets'])
+        repeated=self.request('transfer-preview',{'job':job})
+        self.assertEqual([(g['id'],g['action']) for g in repeated['sets']],[(gid,'unchanged')])
+        self.assertFalse(repeated['imports'])
         decide('set_review',target=gid,under_review=False)
         with self.assertRaisesRegex(ValueError,'Preview again'):
             org.transfer('apply',{'job':job,'token':plan['token']})
@@ -341,6 +360,8 @@ class IndividualHTTPTests(unittest.TestCase):
         for r in final['imports']:self.request('transfer-import',{'job':job,'token':final['token'],'id':r['id']})
         receipt=self.request('transfer-apply',{'job':job,'token':final['token']})
         saved=self.store.set_item(receipt['mapping'][gid])
+        self.assertEqual(saved['id'],review_id)
+        self.assertIsNone(self.store.review_set_item(review_id))
         self.assertTrue(saved['favorite'])
         self.assertEqual(len(saved['media_ids']),4)
         self.assertEqual(org.sets()[gid]['members'],photos)
@@ -381,8 +402,8 @@ class IndividualHTTPTests(unittest.TestCase):
         org=self.server.organizer;job=self.request('state')['job']
         def act(action,**fields):
             return org.mutate(action,dict(job=job,revision=org.state()['revision'],**fields))
-        def transfer():
-            plan=org.transfer('preview',{'job':job})
+        def transfer(**scope):
+            plan=org.transfer('preview',{'job':job,**scope})
             for row in plan['imports']:org.transfer('import',{'job':job,'token':plan['token'],'id':row['id']})
             return org.transfer('apply',{'job':job,'token':plan['token']})
         photos=self.ids[6:9]
@@ -395,13 +416,83 @@ class IndividualHTTPTests(unittest.TestCase):
         result=act('save',**move,membership_confirmation=decision['membership_confirmation'])
         gid=next(g['id'] for g in result['sets'] if g.get('under_review'))
         act('queue_individuals',ids=photos[:1],options={'destination':'main'},character_id=self.owner['id'])
-        transfer()
+        blocked=org.transfer('preview',{'job':job})
+        self.assertTrue(any('Original Shoot' in issue for issue in blocked['issues']))
+        with self.assertRaisesRegex(ValueError,'preview issues'):
+            org.transfer('apply',{'job':job,'token':blocked['token']})
+        transfer(include_sets=False)
         self.assertEqual(self.store.set_item(original)['media_ids'],previous)
         self.assertEqual(len(self.store.data['sets']),1)
+        self.assertFalse(self.store.data.get('review_sets'))
         act('set_review',target=gid,under_review=False)
         second=transfer()['mapping'][gid]
         self.assertEqual(self.store.set_item(second)['media_ids'],previous[:1])
         self.assertEqual(self.store.set_item(original)['media_ids'],previous[1:])
+
+    def test_status_only_repairs_a_legacy_import_without_copying_other_drafts(self):
+        org=self.server.organizer
+        job=self.request('state')['job']
+        owner=self.owner['id']
+        photos=self.ids[2:5]
+
+        def act(action,**fields):
+            return org.mutate(action,dict(job=job,revision=org.state()['revision'],**fields))
+
+        first=act('save',ids=photos[:1],name='Already imported')
+        gid=next(g['id'] for g in first['sets'] if g['saved'])
+        preview=self.request('transfer-preview',dict(job=job))
+        self.request('transfer-import',dict(job=job,token=preview['token'],id=photos[0]))
+        receipt=self.request('transfer-apply',dict(job=job,token=preview['token']))
+        sid=receipt['mapping'][gid]
+        remote=copy.deepcopy(self.store.update_set(sid,name='Library rename',favorite=True))
+        original=Path(org.catalog[photos[0]]['path'])
+        original_bytes=original.read_bytes()
+        act('set_review',target=gid,under_review=True)
+        act('save',ids=photos[1:2],name='Unrelated held draft',hold_for_review=True)
+        act('queue_individuals',ids=photos[2:],options={'destination':'main'},character_id=owner)
+
+        options=dict(job=job,review_set_reconcile_only=True)
+        repair=self.request('transfer-preview',options)
+        self.assertEqual(repair['issues'],[])
+        self.assertEqual([(g['id'],g['action'],g['under_review']) for g in repair['sets']],[(gid,'reconcile',True)])
+        self.assertEqual(repair['sets'][0]['name'],remote['name'])
+        self.assertFalse(repair['imports'])
+        self.assertFalse(repair['individuals'])
+        self.assertIsNotNone(self.store.set_item(sid))
+        result=self.request('transfer-apply',dict(job=job,token=repair['token']))
+        self.assertEqual((result['sets'],result['reconciled_sets'],result['review_mapping']),(0,1,{gid:sid}))
+        held=self.store.review_set_item(sid)
+        self.assertEqual({key:held[key] for key in remote},remote)
+        self.assertIsNone(self.store.set_item(sid))
+        self.assertEqual(len(self.store.data['media']),1)
+        self.assertEqual(original.read_bytes(),original_bytes)
+        self.assertEqual([r['id'] for r in self.request('state')['individuals']],photos[2:])
+        self.assertTrue(org.sets()[gid]['under_review'])
+        self.assertEqual(org.sets()[gid]['library_review_id'],sid)
+        retried=self.request('transfer-preview',options)
+        self.assertFalse(retried['imports'])
+        self.assertFalse(any(g['action']=='reconcile' for g in retried['sets']))
+        with self.assertRaisesRegex(ValueError,'No matching Library Set'):
+            org.transfer('apply',dict(job=job,token=retried['token']))
+
+    def test_lost_review_transfer_response_records_existing_receipt_on_preview(self):
+        org=self.server.organizer
+        job=self.request('state')['job']
+        saved=org.mutate('save',dict(job=job,revision=org.state()['revision'],ids=self.ids[2:4],
+                                    name='Keep these together',hold_for_review=True))
+        gid=next(g['id'] for g in saved['sets'] if g.get('under_review'))
+        plan=org.transfer('preview',dict(job=job))
+        for row in plan['imports']:
+            org.transfer('import',dict(job=job,token=plan['token'],id=row['id']))
+        committed=self.store.organizer_apply({'token':plan['token']})
+        sid=committed['review_mapping'][gid]
+        self.assertNotIn('library_review_id',org.sets()[gid])
+        retry=org.transfer('preview',dict(job=job))
+        self.assertEqual([(g['id'],g['action']) for g in retry['sets']],[(gid,'unchanged')])
+        self.assertFalse(retry['imports'])
+        self.assertEqual(org.sets()[gid]['library_review_id'],sid)
+        self.assertTrue(org.sets()[gid]['under_review'])
+        self.assertEqual([g['id'] for g in self.store.data['review_sets']],[sid])
 
     def test_library_held_files_are_protected_in_workbench_matching(self):
         from organizer_auto_sets import matching_inputs
@@ -434,6 +525,28 @@ class IndividualHTTPTests(unittest.TestCase):
         with patch.object(self.engine.library,'request',side_effect=older):
             with self.assertRaisesRegex(ValueError,'Update the Media Library companion'):org.transfer('preview',{'job':state['job'],'include_sets':False})
         self.assertFalse(self.store.data['media']);self.assertTrue(org.summary()['individuals'])
+
+    def test_old_companion_cannot_silently_skip_a_saved_held_set(self):
+        org=self.server.organizer
+        job=self.request('state')['job']
+        org.mutate('save',dict(job=job,revision=org.state()['revision'],ids=self.ids[3:4],
+                                name='Older held draft',hold_for_review=True))
+        observed=[]
+        real=self.engine.library.request
+
+        def older(path,body=None,**kwargs):
+            observed.append(path)
+            if path=='/api/organizer/preview':
+                return {'token':'old','sets':[],'imports':[],'issues':[],'conflicts':[],'individuals':[]}
+            return real(path,body,**kwargs)
+
+        with patch.object(self.engine.library,'request',side_effect=older):
+            with self.assertRaisesRegex(ValueError,'Update and restart.*Sets under review'):
+                org.transfer('preview',{'job':job})
+            with self.assertRaisesRegex(ValueError,'Preview again'):
+                org.transfer('apply',{'job':job,'token':'old'})
+        self.assertNotIn('/api/organizer/apply',observed)
+        self.assertFalse(self.store.data['media'])
 
     def test_preview_excludes_large_undo_history_but_keeps_selected_provenance(self):
         org=self.server.organizer;state=org.summary();job=state['job']

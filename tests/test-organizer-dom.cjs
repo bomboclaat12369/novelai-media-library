@@ -242,16 +242,19 @@ test('Import preview includes both queues by default and keeps an explicit scope
  const row={id:'photo',options:{destination:'main'}};
  const sets=[{id:'ready',name:'New shoot',saved:true,members:[],count:0},{id:'held',name:'Held shoot',saved:true,under_review:true,members:[],count:0}];
  const f=await fixture({state:{individuals:[row],sets},route(route,body){
-  if(route==='transfer-preview')return {token:'combined',sets:body.include_sets?[{name:'New shoot',action:'create',count:2},{name:'Existing shoot',action:'unchanged',count:4}]:[],
-   individuals:body.include_individuals?[row]:[],imports:[],existing_count:2,under_review_count:1,conflicts:[],issues:[]};
+  if(route==='transfer-preview')return {token:'combined',sets:body.include_sets?[
+    {name:'New shoot',action:'create',count:2},{name:'Held shoot',action:'create',under_review:true,count:3},
+    {name:'Existing shoot',action:'unchanged',count:4}]:[],
+   individuals:body.include_individuals?[row]:[],imports:[],existing_count:2,conflicts:[],issues:[]};
  }});try{
   f.d.getElementById('applyDrafts').click();
   const dialog=f.d.getElementById('transferDialog'),scopeInputs=()=>[...dialog.querySelectorAll('input')];
   const previews=()=>f.calls.filter(c=>c.route==='transfer-preview').map(c=>[c.body.include_sets,c.body.include_individuals]);
-  await ready(()=>scopeInputs().length===2);
+  await ready(()=>scopeInputs().length===3);
   assert.deepEqual(previews(),[[true,true]]);
-  assert.match(dialog.textContent,/1 individual image queued · 1 ready Set change · 1 Set up to date/);
-  assert.match(dialog.textContent,/1 Set under review will stay in Workbench/);
+  assert.match(dialog.textContent,/1 individual image queued · 1 regular Set change · 1 Set to send to Sets under review · 1 Set up to date/);
+  assert.match(dialog.textContent,/New shoot — Create regular Set · 2 items/);
+  assert.match(dialog.textContent,/Held shoot — Create under review · 3 items/);
   const tick=(n)=>{scopeInputs()[n].checked=!scopeInputs()[n].checked;scopeInputs()[n].dispatchEvent(new f.dom.window.Event('change',{bubbles:true}))};
   tick(0);await ready(()=>dialog.textContent.includes('individual image excluded'));
   assert.deepEqual(previews(),[[true,true],[true,false]]);
@@ -261,6 +264,49 @@ test('Import preview includes both queues by default and keeps an explicit scope
   assert(![...dialog.querySelectorAll('button')].some(b=>b.textContent==='Apply changes'));
   tick(0);await ready(()=>dialog.textContent.includes('Saved Set drafts excluded'));
   assert.deepEqual(previews(),[[true,true],[true,false],[true,false],[false,true]]);
+  assert.deepEqual(f.errors,[]);
+ }finally{f.dom.window.close()}
+});
+
+test('Only update review status previews and applies the existing Set separately',async()=>{
+ const sets=[{id:'existing',name:'Existing shoot',saved:true,under_review:true,members:[],count:0}];
+ const pending={id:'photo',options:{destination:'main'}};
+ let applied=false;
+ const f=await fixture({state:{individuals:[pending],sets},route(route,body){
+  if(route==='transfer-preview'){
+   const only=body.review_set_reconcile_only;
+   return {token:only?'repair':'all',sets:applied?[]:[
+    {name:'Existing shoot',action:'reconcile',under_review:true,count:3}],
+    review_warnings:only?['Could not verify that Workbench created “Shared Shoot”.']:[],
+    individuals:body.include_individuals?[pending]:[],imports:[],existing_count:0,conflicts:[],issues:[]};
+  }
+  if(route==='transfer-apply'){applied=true;return {sets:0,review_sets:1,reconciled_sets:1};}
+ }});try{
+  const button=text=>[...f.d.getElementById('transferDialog').querySelectorAll('button')].find(b=>b.textContent===text);
+  const openRepair=async()=>{
+   f.d.getElementById('applyDrafts').click();
+   const dialog=f.d.getElementById('transferDialog');
+   await ready(()=>dialog.querySelectorAll('input').length===3);
+   [...dialog.querySelectorAll('input')].at(-1).click();
+   await ready(()=>button('Apply review status changes'));
+   return dialog;
+  };
+  const dialog=await openRepair();
+  const scopes=f.calls.filter(c=>c.route==='transfer-preview').map(({body})=>
+    [body.include_sets,body.include_individuals,body.review_set_reconcile_only]);
+  assert.deepEqual(scopes,[[true,true,false],[true,false,true]]);
+  assert.match(dialog.textContent,/Existing shoot — Move to Sets under review · 3 items/);
+  assert.match(dialog.textContent,/Could not verify that Workbench created “Shared Shoot”/);
+  assert.equal(button('Apply review status changes').disabled,false);button('Apply review status changes').click();
+  await ready(()=>dialog.textContent.includes('Import complete'));
+  assert.match(dialog.textContent,/1 Set moved to Sets under review/);
+  assert.equal(f.calls.find(c=>c.route==='transfer-apply').body.token,'repair');
+  assert.ok(!f.calls.some(c=>c.route==='transfer-import'));
+  assert.deepEqual(f.state.individuals,[pending]);
+  button('Close').click();
+  await openRepair();
+  assert.match(dialog.textContent,/No previously imported Sets need a review status update/);
+  assert.equal(button('Apply review status changes').disabled,true);
   assert.deepEqual(f.errors,[]);
  }finally{f.dom.window.close()}
 });

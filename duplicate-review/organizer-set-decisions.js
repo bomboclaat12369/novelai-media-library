@@ -11,14 +11,14 @@ let applyPendingSetDetails=null;
 
  const saveHeld=button('Save for review',()=>task(()=>submitOrganizerSet(true)));
  saveHeld.id='saveForReview';
- saveHeld.title='Keep this shoot together in Workbench until you promote it';
+ saveHeld.title='Save this shoot to Sets under review';
  $('save').after(saveHeld);
 
  const change=button('Confirm Set and hold for review',()=>task(async()=>{
   const group=data.sets.find(g=>g.id===currentId);if(!group)return;
   await mutate('set_review',{target:group.id,under_review:!group.under_review});
   await open('set',group.id,offset,false);
-  toast(group.under_review?'Promoted. This Set is eligible for Import to library.':'Set confirmed. Find it in Sets → Sets under review.');
+  toast(group.under_review?'Promoted in Workbench. Apply the change using Import to library.':'Set confirmed. Find it in Sets → Sets under review.');
  }));
  change.id='setReviewStatus';change.classList.add('hidden');$('editSetColors').before(change);
  const previousControls=controls;
@@ -30,7 +30,7 @@ let applyPendingSetDetails=null;
   const group=currentKind==='set'&&data?.sets.find(g=>g.id===currentId);
   change.classList.toggle('hidden',!group);change.disabled=busy||!view;
   change.textContent=group?.under_review?'Promote to regular Set':'Confirm Set and hold for review';
-  change.title=group?.library_id?'Applies to this Workbench draft. Previously imported photos keep their Library placement.':'Sets under review stay in Workbench until promoted.';
+  change.title='Save the decision in Workbench, then use Import to library to preview its Library placement.';
  };
  const previousRenderSets=renderSets;
  renderSets=function(target){

@@ -62,10 +62,17 @@ applyDrafts.id='applyDrafts';$('export').before(applyDrafts);
 const transferDialog=el('dialog');transferDialog.id='transferDialog';
 transferDialog.style.cssText='width:min(740px,94vw);height:auto;max-height:88vh;overflow:auto;padding:24px';
 document.body.append(transferDialog);
-let transferIncludeSets=true,transferIncludeIndividuals=true,transferOwner='';
+let transferIncludeSets=true,transferIncludeIndividuals=true,transferReconcileOnly=false,transferOwner='';
 function transferScope(){
  const scope=el('div',undefined,'row');
- for(const [labelText,value,change] of [['Include individual images',transferIncludeIndividuals,v=>transferIncludeIndividuals=v],['Include saved set drafts',transferIncludeSets,v=>transferIncludeSets=v]]){
+ const choices=transferReconcileOnly?[]:[
+  ['Include individual images',transferIncludeIndividuals,v=>transferIncludeIndividuals=v],
+  ['Include saved Set drafts',transferIncludeSets,v=>transferIncludeSets=v],
+ ];
+ if(transferReconcileOnly||data.sets.some(g=>g.saved&&g.under_review)){
+  choices.push(['Only update review status for previously imported Sets',transferReconcileOnly,v=>transferReconcileOnly=v]);
+ }
+ for(const [labelText,value,change] of choices){
   const label=el('label'),input=el('input');
   input.type='checkbox';input.checked=value;
   input.onchange=()=>task(async()=>{change(input.checked);await previewTransfer({keepScope:true})});
@@ -77,18 +84,21 @@ async function previewTransfer(options={}){
  await saveDraft();
  if(!options.keepScope){
   transferIncludeIndividuals=true;
-  transferIncludeSets=!(data.individuals||[]).length||data.sets.some(g=>g.saved&&!g.under_review);
+  transferIncludeSets=!(data.individuals||[]).length||data.sets.some(g=>g.saved);
+  transferReconcileOnly=false;
   transferOwner='';
  }
  transferDialog.oncancel=null;
  transferDialog.replaceChildren(el('h2','Import to library'),el('p','Preparing import preview…'),button('Close',()=>transferDialog.close()));
  if(!transferDialog.open)transferDialog.showModal();
- if(!transferIncludeSets&&!transferIncludeIndividuals){
+ if(!transferReconcileOnly&&!transferIncludeSets&&!transferIncludeIndividuals){
   transferDialog.replaceChildren(el('h2','Import to library'),transferScope(),el('p','Choose what to include in the preview.'),button('Close',()=>transferDialog.close()));
   return;
  }
  let result;
- try{result=await api('transfer-preview',{job:data.job,revision:data.state.revision,include_sets:transferIncludeSets,include_individuals:transferIncludeIndividuals,character_id:transferOwner});}
+ try{result=await api('transfer-preview',{job:data.job,revision:data.state.revision,
+  include_sets:transferReconcileOnly||transferIncludeSets,include_individuals:!transferReconcileOnly&&transferIncludeIndividuals,
+  review_set_reconcile_only:transferReconcileOnly,character_id:transferOwner});}
  catch(error){if(transferDialog.open)transferDialog.replaceChildren(el('h2','Import preview could not load'),transferScope(),el('p',error.message,'error'),button('Retry preview',()=>task(()=>previewTransfer({keepScope:true})),'primary'),button('Close',()=>transferDialog.close()));return;}
  if(!transferDialog.open)return;
  if(result.choose_character){
@@ -101,19 +111,27 @@ async function previewTransfer(options={}){
 async function showTransfer(plan){
  const individuals=plan.individuals||[];
  const unchanged=plan.sets.filter(g=>g.action==='unchanged').length,readySets=plan.sets.length-unchanged;
+ const reconcile=plan.sets.filter(g=>g.action==='reconcile').length;
+ const held=plan.sets.filter(g=>g.under_review&&!['unchanged','reconcile'].includes(g.action)).length;
+ const regular=readySets-reconcile-held;
  const queued=(data.individuals||[]).length;
  const imageCount=amount=>amount+' individual '+(amount===1?'image':'images');
  const setCount=amount=>amount+' '+(amount===1?'Set':'Sets');
- const summary=[
+ const summary=transferReconcileOnly?[reconcile?setCount(reconcile)+' to move to Sets under review':'No previously imported Sets need a review status update']:[
   transferIncludeIndividuals?imageCount(individuals.length)+' queued':imageCount(queued)+' excluded',
-  transferIncludeSets?readySets+' ready Set '+(readySets===1?'change':'changes'):'Saved Set drafts excluded',
+  transferIncludeSets?regular+' regular Set '+(regular===1?'change':'changes'):'Saved Set drafts excluded',
+  ...(held?[setCount(held)+' to send to Sets under review']:[]),
+  ...(reconcile?[setCount(reconcile)+' to move to Sets under review']:[]),
   ...(unchanged?[setCount(unchanged)+' up to date']:[]),
   plan.imports.length+' new files',plan.existing_count+' already imported or queued',
  ];
  transferDialog.replaceChildren(el('h2','Import to library'),el('p',summary.join(' · ')+'.'),transferScope());
- if(plan.under_review_count)transferDialog.append(el('p',setCount(plan.under_review_count)+' under review will stay in Workbench.'));
  const list=el('div');list.style.cssText='max-height:40vh;overflow:auto';
- for(const g of plan.sets)list.append(el('p',g.name+' — '+g.action+' · '+g.count+' items'));
+ for(const g of plan.sets){
+  const action={reconcile:'Move to Sets under review',unchanged:'Up to date',promote:'Promote to regular Set'}[g.action]||
+   (g.action==='create'?'Create':'Update')+(g.under_review?' under review':' regular Set');
+  list.append(el('p',g.name+' — '+action+' · '+g.count+' items'));
+ }
  const names={main:'Main',categories:'Selected categories',review:'Review first',purgatory:'Purgatory'};
  for(const destination of Object.keys(names)){
   const rows=individuals.filter(i=>i.options.destination===destination);if(rows.length)list.append(el('p',names[destination]+' · '+rows.length+' images'));
@@ -122,8 +140,11 @@ async function showTransfer(plan){
  if(pending)list.append(el('p',pending+' already in Rapid Review. Their saved review choices will be kept.','muted'));
  if(individuals.some(i=>i.status==='existing'&&['review','purgatory'].includes(i.options.destination)))list.append(el('p','Images already in the library keep their placement; Review/Purgatory stages new images only.','muted'));
  for(const c of plan.conflicts)list.append(el('p',c.name+': move from '+c.from.join(', ')+' to '+c.to,'muted'));
+ for(const warning of plan.review_warnings||[])list.append(el('p',warning,'muted'));
  for(const issue of plan.issues)list.append(el('p',issue,'error'));
- transferDialog.append(list,el('p','Copies originals without resizing. Exact existing images are reused. Ratings, framing and existing metadata stay attached. Changes are applied together after the final check.','muted'));
+ const description=transferReconcileOnly?'Updates review status for the listed Library Sets. New Sets and individual imports are excluded.':
+  'Copies originals without resizing. Exact existing images are reused. Ratings, framing and existing metadata stay attached. Changes are applied together after the final check.';
+ transferDialog.append(list,el('p',description,'muted'));
  const status=el('p'),cancel=button('Cancel',()=>transferDialog.close()),stop=button('Stop after current file',()=>{stopping=true;stop.disabled=true;status.textContent='Stopping after the current file…'});let stopping=false;
  const retry=button('Preview again',()=>task(()=>previewTransfer({keepScope:true})),'primary');
  stop.hidden=true;retry.hidden=true;
@@ -142,7 +163,10 @@ async function showTransfer(plan){
    const result=await api('transfer-apply',{job:data.job,revision:data.state.revision,token:plan.token,conflicts:mode});
    await refresh();if(view)await open(currentKind,currentId,offset,false);
    const outcomes=Object.values(result.individuals||{}),review=outcomes.filter(i=>i.destination==='review').length;
-   transferDialog.replaceChildren(el('h2','Import complete'),el('p',outcomes.length+' individual images processed · '+result.sets+' sets applied.'));
+   const applied=transferReconcileOnly?setCount(result.reconciled_sets??reconcile)+' moved to Sets under review.':
+    imageCount(outcomes.length)+' processed · '+setCount(result.sets)+' applied.';
+   transferDialog.replaceChildren(el('h2','Import complete'),el('p',applied));
+   if(!transferReconcileOnly&&result.review_sets)transferDialog.append(el('p',setCount(result.review_sets)+' sent to Sets under review.'));
    if(result.unchanged_sets)transferDialog.append(el('p',result.unchanged_sets+' sets already up to date.'));
    if(review)transferDialog.append(el('p',review+' images are in the library’s persistent Rapid Review queue. Select this girl in the library and choose Resume Rapid Review for crops, categories, favorites, flags and individual or bulk decisions.'));
    if(result.library_url){const link=el('a','Open Media Library');link.href=result.library_url;link.target='_blank';link.rel='noopener';transferDialog.append(link);}
@@ -151,7 +175,7 @@ async function showTransfer(plan){
   finally{applying=false;stop.disabled=true;}
  }
  if(plan.protected_auto_conflicts)transferDialog.append(el('p','Some automatically matched photos already belong to another Library Set. Skip conflicting images to keep their existing memberships.'));
- const confirm=button(plan.conflicts.length?'Apply and move memberships':'Apply changes',()=>task(()=>apply('move')),'primary');
+ const confirm=button(transferReconcileOnly?'Apply review status changes':plan.conflicts.length?'Apply and move memberships':'Apply changes',()=>task(()=>apply('move')),'primary');
  confirm.disabled=!!plan.protected_auto_conflicts||!!plan.issues.length||(!readySets&&!individuals.length);
  transferDialog.append(status,confirm,stop,retry);
  if(plan.conflicts.length){const skip=button('Skip conflicting set images',()=>task(()=>apply('skip')));skip.disabled=!!plan.issues.length;transferDialog.append(skip)}
@@ -533,7 +557,12 @@ card=function(i,suggestion=false){const c=metadataCard(i,suggestion);if(!i.quara
 const setNameLabel=el('label','Name'),setEditName=el('input');setEditName.id='setEditName';setEditName.maxLength=250;setEditName.setAttribute('aria-label','Set name');setEditName.style.cssText='display:block;width:100%;margin:8px 0 14px';setNameLabel.append(setEditName);$('colorSetName').after(setNameLabel);$('colorSetName').hidden=true;
 const metadataOpenColors=openColors;openColors=function(target=''){metadataOpenColors(target);setEditName.value=(target?data.sets.find(g=>g.id===target)?.name:$('setName').value)||'';setEditName.focus();};
 $('editSetColors').textContent='Edit set';
-$('editSetColors').onclick=()=>task(async()=>{const group=data.sets.find(g=>g.id===currentId);if(group?.library_id)await editLibraryMetadata('set',currentId);else openColors(currentId);});
+$('editSetColors').onclick=()=>task(async()=>{
+ const group=data.sets.find(g=>g.id===currentId);
+ if(group?.under_review&&group.library_review_id){toast('Edit the transferred Set’s details in Media Library.');return;}
+ if(group?.library_id&&!group.under_review)await editLibraryMetadata('set',currentId);
+ else openColors(currentId);
+});
 
 async function editWorkbenchImage(id){
  if(!id)return;

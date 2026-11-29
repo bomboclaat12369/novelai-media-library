@@ -64,7 +64,7 @@ async function openMatchReview(period='all'){
   if(selected.under_review)decision.append(el('span','Set under review'));
   if(!selected.under_review||selected.unconfirmed_in_set){
    const hold=button('Confirm Set and hold for review',()=>task(()=>setPlacement(true)));
-   hold.title='Confirm the whole Set ('+selected.members+' photos) and keep it in Workbench until promoted.';
+   hold.title='Confirm the whole Set ('+selected.members+' photos) and save it under review.';
    decision.append(hold);
   }
   if(selected.under_review)decision.append(button('Promote to regular Set',()=>task(()=>setPlacement(false))));

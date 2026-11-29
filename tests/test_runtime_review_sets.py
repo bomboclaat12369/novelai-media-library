@@ -1,5 +1,6 @@
 """Confirmed Library shoots stay independent until a one-step promotion."""
 import copy
+import hashlib
 import sqlite3
 import unittest
 from contextlib import closing
@@ -105,3 +106,213 @@ class ReviewSetTests(unittest.TestCase):
         self.assertEqual(self.store.review_set_item(ident)['media_ids'], [first['id'], item['id']])
         self.assertEqual(self.post('/api/sets/manual-group', dict(character_id=owner, name='Stale', media_ids=[item['id']]))[0], 400)
         self.assertFalse(self.store.public_library()['sets'])
+
+    def organizer_draft(self, names, existing=None):
+        source = self.store.root / 'workbench'
+        source.mkdir(exist_ok=True)
+        catalog = {}
+        for name in names:
+            path = source / (name + '.png')
+            path.write_bytes(name.encode())
+            catalog[name] = {'id': name, 'path': str(path), 'sha': hashlib.sha256(name.encode()).hexdigest()}
+        if existing:
+            catalog['existing'] = {'id': 'existing', 'path': str(self.store.root / existing['stored_rel']),
+                                   'sha': existing['sha256']}
+        return {'character_id': self.character['id'], 'draft': dict(
+            format='folder-organizer-2', scope='test-workbench', review_set_transfer=1,
+            source_catalog=catalog, sets=[])}
+
+    def transfer_organizer(self, request, preview=None):
+        preview = preview or self.store.organizer_preview(request)
+        self.assertEqual(preview['issues'], [])
+        for row in preview['imports']:
+            self.store.organizer_import({'token': preview['token'], 'id': row['id']})
+        return self.store.organizer_apply({'token': preview['token']})
+
+    def test_organizer_transfers_review_shoots_with_regular_and_main_imports(self):
+        owner = self.character['id']
+        self.store.create_set(owner, 'Winter Shoot', [])
+        self.store.create_set(owner, 'Winter Shoot 3', [])
+        request = self.organizer_draft(['snow-one', 'snow-two', 'regular'])
+        draft = request['draft']
+        draft['sets'] = [
+            dict(id='held', saved=True, name='winter SHOOT', under_review=True, members=['snow-two', 'snow-one'],
+                 colors=['blue'], aliases=['First snowfall'], notes='Preserve the sequence', cover_media_id='snow-one',
+                 cover_source='manual', categories=['winter'], favorite=True),
+            dict(id='regular', saved=True, name='Regular', members=['regular'])]
+        draft['category_catalog'] = {'categories': [{'id': 'winter', 'name': 'Winter'}]}
+        draft['individuals'] = [{'id': 'snow-one', 'options': {'destination': 'main'}}]
+        preview = self.store.organizer_preview(request)
+        self.assertEqual(preview['review_set_transfer'], 1)
+        self.assertEqual([(r['name'], r['under_review'], r['action']) for r in preview['sets']],
+                         [('Winter SHOOT 4', True, 'create'), ('Regular', False, 'create')])
+        applied = self.transfer_organizer(request, preview)
+        self.assertEqual((applied['sets'], applied['review_sets']), (1, 1))
+        sid = applied['review_mapping']['held']
+        held = self.store.review_set_item(sid)
+        self.assertIsNone(self.store.set_item(sid))
+        self.assertEqual(held['name'], 'Winter SHOOT 4')
+        self.assertEqual((held['aliases'], held['notes'], held['colors'], held['favorite']),
+                         (['First snowfall'], 'Preserve the sequence', ['Blue'], True))
+        self.assertEqual(held['categories'], [self.store.character(owner)['set_categories'][0]['id']])
+        first, second = (self.store.media_item(mid) for mid in held['media_ids'])
+        self.assertEqual((first['original_name'], second['original_name']), ('snow-two.png', 'snow-one.png'))
+        self.assertEqual(held['cover_media_id'], second['id'])
+        self.assertFalse(first['in_all'])
+        self.assertTrue(second['in_all'])
+        self.assertTrue(all('organizer_pending' not in item['source'] for item in (first, second)))
+        self.assertEqual(self.store.organizer_apply({'token': preview['token']}), applied)
+        draft['individuals'] = []
+        self.store._thumbnail_queue.join()
+        self.store = type(self.store)(self.store.root)
+        current = self.store.review_set_item(sid)
+        self.store.edit_review_set(sid, {'review_revision':current['review_revision'], 'name':'Library review edit'})
+        retried = self.store.organizer_preview(request)
+        self.assertEqual(retried['review_mapping'], {'held': sid})
+        self.assertEqual(retried['review_dispositions'], {'held':'held'})
+        self.assertEqual(retried['sets'][0]['name'], 'Library Review Edit')
+        current = self.store.review_set_item(sid)
+        self.store.promote_review_set(sid, current['review_revision'])
+        retried = self.store.organizer_preview(request)
+        self.assertEqual(retried['review_dispositions'], {'held':'promoted'})
+        self.assertEqual(self.transfer_organizer(request, retried)['review_sets'], 0)
+        self.assertIsNone(self.store.review_set_item(sid))
+        self.assertEqual(self.store.set_item(sid)['name'], 'Library Review Edit')
+        wb = draft['sets'][0]
+        wb.update(under_review=False, library_review_id=sid, review_decision_at=2, review_applied_at=1,
+                  review_library_disposition='promoted')
+        linked = self.transfer_organizer(request)
+        self.assertEqual(linked['mapping']['held'], sid)
+        self.assertEqual(self.store.set_item(sid)['name'], 'Library Review Edit')
+        wb.update(library_id=sid, applied_at=3, name='Regular Workbench edit', updated=4)
+        self.assertEqual(self.transfer_organizer(request)['mapping']['held'], sid)
+        self.assertEqual(self.store.set_item(sid)['name'], 'Regular Workbench Edit')
+
+    def test_organizer_reconciles_only_verified_workbench_created_sets(self):
+        owner = self.character['id']
+        extra = self.import_image(1)
+        independent = self.store.create_set(owner, 'Independent', [])
+        unavailable = self.store.create_set(owner, 'Unavailable', [])
+        request = self.organizer_draft(['whole-one', 'whole-two', 'new-local'])
+        draft = request['draft']
+        draft.pop('review_set_transfer')
+        whole = dict(id='whole', saved=True, name='Old Workbench name', members=['whole-one', 'whole-two'])
+        target = dict(id='library:'+independent['id'], name='Independent', saved=True, members=[],
+                      library_id=independent['id'])
+        stale = dict(id='library:'+unavailable['id'], name='Unavailable', saved=True, members=[],
+                     library_id=unavailable['id'])
+        draft['sets'] = [whole, target, stale]
+        original = self.transfer_organizer(request)
+        sid = original['mapping']['whole']
+        part_one, part_two = self.store.set_item(sid)['media_ids']
+        self.store.update_set(sid, name='Library decision', media_ids=[part_two, extra['id']],
+                              aliases=['Library alias'], notes='Library notes', possible_duo=True)
+        baseline = copy.deepcopy(self.store.set_item(sid))
+        whole.update(under_review=True, library_id=sid)
+        target.update(under_review=True)
+        stale.update(under_review=True)
+        self.store.delete_set(unavailable['id'])
+        draft['sets'].append(dict(id='new', saved=True, name='New local', members=['new-local'], under_review=True))
+        draft.update(review_set_transfer=1, review_set_reconcile_only=True)
+        self.store._thumbnail_queue.join()
+        self.store = type(self.store)(self.store.root)
+        placement = copy.deepcopy(self.store.data['media'])
+        plan = self.store.organizer_preview(request)
+        self.assertEqual(plan['issues'], [])
+        self.assertEqual(len(plan['review_warnings']), 2)
+        self.assertIn('Independent', plan['review_warnings'][0])
+        self.assertIn('Unavailable', plan['review_warnings'][1])
+        self.assertFalse(plan['imports'])
+        self.assertEqual(plan['sets'], [dict(id='whole', name='Library Decision', count=2,
+                                              action='reconcile', under_review=True)])
+        result = self.transfer_organizer(request, plan)
+        self.assertEqual(result['review_mapping'], {'whole':sid})
+        self.assertEqual(result['reconciled_sets'], 1)
+        self.assertEqual(self.store.data['media'], placement)
+        self.assertIsNone(self.store.set_item(sid))
+        held = self.store.review_set_item(sid)
+        for key, value in baseline.items():
+            self.assertEqual(held[key], value, key)
+        self.assertEqual(held['media_ids'], [part_two, extra['id']])
+        self.assertEqual([s['id'] for s in self.store.data['sets']], [independent['id']])
+        result = self.transfer_organizer(request)
+        self.assertEqual(result['reconciled_sets'], 0)
+        promoted = self.store.promote_review_set(sid, held['review_revision'])
+        self.assertEqual(promoted['name'], 'Library Decision')
+        self.assertEqual(promoted['media_ids'], [part_two, extra['id']])
+
+    def test_organizer_explicit_library_target_holds_only_additions(self):
+        existing = self.import_image(1)
+        regular = self.store.create_set(self.character['id'], 'Independent', [existing['id']], notes='Library notes')
+        baseline = copy.deepcopy(regular)
+        request = self.organizer_draft(['addition', 'last-minute'], existing)
+        draft = request['draft']
+        draft['sets'] = [dict(id='library:'+regular['id'], saved=True, name='Workbench name', notes='Draft notes',
+                              library_id=regular['id'], under_review=True, members=['existing','addition'])]
+        out = self.transfer_organizer(request)
+        sid = out['review_mapping'][draft['sets'][0]['id']]
+        held = self.store.review_set_item(sid)
+        self.assertEqual(sid, regular['id'])
+        self.assertEqual(held['target_set_id'], regular['id'])
+        self.assertEqual(held['notes'], 'Draft notes')
+        self.assertEqual(len(held['media_ids']), 1)
+        held_members = list(held['media_ids'])
+        self.assertEqual(self.store.set_item(sid), baseline)
+        self.assertNotIn(existing['id'], held['media_ids'])
+        self.assertEqual(self.transfer_organizer(request)['review_sets'], 0)
+        group = draft['sets'][0]
+        group.update(under_review=False, review_decision_at=10, library_review_id=sid)
+        group['members'].append('last-minute')
+        promotion = self.store.organizer_preview(request)
+        self.assertEqual(promotion['sets'][0]['action'], 'promote')
+        self.assertEqual(promotion['imports'], [{'id':'last-minute', 'name':'last-minute.png'}])
+        result = self.transfer_organizer(request)
+        self.assertEqual(result['mapping'][group['id']], sid)
+        members = self.store.set_item(sid)['media_ids']
+        self.assertEqual(members[:2], [existing['id'], *held_members])
+        self.assertEqual(self.store.media_item(members[2])['original_name'], 'last-minute.png')
+        self.assertNotIn('organizer_pending', self.store.media_item(members[2])['source'])
+        self.assertEqual(self.store.set_item(sid)['notes'], 'Library notes')
+
+    def test_organizer_noop_explicit_target_does_not_count_or_create_review_set(self):
+        existing = self.import_image(1)
+        regular = self.store.create_set(self.character['id'], 'Independent', [existing['id']])
+        request = self.organizer_draft([], existing)
+        group = dict(id='library:'+regular['id'], saved=True, name='Independent', library_id=regular['id'],
+                     under_review=True, members=['existing'])
+        request['draft']['sets'] = [group]
+        preview = self.store.organizer_preview(request)
+        self.assertEqual(preview['sets'][0]['action'], 'unchanged')
+        self.assertIn('no additions to review', preview['review_warnings'][0])
+        result = self.transfer_organizer(request, preview)
+        self.assertEqual(result['review_sets'], 0)
+        self.assertEqual(result['review_dispositions'], {group['id']:'unchanged_target'})
+        self.assertIsNone(self.store.review_set_item(regular['id']))
+
+    def test_organizer_protects_existing_membership_and_atomic_retry(self):
+        existing = self.import_image(1)
+        regular = self.store.create_set(self.character['id'], 'Protected', [existing['id']])
+        request = self.organizer_draft(['new-held'], existing)
+        group = dict(id='held', saved=True, name='New shoot', under_review=True, members=['existing', 'new-held'])
+        request['draft']['sets'] = [group]
+        blocked = self.store.organizer_preview(request)
+        self.assertIn('Protected', blocked['issues'][0])
+        with self.assertRaisesRegex(ValueError, 'Resolve'):
+            self.store.organizer_apply({'token':blocked['token'], 'conflicts':'move'})
+        group['members'] = ['new-held']
+        plan = self.store.organizer_preview(request)
+        copied = self.store.organizer_import({'token':plan['token'], 'id':'new-held'})
+        self.store._thumbnail_queue.join()
+        baseline = copy.deepcopy(self.store.data)
+        with patch.object(self.store, '_write_atomic', side_effect=OSError('disk full')):
+            with self.assertRaises(OSError):
+                self.store.organizer_apply({'token':plan['token']})
+        self.assertEqual(self.store.data, baseline)
+        self.assertFalse(self.store.data.get('organizer_review_links'))
+        self.store = type(self.store)(self.store.root)
+        plan = self.store.organizer_preview(request)
+        self.assertFalse(plan['imports'])
+        result = self.transfer_organizer(request, plan)
+        held = self.store.review_set_item(result['review_mapping']['held'])
+        self.assertEqual(held['media_ids'], [copied['id']])
+        self.assertEqual(self.store.set_item(regular['id'])['media_ids'], [existing['id']])

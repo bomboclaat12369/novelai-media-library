@@ -38,6 +38,10 @@ def library_set_date(group,field):
     return value.timestamp() if value is not None else 0
 
 
+def set_transfer_receipts(group):
+    return group.get('applied_at'), group.get('review_applied_at')
+
+
 class OrganizerRevisionChanged(ValueError):
     pass
 
@@ -1186,6 +1190,8 @@ class Organizer:
                 elif action in ('set_colors','set_details'):
                     target=str(body.get('target',''));group=self.sets(include_discarded=True).get(target)
                     if not group:raise ValueError('Choose an available set.')
+                    if group.get('under_review') and group.get('library_review_id'):
+                        raise ValueError('Edit the transferred Set’s details in Media Library.')
                     name=title_case_label(body.get('name',group['name']))
                     if not name or len(name)>250:raise ValueError('Enter a set name (up to 250 characters).')
                     colors=self.colors(body.get('colors',group.get('colors',[])))
@@ -1234,7 +1240,7 @@ class Organizer:
                     group=json.loads(old[0])
                     ids=self.valid_ids(body.get('ids',[]))
                     if not ids or not set(ids)<=set(group['members']):raise ValueError('Select current members of this Set.')
-                    if group.get('library_id') and not set(ids)<=set(group.get('auto_pending',[])):
+                    if (group.get('library_id') or group.get('library_review_id')) and not set(ids)<=set(group.get('auto_pending',[])):
                         raise ValueError('Existing library membership is preserved; edit removals in the media library.')
                     reviewing=bool(body.get('match_review'))
                     if reviewing and not set(ids)<=set(group.get('auto_pending',[])):
@@ -1315,11 +1321,13 @@ class Organizer:
                     elif undo['action']=='auto_sets':
                         organizer_auto_sets.undo_matches(self,db,undo)
                     elif undo['action']=='set':
-                        if undo.get('likely_review') or undo.get('split_review') or undo.get('set_review') or undo.get('finish_shoot'):
-                            current=db.execute('SELECT data FROM sets WHERE scope=? AND id=?',(self.scope,undo['id'])).fetchone()
-                            previous=json.loads(undo['previous']) if undo.get('previous') else {}
-                            if not current or json.loads(current[0]).get('applied_at')!=previous.get('applied_at'):
-                                raise ValueError('This group has reached the Library. Restore its import checkpoint to undo the transfer.')
+                        current=db.execute('SELECT data FROM sets WHERE scope=? AND id=?',(self.scope,undo['id'])).fetchone()
+                        previous=json.loads(undo['previous']) if undo.get('previous') else {}
+                        current_group=json.loads(current[0]) if current else {}
+                        review_transfer_changed=current_group.get('review_applied_at')!=previous.get('review_applied_at')
+                        guarded=any(undo.get(field) for field in ('likely_review','split_review','set_review','finish_shoot'))
+                        if review_transfer_changed or (guarded and (not current or set_transfer_receipts(current_group)!=set_transfer_receipts(previous))):
+                            raise ValueError('This group has reached the Library. Restore its import checkpoint to undo the transfer.')
                         if undo.get('split_review'):
                             if any(db.execute('SELECT 1 FROM sets WHERE scope=? AND id=?',(self.scope,sid)).fetchone() for sid in undo['moved']):
                                 raise ValueError('The retired draft changed. Refresh before undoing.')
@@ -1363,7 +1371,7 @@ class Organizer:
                     elif undo['action']=='reject':
                         for sid,raw in undo.get('review_sets',{}).items():
                             row=db.execute('SELECT data FROM sets WHERE scope=? AND id=?',(self.scope,sid)).fetchone()
-                            if not row or json.loads(row[0]).get('applied_at')!=(json.loads(raw) if raw else {}).get('applied_at'):
+                            if not row or set_transfer_receipts(json.loads(row[0]))!=set_transfer_receipts(json.loads(raw) if raw else {}):
                                 raise ValueError('A reviewed Set reached the Library. Restore its import checkpoint to undo the transfer.')
                             db.execute('DELETE FROM sets WHERE scope=? AND id=?',(self.scope,sid))
                             if raw:db.execute('INSERT INTO sets VALUES (?,?,?)',(self.scope,sid,raw))
@@ -1430,6 +1438,8 @@ class Organizer:
         if not held and group.get('in_purgatory'):
             group.update(in_purgatory=False,purgatory_edited=True)
         group['under_review']=held
+        if held!=previous:
+            group['review_decision_at']=time.time()
         tracking.journal().event(db,'decision.set_review_status',self.scope,{
             'set':group['id'],'from_under_review':previous,'under_review':held,'reason':reason,
             'inventory':self.bound[0],'collection':self.collection_id,'members':list(group['members']),
@@ -1564,6 +1574,41 @@ class Organizer:
                     'match_history':match_history,'split_fragments':fragments,
                     'notice':'Local set drafts and individual import choices; source files stay in place.'}
 
+    def record_set_transfer(self,db,plan,result,*,preview_only=False):
+        regular=result.get('mapping',{})
+        held=result.get('review_mapping',{})
+        dispositions=result.get('review_dispositions',{})
+        skipped=set(result.get('skipped',[]))
+        for ident,preview in plan['sets'].items():
+            review=bool(preview.get('under_review'))
+            if preview_only and (not review or preview['action']!='unchanged'):
+                continue
+            sid=held.get(ident) if review else regular.get(ident)
+            if not sid:continue
+            row=db.execute('SELECT data FROM sets WHERE scope=? AND id=?',(self.scope,ident)).fetchone()
+            if not row:continue
+            group=json.loads(row[0])
+            id_field,at_field=('library_review_id','review_applied_at') if review else ('library_id','applied_at')
+            disposition=dispositions.get(ident,'held')
+            if (preview['action']=='unchanged' and group.get(id_field)==sid and group.get(at_field)
+                    and (not review or group.get('review_library_disposition')==disposition)):
+                continue
+            group[id_field]=sid
+            group[at_field]=time.time()
+            if review:
+                group['review_library_disposition']=disposition
+            else:
+                group['purgatory_edited']=False
+                if group.get('library_review_id'):group['review_library_disposition']='promoted'
+            if preview['action'] not in ('unchanged','reconcile'):
+                if not review:
+                    group['applied_partial']=bool(skipped.intersection(plan['set_members'].get(ident,set())))
+                group['name']=preview['name']
+                if 'auto_pending' in group:
+                    # Only unapplied conflicts remain removable in the local draft.
+                    group['auto_pending']=[i for i in group['auto_pending'] if i in plan.get('protected_auto_conflicts',[])]
+            db.execute('UPDATE sets SET data=? WHERE scope=? AND id=?',(json.dumps(group),self.scope,ident))
+
     def transfer(self,action,body):
         with self.lock,self.bulk.lock:
             self.bind()
@@ -1571,7 +1616,9 @@ class Organizer:
             if self.job['running'] or self.engine.status['running'] or (self.bulk.current or {}).get('running'):
                 raise ValueError('Pause analysis before applying drafts.')
             if action=='preview':
+                self.transfer_plan={}
                 starting_revision=self.state()['revision']
+                reconcile_only=body.get('review_set_reconcile_only') is True
                 library=self.engine.library.request('/api/library')
                 owner=str(body.get('character_id') or self.category_catalog().get('character_id') or (self.bulk.current or {}).get('config',{}).get('character_id') or '')
                 if not owner:
@@ -1582,59 +1629,71 @@ class Organizer:
                 # A preview is not a backup: undo snapshots, dispositions, post
                 # history and UI state can exceed the companion's JSON limit.
                 # Full provenance still travels through tracking.transfer on Apply.
-                draft={'format':'folder-organizer-2','scope':self.scope,'category_catalog':self.category_catalog()}
+                draft={'format':'folder-organizer-2','scope':self.scope,'category_catalog':self.category_catalog(),
+                       'review_set_transfer':1,'review_set_reconcile_only':reconcile_only}
                 groups=list(self.sets().values())
-                draft['sets']=runtime_helpers()['LibraryStore'].importable_organizer_sets(groups) if body.get('include_sets',True) else []
-                draft['individuals']=self.individual_imports() if body.get('include_individuals',True) else []
+                draft['sets']=runtime_helpers()['LibraryStore'].importable_organizer_sets(groups,include_review=True) if reconcile_only or body.get('include_sets',True) else []
+                if reconcile_only:
+                    draft['sets']=[g for g in draft['sets'] if g.get('under_review')]
+                draft['individuals']=self.individual_imports() if not reconcile_only and body.get('include_individuals',True) else []
                 if any(not r['id'] for r in draft['individuals']):raise ValueError('A queued image is unavailable or discarded. Restore it or remove it from the import queue before applying.')
                 if len({r['id'] for r in draft['individuals']})!=len(draft['individuals']):raise ValueError('Queued copies now share a keeper. Select that image and save its import choices again to combine them.')
                 wanted={i for g in draft['sets'] for i in g['members']+g.get('removed_members',[])}|{r['id'] for r in draft['individuals']}
+                if reconcile_only:wanted=set()
                 draft['source_catalog']={i:r for i,r in self.catalog.items() if i in wanted}
                 hashes={r['sha'] for r in draft['source_catalog'].values()}
                 draft['state']={'duplicate_choices':{h:v for h,v in self.state().get('duplicate_choices',{}).items() if h in hashes}}
                 result=self.engine.library.request('/api/organizer/preview',{'character_id':owner,'draft':draft})
-                result['under_review_count']=sum(bool(g.get('under_review')) for g in groups)
+                review_transfer=reconcile_only or any(g.get('under_review') or g.get('library_review_id') for g in draft['sets'])
+                if review_transfer and result.get('review_set_transfer')!=1:
+                    raise ValueError('Update and restart the Media Library companion to transfer Sets under review. Nothing has been imported.')
+                if reconcile_only and (result['imports'] or result.get('individuals') or result.get('conflicts') or
+                                       any(g['action'] not in ('reconcile','unchanged') for g in result['sets'])):
+                    raise ValueError('The Library returned work outside the selected review status changes. Nothing has been imported.')
                 if draft['individuals'] and 'individuals' not in result:raise ValueError('Update the Media Library companion to use individual Workbench imports. Nothing has been imported.')
                 if (any(g.get('purgatory_edited') for g in draft['sets']) or draft['state'].get('duplicate_choices')) and 'duplicates' not in result:raise ValueError('Update and restart the companion to apply Set Purgatory and duplicate choices. Nothing has been imported.')
                 automatic={i for g in draft['sets'] for i in g.get('auto_members',[]) if i in g['members']}
                 protected=[c['id'] for c in result.get('conflicts',[]) if c['id'] in automatic]
                 if protected:result['protected_auto_conflicts']=len(protected)
                 if starting_revision!=self.state()['revision']:raise ValueError('Drafts changed. Preview again to resume safely.')
-                self.transfer_plan={'token':result['token'],'revision':starting_revision,'scope':self.scope,'individuals':draft['individuals'],'protected_auto_conflicts':protected}
-                self.transfer_plan['set_names'] = {g['id']: g['name'] for g in result['sets']}
+                self.transfer_plan={'token':result['token'],'revision':starting_revision,'scope':self.scope,
+                                    'individuals':draft['individuals'],'protected_auto_conflicts':protected,
+                                    'review_transfer':review_transfer,'reconcile_only':reconcile_only,
+                                    'ready_to_reconcile':any(g['action']=='reconcile' for g in result['sets'])}
+                self.transfer_plan['sets'] = {g['id']: g for g in result['sets']}
                 self.transfer_plan['set_members'] = {g['id']: set(g['members']) | set(g.get('removed_members', [])) for g in draft['sets']}
+                if result.get('review_mapping'):
+                    # The Library can confirm Apply committed even if Workbench lost its HTTP response.
+                    with self.db() as db:
+                        db.execute('BEGIN IMMEDIATE')
+                        self.record_set_transfer(db,self.transfer_plan,result,preview_only=True)
                 return result
             plan=getattr(self,'transfer_plan',{})
             if plan.get('token')!=body.get('token') or plan.get('scope')!=self.scope or plan.get('revision')!=self.state()['revision']:
                 raise ValueError('Drafts changed. Preview again to resume safely.')
             if action not in ('import','apply'):raise ValueError('Unknown transfer action.')
+            if plan['reconcile_only'] and (action=='import' or not plan['ready_to_reconcile']):
+                raise ValueError('No matching Library Set needs a review status change in this preview.')
             if action=='apply' and plan.get('protected_auto_conflicts') and body.get('conflicts','move')!='skip':
                 raise ValueError('An automatic match already belongs to another Library Set. Choose Skip conflicts to preserve its membership.')
+            if action=='apply' and plan.get('result'):
+                return copy.deepcopy(plan['result'])
             if action=='apply':tracking.transfer(self.engine,self.bulk,self)
             with self.db() as db:
                 db.execute('BEGIN IMMEDIATE')
                 if plan['revision']!=self.state(db)['revision']:raise ValueError('Drafts changed. Preview again to resume safely.')
                 if action=='import':return self.engine.library.request('/api/organizer/import',{'token':body['token'],'id':body.get('id')})
                 result=self.engine.library.request('/api/organizer/apply',{'token':body['token'],'conflicts':body.get('conflicts','move')})
-                skipped=set(result.get('skipped',[]))
+                if plan['review_transfer'] and result.get('review_set_transfer')!=1:
+                    raise ValueError('A review transfer receipt was unavailable. Preview again with the updated Media Library companion.')
                 for row in plan.get('individuals',[]):
                     outcome=result.get('individuals',{}).get(row['id'])
                     if not outcome:continue
                     saved={**row,'applied_at':time.time(),'library_id':outcome['id'],'outcome':outcome}
                     db.execute('UPDATE individual_imports SET data=? WHERE scope=? AND sha=?',(json.dumps(saved),self.scope,row['key']))
-                for ident,sid in result['mapping'].items():
-                    if ident not in plan['set_names']:continue
-                    row=db.execute('SELECT data FROM sets WHERE scope=? AND id=?',(self.scope,ident)).fetchone()
-                    if not row:continue
-                    group=json.loads(row[0]);group['library_id']=sid;group['applied_at']=time.time();group['purgatory_edited']=False
-                    requested=plan['set_members'].get(ident)
-                    group['applied_partial']=bool(skipped if requested is None else skipped.intersection(requested))
-                    group['name'] = plan['set_names'][ident]
-                    if 'auto_pending' in group:
-                        # Only unapplied conflicts remain removable in the local draft.
-                        group['auto_pending']=[i for i in group['auto_pending'] if i in plan.get('protected_auto_conflicts',[])]
-                    db.execute('UPDATE sets SET data=? WHERE scope=? AND id=?',(json.dumps(group),self.scope,ident))
+                self.record_set_transfer(db,plan,result)
             result['library_url']=self.engine.library.base+'/library'
+            plan['result']=copy.deepcopy(result)
             return result
 
     def missing_file_records(self):

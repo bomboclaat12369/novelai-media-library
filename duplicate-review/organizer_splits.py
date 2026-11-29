@@ -18,13 +18,14 @@ def pair_key(a,b):
 
 
 def local_draft(group):
-    return bool(group and not (group.get('library_id') or group.get('applied_at') or group.get('in_purgatory')))
+    return bool(group and not any(group.get(field) for field in ('library_id','applied_at','library_review_id','in_purgatory')))
 
 
 def destination(*groups):
     def priority(g):
         confirmed = set(g['members'])-set(g.get('auto_members',())) | set(g.get('auto_reviewed',()))
-        return (not bool(g.get('library_id') or g.get('applied_at')),not bool(confirmed),g.get('created') or 0,g['name'].casefold(),g['id'])
+        linked = g.get('library_id') or g.get('applied_at') or g.get('library_review_id')
+        return (not bool(linked),not bool(confirmed),g.get('created') or 0,g['name'].casefold(),g['id'])
     return min(groups,key=priority)['id']
 
 
@@ -155,7 +156,8 @@ def comparison(organizer, body):
 
 
 def stamp(scope,left,right):
-    return digest([scope, [(g['id'],g.get('name'),g['members'],g.get('updated'),g.get('library_id'),g.get('applied_at')) for g in (left,right)]])
+    return digest([scope, [[g.get(field) for field in ('id','name','members','updated','library_id','applied_at',
+                                                      'library_review_id','review_applied_at')] for g in (left,right)]])
 
 
 def apply(organizer,db,state,body,action):

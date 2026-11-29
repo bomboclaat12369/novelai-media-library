@@ -3346,7 +3346,7 @@ class LibraryStore:
                         TrackingJournal.observe(db, 'library.' + table, item['id'], item, legacy=True)
                 for entry in self.data.get('undo_history', []):
                     TrackingJournal.observe(db, 'legacy.undo', entry.get('id', TrackingJournal.encode(entry)), entry, legacy=True)
-                for table in ('duplicate_replacements', 'duplicate_cleanups', 'organizer_links'):
+                for table in ('duplicate_replacements', 'duplicate_cleanups', 'organizer_links', 'organizer_review_links'):
                     for key, value in self.data.get(table, {}).items():
                         TrackingJournal.observe(db, 'legacy.' + table, key, value, legacy=True)
                 db.execute("INSERT INTO tracking_meta VALUES ('library_backfill',?)", (now_iso(),))
@@ -3564,7 +3564,7 @@ class LibraryStore:
                         events.append(self._tracking_event('relationship.replacement', ident,
                             {'before_sha256': old.get('sha256'), 'after_sha256': new.get('sha256'),
                              'relationship': 'replacement', 'same_photo_verified': False, **context}))
-        for table in ('duplicate_replacements','duplicate_cleanups','organizer_links'):
+        for table in ('duplicate_replacements','duplicate_cleanups','organizer_links','organizer_review_links'):
             before=self._saved_data.get(table,{})
             after=self.data.get(table,{})
             for key in before.keys() | after.keys():
@@ -4126,7 +4126,11 @@ class LibraryStore:
         membership = {key: value for key, value in character.items() if key != 'collection'} if character else None
         return hashlib.sha256(json.dumps({'character':membership,
             'sets':[g for g in self.data.get('sets',[]) if g.get('character_id')==owner],
-            'held_names':[(g['id'],g['name']) for g in self.data.get('review_sets',[]) if g.get('character_id')==owner],
+            'held_sets':[g for g in self.data.get('review_sets',[]) if g.get('character_id')==owner],
+            'review_links':{scope: links for scope, links in self.data.get('organizer_review_links', {}).items()
+                            if scope.endswith(':'+owner)},
+            'links':{scope: links for scope, links in self.data.get('organizer_links', {}).items()
+                     if scope.endswith(':'+owner)},
             'media':[(m['id'],m['sha256'],m.get('in_review'),m.get('in_purgatory')) for m in self.data['media']
                      if m['character_id']==owner and not m.get('source',{}).get('organizer_pending')]},sort_keys=True).encode()).hexdigest()
 
@@ -4147,17 +4151,144 @@ class LibraryStore:
         return result
 
     @staticmethod
-    def importable_organizer_sets(drafts):
+    def importable_organizer_sets(drafts, *, include_review=False):
         deferred={i for g in drafts if g.get('under_review') for i in g.get('members',[])}
         groups=[]
         for draft in drafts:
-            if not draft.get('saved') or draft.get('under_review'):continue
+            if not draft.get('saved') or (draft.get('under_review') and not include_review):continue
             removed=draft.get('removed_members',[])
             if not draft.get('library_id') and not draft.get('members') and deferred.intersection(removed):continue
             group=copy.deepcopy(draft)
-            group['removed_members']=[i for i in removed if i not in deferred]
+            if not group.get('under_review'):
+                group['removed_members']=[i for i in removed if i not in deferred]
             groups.append(group)
         return groups
+
+    def _organizer_created_set(self, namespace, draft_id, target):
+        """Require this draft's link and creation in the same recorded import."""
+        import sqlite3
+
+        sid = target['id']
+        links = self.data.get('organizer_links', {})
+        owners = [(scope, ident) for scope, destinations in links.items()
+                  for ident, destination in destinations.items() if destination == sid]
+        if owners != [(namespace, draft_id)] or draft_id.startswith('library:'):
+            return None
+        store = self.data['_tracking_store']
+        with closing(sqlite3.connect(self.tracking.path)) as db:
+            history = "SELECT payload FROM tracking_events WHERE kind=? AND entity=? AND store=? ORDER BY seq"
+            transfers = [json.loads(raw) for raw, in db.execute(history, ('library.sets', sid, store))]
+            creation = next((event for event in reversed(transfers)
+                             if event.get('change', {}).get('before', False) is None and event['change'].get('after')), {})
+            created = creation.get('change', {}).get('after', {})
+            operation = creation.get('operation_id')
+            if (not operation or creation.get('operation') != 'organizer_apply'
+                    or created.get('character_id') != target['character_id']):
+                return None
+            for raw, in db.execute(history, ('library.organizer_links', namespace, store)):
+                event = json.loads(raw)
+                if event.get('operation_id') != operation:
+                    continue
+                change = event['change']
+                added = (change.get('after') or {}).get(draft_id, change.get('changes', {}).get(draft_id, {}).get('after'))
+                previous = (change.get('before') or {}).get(draft_id, change.get('changes', {}).get(draft_id, {}).get('before'))
+                if added == sid and previous is None:
+                    imported = set(created.get('media_ids', []))
+                    for transfer in transfers:
+                        if transfer.get('operation') == 'organizer_apply':
+                            delta = transfer['change'].get('changes', {}).get('media_ids', {})
+                            imported.update(mid for _, mid in delta.get('added', []))
+                    return imported
+        return None
+
+    def _plan_organizer_review(self, group, owner, namespace, linked, receipt, repair_only, issues):
+        draft_id = group['id']
+        regular_id = group.get('library_id') or linked.get(draft_id)
+        review_id = (receipt or {}).get('id')
+        regular = self.set_item(review_id or regular_id)
+        held = self.review_set_item(review_id)
+        if receipt and receipt.get('disposition') in ('promoted', 'unchanged_target'):
+            held = None
+        if any(target and target['character_id'] != owner for target in (regular, held)):
+            issues.append('Destination Set belongs to another character: ' + group['name'])
+            return False
+        if (group.get('library_id') and linked.get(draft_id, group['library_id']) != group['library_id']
+                or group.get('library_review_id') and group['library_review_id'] != review_id
+                or regular_id and review_id and regular_id != review_id):
+            issues.append('This review destination changed. Reconnect the Library used for “' + group['name'] + '”.')
+            return False
+        reviewed = bool(group.get('under_review'))
+        if not reviewed and not receipt:
+            return False
+        if not reviewed:
+            # Keep an explicit promotion on the same identity, using the latest
+            # Library review object and its membership.
+            decision = group.get('review_decision_at')
+            explicit = type(decision) in (int, float) and decision > receipt.get('decision_at', 0)
+            if held and not explicit:
+                issues.append('Confirm promotion in Workbench before changing “' + held['name'] + '” in Library.')
+                return False
+            previous = set(receipt.get('members', []))
+            additions = [member for member in group['members'] if member not in previous]
+            if additions and not held:
+                issues.append('“' + group['name'] + '” has photos that were never sent for review. Review those additions in Library before continuing.')
+                return False
+            group.update(review_mode='promote' if held else 'link' if regular else 'unchanged',
+                         destination_id=review_id, name=(held or regular or group)['name'],
+                         source_members=additions, already_applied=not (held or regular))
+            return True
+        if receipt and not repair_only:
+            known = set(receipt.get('members', []))
+            additions = [member for member in group['members'] if member not in known]
+            explicit_hold = (type(group.get('review_decision_at')) in (int, float)
+                             and group['review_decision_at'] > receipt.get('decision_at', 0))
+            target = held or regular
+            # An unchanged retry must never reopen a Library-reviewed decision.
+            changed = bool(additions or explicit_hold)
+            if not target or not changed:
+                mode = 'unchanged'
+            elif held:
+                mode = 'update'
+            elif explicit_hold and receipt['kind'] == 'whole':
+                if self.review_set_item(review_id):
+                    issues.append('Resolve the existing held additions to “' + regular['name'] + '” in Library before holding the whole Set.')
+                    return False
+                mode = 'reconcile'
+            else:
+                mode = 'target'
+            group.update(review_mode=mode, review_kind=receipt['kind'], name=(target or group)['name'],
+                         destination_id=review_id, source_members=additions if mode != 'unchanged' else [],
+                         already_applied=mode == 'unchanged')
+            return True
+        if receipt and repair_only:
+            return False
+        if regular_id and not regular:
+            issues.append('Destination Set unavailable: ' + group['name'])
+            return False
+        imported = self._organizer_created_set(namespace, draft_id, regular) if regular and linked.get(draft_id) == regular_id else None
+        if repair_only and imported is None:
+            if regular:
+                issues.append('Could not verify that Workbench created “' + group['name'] + '”. Its Library Set stays in place.')
+            return False
+        if imported is not None:
+            if self.review_set_item(regular_id):
+                issues.append('Resolve the existing held additions to “' + regular['name'] + '” in Library before holding the whole Set.')
+                return False
+            try:
+                self._check_review_members(owner, regular['media_ids'], regular_id, regular_id)
+            except ValueError as error:
+                issues.append(str(error))
+                return False
+            mode, kind = 'reconcile', 'whole'
+        elif regular:
+            mode, kind = 'target', 'target'
+        else:
+            mode, kind = 'create', 'whole'
+        target = (self.review_set_item(regular_id) or regular) if mode == 'target' else regular
+        group.update(review_mode=mode, review_kind=kind, name=target['name'] if target else title_case_label(group['name']),
+                     destination_id=regular_id, source_members=[] if repair_only else group['members'],
+                     previous_members=imported, already_applied=False)
+        return True
 
     def _plan_organizer_names(self, owner, groups, namespace, linked):
         # Work only on preview copies. Reserve explicitly requested names first so
@@ -4197,13 +4328,44 @@ class LibraryStore:
         if draft.get('format')!='folder-organizer-2':raise ValueError('Unsupported organizer export.')
         with self.lock:
             if not self.character(owner):raise ValueError('Choose the destination character.')
-            groups=self.importable_organizer_sets(draft.get('sets',[]))
+            review_transfer = draft.get('review_set_transfer') == 1
+            repair_only = review_transfer and draft.get('review_set_reconcile_only') is True
+            groups=self.importable_organizer_sets(draft.get('sets',[]), include_review=review_transfer)
             if len(groups)>10000:raise ValueError('Too many draft sets.')
             namespace=str(draft.get('scope') or hashlib.sha256(json.dumps(draft.get('config',{}).get('roots',[]),sort_keys=True).encode()).hexdigest())+':'+owner
             linked=self.data.get('organizer_links',{}).get(namespace,{})
+            receipts=self.data.get('organizer_review_links',{}).get(namespace,{})
             catalog=draft.get('source_catalog',{});known={m['sha256']:m for m in self.data['media'] if m['character_id']==owner}
-            mapping={};imports=[];issues=[];conflicts=[];claims={};plan=[]
+            mapping={};imports=[];issues=[];review_warnings=[];conflicts=[];claims={};plan=[]
             for group in groups:
+                draft_id = group['id']
+                if repair_only and not group.get('under_review'):
+                    continue
+                if not review_transfer and draft_id in receipts:
+                    issues.append('Update Workbench to import a draft previously sent to Sets under review.')
+                    continue
+                if group.get('library_review_id') and draft_id not in receipts:
+                    (review_warnings if repair_only else issues).append(
+                        'Reconnect the Library used for “' + group['name'] + '” before transferring it.')
+                    continue
+                receipt = receipts.get(draft_id)
+                regular_acknowledged = (receipt and group.get('review_library_disposition') == 'promoted'
+                    and group.get('library_id') == linked.get(draft_id) == receipt['id']
+                    and (group.get('applied_at') or 0) > (group.get('review_applied_at') or 0)
+                    and not self.review_set_item(receipt['id']))
+                if review_transfer and (group.get('under_review') or (draft_id in receipts and
+                        not regular_acknowledged)):
+                    if self._plan_organizer_review(group, owner, namespace, linked, receipt, repair_only,
+                                                   review_warnings if repair_only else issues):
+                        prior = group.get('previous_members') or set()
+                        group['source_members'] = [ident for ident in group['source_members']
+                                                   if known.get(catalog.get(ident, {}).get('sha'), {}).get('id') not in prior]
+                        if group['review_mode'] == 'create' and (not group['name'] or len(group['name']) > 250):
+                            issues.append('Invalid Set name.')
+                        if group['review_mode'] in ('create', 'target'):
+                            self._set_details(group.get('aliases'), group.get('colors'), group.get('notes'))
+                        plan.append(group)
+                    continue
                 acknowledged=group.get('applied_at')
                 edited=group.get('updated') or group.get('created')
                 # A confirmed, complete transfer cannot reapply stale metadata or
@@ -4212,8 +4374,18 @@ class LibraryStore:
                     and not group.get('applied_partial') and not group.get('purgatory_edited')
                     and type(acknowledged) in (int,float) and type(edited) in (int,float)
                     and 0 < edited <= acknowledged and math.isfinite(acknowledged))
+                sid=group.get('library_id') or linked.get(draft_id)
+                target=self.set_item(sid) if sid else None
+                if sid and (not target or target.get('character_id')!=owner):issues.append('Destination set unavailable: '+group['name']);continue
+                if group['already_applied']:
+                    group['name']=target['name']
+                name=target['name'] if target and group['name']==target['name'] else title_case_label(group['name'])
+                if not name or (len(name)>250 and not (target and target['name']==name)):issues.append('Invalid set name.');continue
+                group.update(destination_id=sid, name=name, source_members=[] if group['already_applied'] else group['members'])
+                plan.append(group)
+            self._plan_organizer_names(owner, [g for g in plan if not g.get('review_mode') or g['review_mode']=='create'], namespace, linked)
             solo={}
-            individual_rows=draft.get('individuals',[])
+            individual_rows=[] if repair_only else draft.get('individuals',[])
             if not isinstance(individual_rows,list) or len(individual_rows)>15000:raise ValueError('Choose up to 15,000 individual images per transfer.')
             instance=self.tracking.diagnostics()['instance']
             for row in individual_rows:
@@ -4230,7 +4402,8 @@ class LibraryStore:
                 solo[ident]=options
             hashes=[catalog.get(i,{}).get('sha') for i in solo]
             if len(set(hashes))!=len(hashes):raise ValueError('Select each image once for individual import; duplicate hashes have conflicting choices.')
-            set_members={i for g in groups if not g['already_applied'] for i in g['members']}
+            set_members={i for g in plan for i in g['source_members']}
+            held_members={i for g in plan if g.get('review_mode') for i in g['source_members']}
             if any(solo[i]['destination'] in ('review','purgatory') for i in set_members.intersection(solo)):
                 issues.append('An image is queued for both a set and Review/Purgatory. Apply these separately or choose Main for that image.')
             pending={m['sha256']:m for m in self.data.get('rapid_queue',[]) if m['character_id']==owner}
@@ -4254,6 +4427,9 @@ class LibraryStore:
                     resolutions[ident]={**choice,'expected_sha':target['sha256']}
                     if choice['action']=='keep' or already:mapping[ident]=target['id'];continue
                     if not re.fullmatch('[0-9a-f]{32}',str(choice.get('operation',''))):raise ValueError('Invalid duplicate operation.')
+                    if ident in held_members:
+                        issues.append('Apply the duplicate replacement separately before holding “'+Path(record['path']).name+'” in a Set.')
+                        continue
                 existing=known.get(record['sha'])
                 if existing:mapping[ident]=existing['id'];continue
                 queued=pending.get(record['sha'])
@@ -4265,36 +4441,134 @@ class LibraryStore:
                 stamp=[path.stat().st_size,path.stat().st_mtime_ns]
                 if ident in resolutions and stamp[0]>256*1024*1024:issues.append('Replacement images must be smaller than 256 MB.');continue
                 imports.append({'id':ident,'name':path.name,'path':str(path),'sha':record['sha'],'stamp':stamp})
-            for group in groups:
-                sid=group.get('library_id') or linked.get(group['id'])
-                target=self.set_item(sid) if sid else None
-                if sid and (not target or target.get('character_id')!=owner):issues.append('Destination set unavailable: '+group['name']);continue
-                if group['already_applied']:
-                    group['name']=target['name']
-                name=target['name'] if target and group['name']==target['name'] else title_case_label(group['name'])
-                if not name or (len(name)>250 and not (target and target['name']==name)):issues.append('Invalid set name.');continue
-                group.update(destination_id=sid, name=name)
-                plan.append(group)
-            self._plan_organizer_names(owner, plan, namespace, linked)
             for group in plan:
                 if group['already_applied']:continue
                 sid, name = group['destination_id'], group['name']
-                for ident in group['members']:
+                if group.get('review_mode') == 'target':
+                    current = set(self.set_item(sid)['media_ids'])
+                    if all(mapping.get(ident) in current for ident in group['source_members']):
+                        group.update(review_mode='target_noop', already_applied=True, source_members=[])
+                        review_warnings.append('All selected files already belong to “'+name+'”. There are no additions to review.')
+                        continue
+                for ident in group['source_members']:
                     if ident in claims and claims[ident]!=group['id']:issues.append('Image appears in two saved drafts: '+ident)
                     claims[ident]=group['id']
-                    mid=mapping.get(ident)
+                    mid=mapping.get(ident) or resolutions.get(ident,{}).get('target')
                     others=[g['name'] for g in self.data.get('sets',[]) if mid and g['id']!=sid and mid in g.get('media_ids',[])]
-                    if others:conflicts.append({'id':ident,'name':Path(catalog[ident]['path']).name,'from':others,'to':name})
+                    held_others=[g['name'] for g in self.data.get('review_sets',[])
+                                 if mid and (g['id']!=sid or not group.get('review_mode')) and mid in g.get('media_ids',[])]
+                    if held_others or (others and group.get('review_mode')):
+                        issues.append('A selected file already belongs to “'+(held_others or others)[0]+'”. Review its membership first.')
+                    elif others:conflicts.append({'id':ident,'name':Path(catalog[ident]['path']).name,'from':others,'to':name})
             resolved_targets=list(mapping.values())+[v['target'] for i,v in resolutions.items() if i not in mapping]
             if len(set(resolved_targets))!=len(resolved_targets):issues.append('Multiple selected images resolve to the same library image. Keep only one of them in this import.')
             token=uuid.uuid4().hex
             sessions=getattr(self,'_organizer_sessions',{});self._organizer_sessions=sessions
             while len(sessions)>=8:sessions.pop(next(iter(sessions)))
             sessions[token]={'owner':owner,'namespace':namespace,'groups':plan,'mapping':mapping,'imports':imports,'issues':issues,'conflicts':conflicts,
+                'review_transfer':review_transfer, 'review_set_reconcile_only':repair_only,
                 'tracking':draft.get('tracking') or {},'fingerprint':self._organizer_fingerprint(owner),'catalog':copy.deepcopy(catalog),'categories':draft.get('category_catalog',{}).get('categories',[]),'individuals':solo,'reused_pending':reused_pending,'resolutions':resolutions,'created':time.monotonic()}
-            return {'token':token,'duplicates':resolutions,'character_id':owner,'sets':[{'id':g['id'],'name':g['name'],'count':len(g['members']),'action':'unchanged' if g['already_applied'] else 'update' if g['destination_id'] else 'create'} for g in plan],
+            result = {'token':token,'duplicates':resolutions,'character_id':owner,'sets':[{'id':g['id'],'name':g['name'],'count':len(g['members']),'action':'unchanged' if g['already_applied'] else 'update' if g['destination_id'] else 'create'} for g in plan],
                     'imports':[{'id':i['id'],'name':i['name']} for i in imports],'existing_count':len(mapping),'conflicts':conflicts,'issues':list(dict.fromkeys(issues)),
                     'individuals':[{'id':i,'name':Path(catalog[i]['path']).name,'options':v,'status':'already_in_review' if i in reused_pending else 'existing' if i in mapping else 'new'} for i,v in solo.items()]}
+            if review_transfer:
+                result['review_set_transfer'] = 1
+                result['review_warnings'] = list(dict.fromkeys(review_warnings))
+                result['review_mapping'] = {}
+                result['review_dispositions'] = {}
+                for row, group in zip(result['sets'], plan):
+                    row['under_review'] = bool(group.get('under_review'))
+                    if row['under_review'] and group.get('review_mode') == 'unchanged':
+                        ident, sid = group['id'], group['destination_id']
+                        result['review_mapping'][ident] = sid
+                        result['review_dispositions'][ident] = self._organizer_review_disposition(sid, receipts[ident])
+                    if group.get('review_mode') == 'reconcile':
+                        row['action'] = 'reconcile'
+                        target = self.set_item(group['destination_id'])
+                        row['count'] = len(target['media_ids']) + sum(mapping.get(i) not in target['media_ids'] for i in group['source_members'])
+                    elif group.get('review_mode') in ('promote', 'link'):
+                        row['action'] = 'promote'
+                        if group['review_mode'] == 'promote':
+                            held = self.review_set_item(group['destination_id'])
+                            row['count'] = len(held['media_ids']) + sum(mapping.get(i) not in held['media_ids'] for i in group['source_members'])
+                        else:
+                            row['count'] = 0
+                    elif group.get('review_mode') in ('target', 'target_noop'):
+                        target = self.set_item(group['destination_id'])
+                        row['count'] = sum(mapping.get(i) not in target['media_ids'] for i in group['source_members'])
+            return result
+
+    def _organizer_review_disposition(self, sid, receipt):
+        if receipt.get('disposition') == 'held' and self.review_set_item(sid):
+            return 'held'
+        if receipt.get('disposition') == 'promoted' and self.set_item(sid):
+            return 'promoted'
+        return 'unchanged_target'
+
+    def _apply_organizer_review(self, group, session, category_map, transfer_at):
+        owner = session['owner']
+        mode = group['review_mode']
+        sid = group['destination_id'] or uuid.uuid4().hex
+        held = self.review_set_item(sid)
+        regular = self.set_item(sid)
+        previous = group.get('previous_members') or set()
+        members = list(dict.fromkeys(session['mapping'][ident] for ident in group['source_members']
+                                     if session['mapping'][ident] not in previous))
+        if mode == 'promote':
+            if regular:
+                members = [mid for mid in members if mid not in regular['media_ids']]
+            self._append_review_members(held, members)
+            self._promote_review_set(held, held['review_revision'])
+            return sid, 'promoted', True
+        if mode == 'link':
+            return sid, 'promoted', False
+        if mode == 'target_noop':
+            return sid, 'unchanged_target', False
+        if mode == 'unchanged':
+            receipt = self.data['organizer_review_links'][session['namespace']][group['id']]
+            return sid, self._organizer_review_disposition(sid, receipt), False
+        if mode == 'target':
+            current = set(regular['media_ids'])
+            members = [mid for mid in members if mid not in current]
+            self._check_review_members(owner, members, sid, sid)
+            if not members:
+                return sid, 'unchanged_target', False
+            if not held:
+                held = self._new_review_additions(regular, transfer_at)
+                held.update(self._set_details(group.get('aliases'), group.get('colors'), group.get('notes')))
+                self.data.setdefault('review_sets', []).append(held)
+            self._append_review_members(held, members)
+        elif mode == 'update':
+            if regular:
+                members = [mid for mid in members if mid not in regular['media_ids']]
+            self._check_review_members(owner, members, sid, held.get('target_set_id'))
+            changed = self._append_review_members(held, members)
+            return sid, 'held', changed
+        elif mode == 'reconcile':
+            if held:
+                raise ValueError('Resolve the existing held additions before holding the whole Set.')
+            self._check_review_members(owner, members, sid, sid)
+            self.data['sets'].remove(regular)
+            regular.update(under_review=True, review_revision=uuid.uuid4().hex, confirmed_at=transfer_at)
+            self._append_review_members(regular, members)
+            self.data.setdefault('review_sets', []).append(regular)
+        else:
+            self._check_review_members(owner, members)
+            categories = self._validate_set_categories(owner, [category_map.get(c,c) for c in group.get('categories', [])])
+            details = self._set_details(group.get('aliases'), group.get('colors'), group.get('notes'))
+            cover = session['mapping'].get(group.get('cover_media_id'))
+            if cover not in members:
+                cover = None
+            held = dict(id=sid, character_id=owner, kind='set', name=group['name'], media_ids=members,
+                        cover_media_id=cover or next(iter(members), None),
+                        cover_source='manual' if cover and group.get('cover_source') == 'manual' else 'auto',
+                        categories=categories, favorite=bool(group.get('favorite')),
+                        in_purgatory=bool(group.get('in_purgatory')), under_review=True, confirmed_at=transfer_at,
+                        created_at=transfer_at, updated_at=organizer_set_change_iso(group) or transfer_at,
+                        review_revision=uuid.uuid4().hex, **details)
+            held['colors'] = set_name_colors(held['name'], held.get('colors', []))
+            self.data.setdefault('review_sets', []).append(held)
+        return sid, 'held', True
 
     def _organizer_session(self,token):
         session=getattr(self,'_organizer_sessions',{}).get(str(token))
@@ -4354,18 +4628,19 @@ class LibraryStore:
             if self._organizer_fingerprint(session['owner'])!=session['fingerprint']:raise ValueError('Library membership changed. Preview again before applying.')
             mapping=session['mapping'];groups=session['groups'];catalog=session['catalog'];owner=session['owner']
             pending_groups=[g for g in groups if not g['already_applied']]
-            set_members={i for g in pending_groups for i in g['members']}
+            set_members={i for g in pending_groups for i in g['source_members']}
             solo=session.get('individuals',{});pending_by_id={m['id']:m for m in self.data.get('rapid_queue',[])}
             for ident in set_members|set(solo):
                 media=self.media_item(mapping.get(ident,'')) or pending_by_id.get(mapping.get(ident,''))
                 if not media or media['character_id']!=owner or media['sha256']!=session.get('resolutions',{}).get(ident,{}).get('expected_sha',catalog[ident]['sha']):raise ValueError('Imports are incomplete or changed. Preview again to resume.')
-                if media['id'] in pending_by_id and ident not in session.get('reused_pending',set()):raise ValueError('Review queue changed. Preview again.')
+                if media['id'] in pending_by_id and (ident in set_members or ident not in session.get('reused_pending',set())):raise ValueError('Review queue changed. Preview again.')
             self.tracking.ingest(TrackingJournal.decode('\n'.join(TrackingJournal.encode(e) for e in session.get('tracking',{}).get('events',[])).encode()))
             checkpoint=self.create_checkpoint({'label':'Before organizer transfer'})
             before=copy.deepcopy(self.data)
+            before_tracking=self._tracking_queue.copy()
             try:
                 category_map={};character=self.character(owner);categories=character.setdefault('set_categories',[])
-                for category in session['categories']:
+                for category in ([] if session['review_set_reconcile_only'] else session['categories']):
                     match=next((c for c in categories if c['id']==category['id'] or c['name'].casefold()==category['name'].casefold()),None)
                     if match is None:
                         match={'id':uuid.uuid4().hex,'name':title_case_label(category['name']),'created_at':now_iso()};categories.append(match)
@@ -4385,8 +4660,37 @@ class LibraryStore:
                     if ident in catalog:
                         self._source_observation(self.media_item(mid) or pending_by_id.get(mid), {'kind':'organizer'}, record=catalog[ident])
                 links=self.data.setdefault('organizer_links',{}).setdefault(session['namespace'],{})
+                review_mappings={};review_dispositions={};review_count=0;reconciled=0;regular_count=0
+                receipts = (self.data.setdefault('organizer_review_links', {}).setdefault(session['namespace'], {})
+                            if session['review_transfer'] else {})
                 transfer_at=set_change_iso()
-                for group in pending_groups:
+                for group in groups:
+                    if group.get('review_mode'):
+                        sid, disposition, changed = self._apply_organizer_review(group, session, category_map, transfer_at)
+                        ident = group['id']
+                        for source_id in group['source_members']:
+                            if source_id not in solo:
+                                self.media_item(mapping[source_id]).get('source', {}).pop('organizer_pending', None)
+                        if group.get('under_review'):
+                            review_mappings[ident] = sid
+                            review_dispositions[ident] = disposition
+                            review_count += changed
+                            reconciled += group['review_mode'] == 'reconcile' and changed
+                            if group['review_mode'] != 'unchanged':
+                                decision = group.get('review_decision_at')
+                                receipt = receipts.get(ident, {})
+                                receipts[ident] = dict(id=sid, kind=group['review_kind'], disposition=disposition,
+                                    members=list(dict.fromkeys(receipt.get('members', []) + group['members'])),
+                                    decision_at=decision if type(decision) in (int, float) else receipt.get('decision_at', 0))
+                        elif disposition == 'promoted':
+                            links[ident] = sid
+                            regular_count += changed
+                            receipt = receipts[ident]
+                            receipt['members'] = list(dict.fromkeys(receipt.get('members', []) + group['members']))
+                        continue
+                    if group['already_applied']:
+                        continue
+                    regular_count += 1
                     sid=group['destination_id'] or uuid.uuid4().hex;target=self.set_item(sid)
                     members=[mapping[i] for i in group['members'] if i not in skipped]
                     created=target is None
@@ -4455,9 +4759,15 @@ class LibraryStore:
                 self.save()
             except Exception:
                 self.data=before
+                self._tracking_queue=before_tracking
+                self._media_lookup=None
                 raise
-            result={'sets':len(pending_groups),'unchanged_sets':len(groups)-len(pending_groups),'mapping':dict(links),
+            result={'sets':regular_count,'unchanged_sets':len(groups)-regular_count-review_count,
+                    'mapping':{draft_id: sid for draft_id, sid in links.items() if draft_id not in review_mappings},
                     'individuals':individual_results,'skipped':sorted(skipped),'checkpoint':checkpoint['id']}
+            if session['review_transfer']:
+                result.update(review_set_transfer=1, review_mapping=review_mappings, review_dispositions=review_dispositions,
+                              review_sets=review_count, reconciled_sets=reconciled)
             session['result']=result
             return copy.deepcopy(result)
 
@@ -4879,7 +5189,7 @@ class LibraryStore:
 
     def public_library(self) -> dict[str, Any]:
         with self.lock:
-            result = json.loads(json.dumps({**{k: v for k, v in self.data.items() if k not in ("undo_history", "duplicate_replacements", "duplicate_cleanups", "rapid_queue", "rapid_states", "review_sets", "_tracking_store", "_tracking_pending", "_tracking_batch", "_set_recency_restore_event")}, "revision": self.revision}))
+            result = json.loads(json.dumps({**{k: v for k, v in self.data.items() if k not in ("undo_history", "duplicate_replacements", "duplicate_cleanups", "rapid_queue", "rapid_states", "review_sets", "organizer_review_links", "_tracking_store", "_tracking_pending", "_tracking_batch", "_set_recency_restore_event")}, "revision": self.revision}))
             for group in result.get('sets', []):
                 date = self._set_recency(group)
                 if date != group.get('updated_at'):
@@ -7065,14 +7375,18 @@ class LibraryStore:
             if not additions and not group:
                 raise ValueError('These files already belong to the regular Set.')
             if not group:
-                stamp = now_iso()
-                group = {'id':ident, 'target_set_id':ident, 'character_id':owner, 'kind':'set', 'name':target['name'],
-                         'media_ids':[], 'cover_source':'auto', 'categories':[], 'favorite':False, 'under_review':True,
-                         'confirmed_at':stamp, 'created_at':stamp}
+                group = self._new_review_additions(target, now_iso())
                 self.data.setdefault('review_sets', []).append(group)
             if self._append_review_members(group, additions):
                 self.save()
             return copy.deepcopy(group)
+
+    @staticmethod
+    def _new_review_additions(target, stamp):
+        ident = target['id']
+        return {'id':ident, 'target_set_id':ident, 'character_id':target['character_id'], 'kind':'set',
+                'name':target['name'], 'media_ids':[], 'cover_source':'auto', 'categories':[], 'favorite':False,
+                'under_review':True, 'confirmed_at':stamp, 'created_at':stamp}
 
     @staticmethod
     def _append_review_members(group, additions):
@@ -7092,29 +7406,38 @@ class LibraryStore:
                 if revision and regular and regular.get('promoted_review_revision') == revision:
                     return copy.deepcopy(regular)
                 raise KeyError('Set under review no longer available')
-            if not revision or revision != held['review_revision']:
-                raise ValueError('This Set changed. Reopen Sets under review before promoting it.')
-            owner = held['character_id']
-            members = self._validate_set_media(owner, held['media_ids'])
-            target_id = held.get('target_set_id')
-            if bool(target_id) != bool(regular):
-                raise ValueError('The original Set changed. Review the held files before continuing.')
-            self._check_review_members(owner, members, ident, target_id)
-            stamp = set_change_iso()
-            if regular:
-                previous = set(regular['media_ids'])
-                members = [mid for mid in members if mid not in previous]
-                regular['media_ids'] = regular['media_ids'] + members
-            else:
-                regular = {key:value for key,value in held.items() if key not in ('review_revision','under_review')}
-                self.data['sets'].append(regular)
-            for mid in members:
-                self.media_item(mid)['set_added_at'] = stamp
-            self._advance_set_recency(regular,stamp)
-            regular.update(promoted_at=stamp, promoted_review_revision=revision)
-            self.data['review_sets'].remove(held)
+            regular = self._promote_review_set(held, revision)
             self.save()
             return copy.deepcopy(regular)
+
+    def _promote_review_set(self, held, revision):
+        if not revision or revision != held['review_revision']:
+            raise ValueError('This Set changed. Reopen Sets under review before promoting it.')
+        owner, ident = held['character_id'], held['id']
+        regular = self.set_item(ident)
+        members = self._validate_set_media(owner, held['media_ids'])
+        target_id = held.get('target_set_id')
+        if bool(target_id) != bool(regular):
+            raise ValueError('The original Set changed. Review the held files before continuing.')
+        self._check_review_members(owner, members, ident, target_id)
+        stamp = set_change_iso()
+        if regular:
+            previous = set(regular['media_ids'])
+            members = [mid for mid in members if mid not in previous]
+            regular['media_ids'] = regular['media_ids'] + members
+        else:
+            regular = {key:value for key,value in held.items() if key not in ('review_revision','under_review')}
+            self.data['sets'].append(regular)
+        for mid in members:
+            self.media_item(mid)['set_added_at'] = stamp
+        self._advance_set_recency(regular,stamp)
+        regular.update(promoted_at=stamp, promoted_review_revision=revision)
+        self.data['review_sets'].remove(held)
+        for receipts in self.data.get('organizer_review_links', {}).values():
+            for receipt in receipts.values():
+                if receipt['id'] == ident and receipt.get('disposition') == 'held':
+                    receipt['disposition'] = 'promoted'
+        return regular
 
     def _set_names(self, character_id, except_set_id=None):
         return {str(s.get("name", "")).strip().casefold()

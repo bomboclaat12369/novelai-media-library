@@ -439,7 +439,7 @@ async function openLikelyGroups(){
   const dismiss=button('Dismiss group',()=>runDecision('dismiss_likely'));
   const approve=button('Approve group',()=>runDecision('approve_likely'),'primary');
   const hold=button('Approve and hold for review',()=>runDecision('approve_likely',true));
-  hold.title='Save the checked photos to this Set and keep the Set in Workbench until promoted.';
+  hold.title='Save the checked photos to this Set under review.';
   function discardMode(on){
    if(currentPage){state.postOffset=currentPage.offset;state.postScroll=browser.scrollTop}
    const scroll=body.scrollTop, within=suggestions.scrollTop;
