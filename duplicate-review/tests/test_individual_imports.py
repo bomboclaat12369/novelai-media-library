@@ -3,6 +3,7 @@ from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 from http.server import ThreadingHTTPServer
+from urllib.error import HTTPError
 from urllib.request import Request,urlopen
 from test_organizer import fixture
 from organizer import Organizer,runtime_helpers
@@ -92,6 +93,160 @@ class IndividualHTTPTests(unittest.TestCase):
         self.assertTrue(all(m['in_all'] and m['favorite'] for m in self.store.data['media']));self.assertFalse(self.request('state')['individuals'])
         self.assertTrue(self.server.organizer.individual_imports(include_applied=True)[0]['applied_at']);self.assertTrue(result['checkpoint'])
         self.assertTrue(all(Path(self.server.organizer.catalog[i]['path']).is_file() for i in self.ids[2:5]))
+
+    def test_main_shortcut_and_combined_import_keep_independent_review_choices(self):
+        org=self.server.organizer
+        state=self.request('state')
+        job,scope=state['job'],state['scope']
+
+        def change(route,**fields):
+            nonlocal state
+            state=self.request(route,{'job':job,'scope':scope,'revision':state['state']['revision'],**fields})
+            return state
+
+        owner=self.owner['id']
+        catalog=self.request('import-catalog',{'job':job})
+        category=self.request('import-category-create',{'job':job,'character_id':owner,'name':'Portraits'})
+        focus,held,discarded,queued,next_photo,reviewed,set_only=self.ids[2:9]
+        change('save',name='Ready shoot',ids=[focus,set_only])
+        ready=next(g for g in state['sets'] if g['name']=='Ready Shoot')
+        change('save',name='Held shoot',ids=[held],hold_for_review=True)
+        change('discard',ids=[discarded])
+        change('queue_individuals',ids=[queued],options={'destination':'main','favorite':True},character_id=owner)
+        self.request('draft',{'job':job,'scope':scope,'revision':state['state']['revision'],
+            'ids':[reviewed,focus],'target':ready['id'],'new_name':'Keep this draft'})
+        preset=change('set_main_preset',character_id=owner,library_instance=catalog['library_instance'],categories=[category['id']])
+        self.assertEqual(preset['state']['main_preset']['category_names'],['Portraits'])
+        reopened=Organizer(self.engine,org.bulk)
+        self.assertEqual(reopened.summary()['state']['main_preset'],preset['state']['main_preset'])
+        originals={i:Path(org.catalog[i]['path']).read_bytes() for i in (focus,held,discarded,queued,set_only)}
+        expected_selection=[reviewed,focus]
+
+        queued_result=change('queue_main_preset',ids=[focus,held,discarded,queued],following=[held,discarded,queued,next_photo])
+        self.assertEqual(queued_result['main_preset_result'],{'queued':1,'skipped':3,'next_id':next_photo})
+        self.assertEqual(queued_result['state']['selection'],expected_selection)
+        self.assertEqual(queued_result['state']['target'],ready['id'])
+        self.assertEqual(queued_result['state']['new_name'],'Keep this draft')
+        self.assertEqual(change('undo')['state']['selection'],expected_selection)
+        self.assertEqual([r['id'] for r in state['individuals']],[queued])
+        change('queue_main_preset',ids=[focus])
+        revision=state['state']['revision']
+        self.assertEqual(change('queue_main_preset',ids=[focus])['main_preset_result']['queued'],0)
+        self.assertEqual(state['state']['revision'],revision)
+
+        plan=self.request('transfer-preview',{'job':job,'include_sets':True,'include_individuals':True})
+        self.assertEqual([g['id'] for g in plan['sets']],[ready['id']])
+        self.assertEqual(plan['under_review_count'],1)
+        self.assertEqual({p['id'] for p in plan['individuals']},{focus,queued})
+        self.assertEqual({p['id'] for p in plan['imports']},{focus,set_only,queued})
+        for p in plan['imports']:
+            self.request('transfer-import',{'job':job,'token':plan['token'],'id':p['id']})
+        result=self.request('transfer-apply',{'job':job,'token':plan['token']})
+        self.assertEqual(result['sets'],1)
+        media={row['sha256']:row for row in self.store.data['media']}
+        self.assertTrue(media[focus]['in_all'])
+        self.assertIn(category['id'],media[focus]['categories'])
+        self.assertTrue(media[queued]['favorite'])
+        self.assertEqual(self.store.set_item(result['mapping'][ready['id']])['media_ids'],[media[focus]['id'],media[set_only]['id']])
+        refreshed=self.request('state')
+        self.assertEqual(refreshed['state']['selection'],expected_selection)
+        self.assertTrue(any(g.get('under_review') for g in refreshed['sets']))
+        self.assertFalse(refreshed['individuals'])
+        self.assertEqual({i:Path(org.catalog[i]['path']).read_bytes() for i in originals},originals)
+        plan=self.request('transfer-preview',{'job':job,'include_sets':True,'include_individuals':True})
+        self.assertEqual([g['action'] for g in plan['sets']],['unchanged'])
+        self.assertFalse(plan['imports'])
+
+    def test_main_shortcut_validates_current_categories_before_queueing_any_photo(self):
+        state=self.request('state')
+        job,scope=state['job'],state['scope']
+        owner=self.owner['id']
+        category=self.store.add_category(owner,'Portraits')
+        keep=self.store.add_category(owner,'Keep this')
+        destination=self.request('import-catalog',{'job':job})
+
+        def change(route,**fields):
+            nonlocal state
+            state=self.request(route,{'job':job,'scope':scope,'revision':state['state']['revision'],**fields})
+            return state
+
+        settings=dict(character_id=owner,library_instance=destination['library_instance'])
+        change('set_main_preset',**settings,categories=[category['id']])
+        with patch.object(self.engine.library,'request',wraps=self.engine.library.request) as request:
+            change('queue_main_preset',ids=self.ids[2:3])
+            self.assertFalse(any(call.args[0]=='/api/library' for call in request.call_args_list))
+        change('remove_individuals',ids=self.ids[2:3])
+
+        renamed=self.store.rename_category(category['id'],'Close-ups')
+        change('queue_main_preset',ids=self.ids[2:3])
+        self.assertEqual(state['individuals'][0]['options']['categories'],[renamed['id']])
+        self.assertEqual(state['state']['main_preset']['category_names'],['Close-ups'])
+        change('queue_individuals',**settings,ids=self.ids[2:3],options={'categories':[keep['id']], 'favorite':True})
+
+        self.store.delete_category(renamed['id'])
+        before=state
+        change('queue_main_preset',ids=self.ids[3:6])
+        self.assertEqual(state['main_preset_result']['queued'],0)
+        self.assertIn('Close-ups',state['main_preset_result']['repair'])
+        self.assertEqual(state['state']['revision'],before['state']['revision'])
+        self.assertEqual(state['individuals'],before['individuals'])
+        change('set_main_preset',**settings,categories=[keep['id']])
+        change('queue_main_preset',ids=self.ids[3:6])
+        self.assertEqual(state['main_preset_result']['queued'],3)
+        plan=self.request('transfer-preview',{'job':job})
+        self.assertEqual(len(plan['individuals']),4)
+        self.assertFalse(plan['issues'])
+
+    def test_finish_shoot_rechecks_rapid_review_for_its_own_character(self):
+        org=self.server.organizer
+        scope=self.request('state')
+        ctx=dict(job=scope['job'],scope=scope['scope'],revision=scope['state']['revision'])
+        focus,other_owner_image,own_image=self.ids[2:5]
+        owner=self.owner['id']
+        other=self.store.add_character('Another girl')['id']
+
+        def stage(ident,character):
+            original=Path(org.catalog[ident]['path'])
+            copy_path=Path(self.temp.name)/'rapid-input.jpg'
+            copy_path.write_bytes(original.read_bytes())
+            self.store._register_file(copy_path,original.name,character,[],{},'image/jpeg',pending=True)
+            return original
+
+        stage(other_owner_image,other)
+        review=self.request('finish-shoot',dict(ctx,focus_id=focus,source_post='post:1'))
+        anchor=lambda result: {r['id']:r['eligible'] for r in result['anchor']['rows']}
+        self.assertTrue(anchor(review)[other_owner_image])
+        self.assertTrue(anchor(review)[own_image])
+        original=stage(own_image,owner)
+        failed=dict(ctx,session=review['session'],action='add',ids=[other_owner_image,own_image],
+                    name='Independent decisions',request_id='3'*32)
+        with self.assertRaises(HTTPError) as error:
+            self.request('finish-shoot-action',failed)
+        with closing(error.exception) as response:
+            self.assertIn('now assigned or held',json.load(response)['error'])
+        self.assertFalse(any(g['saved'] for g in self.request('state')['sets']))
+        renewed=self.request('finish-shoot',dict(ctx,focus_id=focus,source_post='post:1'))
+        self.assertTrue(anchor(renewed)[other_owner_image])
+        self.assertFalse(anchor(renewed)[own_image])
+        with patch.object(self.engine.library,'request',side_effect=ValueError('Disposable test companion offline.')):
+            offline=self.request('finish-shoot',dict(ctx,focus_id=focus,source_post='post:1'))
+            self.assertTrue(anchor(offline)[other_owner_image])
+            self.assertFalse(anchor(offline)[own_image])
+        resumed=self.request('finish-shoot',dict(ctx,focus_id=focus,source_post='post:1'))
+        allowed=dict(failed,session=resumed['session'],ids=[other_owner_image],request_id='4'*32)
+        receipt=self.request('finish-shoot-action',allowed)['save_receipt']
+        self.assertNotIn(own_image,org.sets()[receipt['id']]['members'])
+
+        settings=self.request('import-catalog',{'job':ctx['job']})
+        ctx['revision']=receipt['revision']
+        updated=self.request('set_main_preset',dict(ctx,character_id=owner,
+            library_instance=settings['library_instance'],categories=[]))
+        ctx['revision']=updated['state']['revision']
+        queued=self.request('queue_main_preset',dict(ctx,ids=[own_image,other_owner_image]))
+        self.assertEqual(queued['main_preset_result']['queued'],1)
+        self.assertEqual([r['id'] for r in queued['individuals']],[other_owner_image])
+        self.assertTrue(original.is_file())
+        self.assertEqual({r['character_id'] for r in self.store.data['rapid_queue']},{owner,other})
 
     def test_saved_drafts_with_name_collisions_import_separately_and_retry(self):
         org = self.server.organizer

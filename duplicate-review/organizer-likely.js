@@ -132,13 +132,17 @@ async function openLikelyGroups(){
  likelyDialog.onclose=async()=>{closed=true;window.removeEventListener('beforeunload',protectSave);if(dirty)await refreshPost()};
  await saveDraft();
 
- function preview(photo,list){
+ function preview(photo,list,source,shootTarget,shootName){
   for(const p of list)images.set(p.id,p);
+  $('viewer').finishShootLink={
+   target:shootTarget,name:shootName,sources:new Map(list.map(item=>[item.id,source]))
+  };
   viewerIds=list.map(p=>p.id);viewerAt=viewerIds.indexOf(photo.id);
   drawViewer();$('viewer').showModal();
  }
- function photoFigure(photo,list){
-  const figure=el('figure',undefined,'match-photo'),b=button('',()=>preview(photo,list),'likely-enlarge'),im=el('img');
+ function photoFigure(photo,list,source,shootTarget,shootName){
+  const figure=el('figure',undefined,'match-photo'),
+   b=button('',()=>preview(photo,list,source,shootTarget,shootName),'likely-enlarge'),im=el('img');
   function setFrame(width,height){
    if(width>0&&height>0)figure.style.setProperty('--frame-ratio',String(width/height));
   }
@@ -153,7 +157,8 @@ async function openLikelyGroups(){
   likelyDialog.setAttribute('aria-label',heading.textContent);
   status.textContent=breadth==='partial'?'Looking for photos from the same post…':'Finding cross-post groups…';
   try{
-   const result=await api('likely-groups',{job,session,breadth,offset:at,...(destination===undefined?{}:{destination})});
+   const checked=destination===undefined?undefined:choices.get(page?.key)?.selected;
+   const result=await api('likely-groups',{job,session,breadth,offset:at,...(destination===undefined?{}:{destination,checked_ids:[...(checked||[])]})});
    if(closed||!likelyDialog.open)return;
    session=result.session;index=result.offset;page=result;
    if(page.destination_set?.id&&!data.sets.some(g=>g.id===page.destination_set.id))data.sets.push(page.destination_set);
@@ -204,8 +209,10 @@ async function openLikelyGroups(){
    return;
   }
   status.textContent='Group '+(index+1)+' of '+page.total+' · '+page.photos_left+' suggested photos left';
-  const state=choices.get(page.key)||{selected:new Set(page.photos.map(p=>p.id)),target:page.destination,details:new Map()};
-  if(!state.selected)state.selected=new Set(state.splitting&&page.photos.length>2?[]:page.photos.map(p=>p.id));
+  const eligible=page.photos.filter(p=>!p.unavailable_reason).map(p=>p.id);
+  const state=choices.get(page.key)||{selected:new Set(eligible),target:page.destination,details:new Map()};
+  if(!state.selected)state.selected=new Set(state.splitting&&page.photos.length>2?[]:eligible);
+  for(const id of page.blocked_checked||[])state.selected.delete(id);
   const discarding=!!state.discards;
   body.classList.toggle('likely-discarding',discarding);
   if(!state.named)state.name=page.new_name;
@@ -300,11 +307,11 @@ async function openLikelyGroups(){
    })));
    suggestions.append(refTools);
    const refs=el('div',undefined,'match-examples likely-photos');
-   for(const photo of page.references)refs.append(photoFigure(photo,page.references));
+   for(const photo of page.references)refs.append(photoFigure(photo,page.references,'',state.target,state.name));
    suggestions.append(refs);
   }
-  function photoChoice(photo,list){
-   const figure=photoFigure(photo,list), check=el('input');
+  function photoChoice(photo,list,source=''){
+   const figure=photoFigure(photo,list,source,state.target,state.name), check=el('input');
    const selected=discarding?state.discards:state.selected;
    check.type='checkbox';check.value=photo.id;check.checked=selected.has(photo.id);check.disabled=!discarding&&!!photo.unavailable_reason;
    const caption=el('label'), text=el('span',(photo.suggested?'Suggested · ':'')+(photo.source_position?'#'+photo.source_position+' · ':'')+(photo.display_name||photo.name));
@@ -337,6 +344,12 @@ async function openLikelyGroups(){
   postPicker.value=state.post||'';
   const back=button('Previous photos',()=>showPost(currentPage.offset-currentPage.limit),'small');
   const more=button('Next photos',()=>showPost(currentPage.offset+currentPage.limit),'small');
+  const finish=button('Finish this shoot',()=>{
+   const source=postPicker.value;
+   const photo=currentPage?.photos.find(item=>item.id===currentPage.focus_id)||
+    page.photos.find(item=>item.source_key===source);
+   if(photo)openFinishShoot({focusId:photo.id,sourcePost:source,target:state.target,name:state.name});
+  },'small primary');
   const similar=button('Group similar images',()=>{
    state.postOrder=state.postOrder==='similar'?'original':'similar';
    showPost(undefined,state.anchor);
@@ -368,7 +381,7 @@ async function openLikelyGroups(){
   columns.oninput=applyColumns;
   columns.onchange=()=>localStorage.setItem('organizer-likely-post-columns',columns.value);
   applyColumns();columnsLabel.append(columns,columnCount);
-  postStatus.setAttribute('role','status');controls.append(postPicker,similar,bulkSelect,merge,columnsLabel,back,more,postStatus);
+  postStatus.setAttribute('role','status');controls.append(postPicker,finish,similar,bulkSelect,merge,columnsLabel,back,more,postStatus);
   if(discarding){bulkSelect.hidden=true;merge.hidden=true}
   browser.append(el('summary','Browse matching posts'),controls,extraGrid);
   if(posts.length)comparison.append(browser);
@@ -377,11 +390,11 @@ async function openLikelyGroups(){
    if(source!==displayed)selectableIds=null;
    state.post=source;state.postOffset=at;displayed=source;
    browser.scrollTop=0;
-   currentPage=null;merge.disabled=bulkSelect.disabled=back.disabled=more.disabled=true;
+   currentPage=null;finish.disabled=merge.disabled=bulkSelect.disabled=back.disabled=more.disabled=true;
    similar.setAttribute('aria-pressed',String(state.postOrder==='similar'));
    extraGrid.replaceChildren();postStatus.textContent='Loading photos…';
    try{
-    const result=await api('likely-groups',{job,session,key:groupKey,source_post:source,
+    const result=await api('likely-groups',{job,session,key:groupKey,source_post:source,destination:state.target,
      post_context:true,focus_id:focusId,post_offset:at,post_order:state.postOrder||'original',include_selectable:selectableIds===null});
     if(serial!==request||!browser.isConnected||closed)return;
     if(result.selectable_ids)selectableIds=result.selectable_ids;
@@ -391,8 +404,9 @@ async function openLikelyGroups(){
     else if(at===undefined&&result.total&&!result.focus_id)postStatus.textContent+=' · No visible match in this post';
     if(at===undefined)state.anchor=result.focus_id;
     back.disabled=!result.offset;more.disabled=result.offset+result.limit>=result.total;
+    finish.disabled=!result.focus_id&&!page.photos.some(photo=>photo.source_key===source);
     for(const photo of result.photos){
-     const figure=photoChoice(photo,result.photos);extraGrid.append(figure);
+     const figure=photoChoice(photo,result.photos,source);extraGrid.append(figure);
      if(photo.id!==result.focus_id)continue;
      figure.classList.add('located');figure.tabIndex=-1;
      postStatus.textContent+=' · Located #'+photo.source_position;
@@ -438,7 +452,7 @@ async function openLikelyGroups(){
   if(discarding)footer.append(cancelDiscard,sendDiscard);
   else footer.append(dismiss,discard,hold,approve);
   function updateSelection(){
-   for(const check of comparison.querySelectorAll('input[type=checkbox]'))check.checked=(discarding?state.discards:state.selected).has(check.value);
+   for(const check of comparison.querySelectorAll('input[type=checkbox]'))check.checked=!check.disabled&&(discarding?state.discards:state.selected).has(check.value);
    bulkSelect.disabled=!currentPage||!selectableIds?.length;
    merge.disabled=!currentPage;
    const allInPost=selectableIds?.length&&selectableIds.every(id=>state.selected.has(id));

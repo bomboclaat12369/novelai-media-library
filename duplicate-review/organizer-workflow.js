@@ -63,18 +63,36 @@ const transferDialog=el('dialog');transferDialog.id='transferDialog';
 transferDialog.style.cssText='width:min(740px,94vw);height:auto;max-height:88vh;overflow:auto;padding:24px';
 document.body.append(transferDialog);
 let transferIncludeSets=true,transferIncludeIndividuals=true,transferOwner='';
+function transferScope(){
+ const scope=el('div',undefined,'row');
+ for(const [labelText,value,change] of [['Include individual images',transferIncludeIndividuals,v=>transferIncludeIndividuals=v],['Include saved set drafts',transferIncludeSets,v=>transferIncludeSets=v]]){
+  const label=el('label'),input=el('input');
+  input.type='checkbox';input.checked=value;
+  input.onchange=()=>task(async()=>{change(input.checked);await previewTransfer({keepScope:true})});
+  label.append(input,document.createTextNode(' '+labelText));scope.append(label);
+ }
+ return scope;
+}
 async function previewTransfer(options={}){
  await saveDraft();
- if(!options.keepScope){transferIncludeIndividuals=true;transferIncludeSets=!(data.individuals||[]).length;transferOwner='';}
+ if(!options.keepScope){
+  transferIncludeIndividuals=true;
+  transferIncludeSets=!(data.individuals||[]).length||data.sets.some(g=>g.saved&&!g.under_review);
+  transferOwner='';
+ }
  transferDialog.oncancel=null;
  transferDialog.replaceChildren(el('h2','Import to library'),el('p','Preparing import preview…'),button('Close',()=>transferDialog.close()));
  if(!transferDialog.open)transferDialog.showModal();
+ if(!transferIncludeSets&&!transferIncludeIndividuals){
+  transferDialog.replaceChildren(el('h2','Import to library'),transferScope(),el('p','Choose what to include in the preview.'),button('Close',()=>transferDialog.close()));
+  return;
+ }
  let result;
  try{result=await api('transfer-preview',{job:data.job,revision:data.state.revision,include_sets:transferIncludeSets,include_individuals:transferIncludeIndividuals,character_id:transferOwner});}
- catch(error){if(transferDialog.open)transferDialog.replaceChildren(el('h2','Import preview could not load'),el('p',error.message,'error'),button('Retry preview',()=>task(()=>previewTransfer({keepScope:true})),'primary'),button('Close',()=>transferDialog.close()));return;}
+ catch(error){if(transferDialog.open)transferDialog.replaceChildren(el('h2','Import preview could not load'),transferScope(),el('p',error.message,'error'),button('Retry preview',()=>task(()=>previewTransfer({keepScope:true})),'primary'),button('Close',()=>transferDialog.close()));return;}
  if(!transferDialog.open)return;
  if(result.choose_character){
-  transferDialog.replaceChildren(el('h2','Choose the destination girl'));
+  transferDialog.replaceChildren(el('h2','Choose the destination girl'),transferScope());
   for(const c of result.choose_character)transferDialog.append(button(c.name,()=>task(async()=>{transferOwner=c.id;await previewTransfer({keepScope:true});})));
   transferDialog.append(button('Cancel',()=>transferDialog.close()));if(!transferDialog.open)transferDialog.showModal();return;
  }
@@ -82,13 +100,18 @@ async function previewTransfer(options={}){
 }
 async function showTransfer(plan){
  const individuals=plan.individuals||[];
- transferDialog.replaceChildren(el('h2','Import to library'),el('p',individuals.length+' individual images · '+plan.sets.length+' sets · '+plan.imports.length+' new imports · '+plan.existing_count+' already imported or queued.'));
- const scope=el('div');scope.className='row';
- for(const [labelText,value,change] of [['Include individual images',transferIncludeIndividuals,v=>transferIncludeIndividuals=v],['Include saved set drafts',transferIncludeSets,v=>transferIncludeSets=v]]){
-  const label=el('label'),input=el('input');input.type='checkbox';input.checked=value;input.onchange=()=>task(async()=>{change(input.checked);await previewTransfer({keepScope:true})});label.append(input,document.createTextNode(' '+labelText));scope.append(label);
- }
- transferDialog.append(scope);
- if(plan.under_review_count)transferDialog.append(el('p','Staying in Workbench until promoted: '+plan.under_review_count+' in Sets under review.'));
+ const unchanged=plan.sets.filter(g=>g.action==='unchanged').length,readySets=plan.sets.length-unchanged;
+ const queued=(data.individuals||[]).length;
+ const imageCount=amount=>amount+' individual '+(amount===1?'image':'images');
+ const setCount=amount=>amount+' '+(amount===1?'Set':'Sets');
+ const summary=[
+  transferIncludeIndividuals?imageCount(individuals.length)+' queued':imageCount(queued)+' excluded',
+  transferIncludeSets?readySets+' ready Set '+(readySets===1?'change':'changes'):'Saved Set drafts excluded',
+  ...(unchanged?[setCount(unchanged)+' up to date']:[]),
+  plan.imports.length+' new files',plan.existing_count+' already imported or queued',
+ ];
+ transferDialog.replaceChildren(el('h2','Import to library'),el('p',summary.join(' · ')+'.'),transferScope());
+ if(plan.under_review_count)transferDialog.append(el('p',setCount(plan.under_review_count)+' under review will stay in Workbench.'));
  const list=el('div');list.style.cssText='max-height:40vh;overflow:auto';
  for(const g of plan.sets)list.append(el('p',g.name+' — '+g.action+' · '+g.count+' items'));
  const names={main:'Main',categories:'Selected categories',review:'Review first',purgatory:'Purgatory'};
@@ -102,7 +125,8 @@ async function showTransfer(plan){
  for(const issue of plan.issues)list.append(el('p',issue,'error'));
  transferDialog.append(list,el('p','Copies originals without resizing. Exact existing images are reused. Ratings, framing and existing metadata stay attached. Changes are applied together after the final check.','muted'));
  const status=el('p'),cancel=button('Cancel',()=>transferDialog.close()),stop=button('Stop after current file',()=>{stopping=true;stop.disabled=true;status.textContent='Stopping after the current file…'});let stopping=false;
- stop.hidden=true;
+ const retry=button('Preview again',()=>task(()=>previewTransfer({keepScope:true})),'primary');
+ stop.hidden=true;retry.hidden=true;
  transferDialog.oncancel=event=>{if(applying){event.preventDefault();stopping=true;stop.disabled=true;}};let applying=false;
  async function apply(mode){
   applying=true;stopping=false;for(const control of transferDialog.querySelectorAll('button,input'))control.disabled=true;
@@ -113,7 +137,7 @@ async function showTransfer(plan){
     status.textContent='Copying '+(n+1)+' / '+plan.imports.length+' · '+plan.imports[n].name;
     await api('transfer-import',{job:data.job,token:plan.token,id:plan.imports[n].id});
    }
-   if(stopping){status.textContent='Stopped. Your queue and copied originals are saved. Reopen Import to library to resume.';cancel.disabled=false;return;}
+   if(stopping){status.textContent='Stopped. Your queue and copied originals are saved.';cancel.disabled=false;retry.hidden=false;retry.disabled=false;return;}
    stop.disabled=true;status.textContent='Checking and applying imports…';
    const result=await api('transfer-apply',{job:data.job,revision:data.state.revision,token:plan.token,conflicts:mode});
    await refresh();if(view)await open(currentKind,currentId,offset,false);
@@ -123,13 +147,13 @@ async function showTransfer(plan){
    if(review)transferDialog.append(el('p',review+' images are in the library’s persistent Rapid Review queue. Select this girl in the library and choose Resume Rapid Review for crops, categories, favorites, flags and individual or bulk decisions.'));
    if(result.library_url){const link=el('a','Open Media Library');link.href=result.library_url;link.target='_blank';link.rel='noopener';transferDialog.append(link);}
    transferDialog.append(el('p','Original source files remain in place. A checkpoint was created before applying changes.','muted'),button('Close',()=>transferDialog.close()));
-  }catch(e){status.textContent=e.message+' Reopen the preview to resume safely.';cancel.disabled=false;throw e;}
+  }catch(e){status.textContent=e.message+' Preview again to resume safely.';cancel.disabled=false;retry.hidden=false;retry.disabled=false;}
   finally{applying=false;stop.disabled=true;}
  }
  if(plan.protected_auto_conflicts)transferDialog.append(el('p','Some automatically matched photos already belong to another Library Set. Skip conflicting images to keep their existing memberships.'));
  const confirm=button(plan.conflicts.length?'Apply and move memberships':'Apply changes',()=>task(()=>apply('move')),'primary');
- confirm.disabled=!!plan.protected_auto_conflicts||!!plan.issues.length||(!plan.sets.length&&!individuals.length);
- transferDialog.append(status,confirm,stop);
+ confirm.disabled=!!plan.protected_auto_conflicts||!!plan.issues.length||(!readySets&&!individuals.length);
+ transferDialog.append(status,confirm,stop,retry);
  if(plan.conflicts.length){const skip=button('Skip conflicting set images',()=>task(()=>apply('skip')));skip.disabled=!!plan.issues.length;transferDialog.append(skip)}
  transferDialog.append(cancel);if(!transferDialog.open)transferDialog.showModal();
 }
@@ -337,6 +361,141 @@ async function editIndividualImports(owner='',ids=[...selection]){
   }finally{save.disabled=false}
  }),'primary');save.id='saveIndividualImports';dialog.append(save,button('Cancel',()=>dialog.close()));dialog.showModal();
 }
+const configureMainPreset=button('Set up Main shortcut',()=>task(()=>openMainPreset()));
+configureMainPreset.id='configureMainPreset';
+const applyMainPreset=button('',()=>task(()=>queueWithMainPreset(false)),'small primary');
+applyMainPreset.id='applyMainPreset';
+const viewerMainPreset=button('',()=>task(()=>queueWithMainPreset(true)),'small primary');
+viewerMainPreset.id='viewerMainPreset';
+queueIndividuals.before(applyMainPreset,configureMainPreset);
+viewerStar.before(viewerMainPreset);
+for(const b of [applyMainPreset,viewerMainPreset]){
+ b.setAttribute('aria-keyshortcuts','M');
+ b.style.cssText='max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
+}
+
+function mainPresetCanQueue(id,excluded){
+ const photo=images.get(id);
+ return id&&(!photo||!photo.quarantined&&!photo.discarded&&!photo.reference&&photo.media_type!=='video'
+             &&!photo.in_review&&!photo.in_purgatory)
+  &&!excluded.has(id);
+}
+function drawMainPreset(){
+ const preset=data?.state.main_preset;
+ const idle=!!data?.job&&!draftEditsLocked()&&!data.inventory_running;
+ configureMainPreset.disabled=!idle;
+ configureMainPreset.textContent=preset?'Edit Main shortcut':'Set up Main shortcut';
+ if(preset){
+  const route='Main'+(preset.category_names.length?' + '+preset.category_names.join(', '):'');
+  const label='Queue '+route+' · '+preset.name;
+  for(const b of [applyMainPreset,viewerMainPreset]){
+   b.textContent=label;
+   b.title=label+' (M)';
+  }
+ }
+ for(const b of [applyMainPreset,viewerMainPreset])b.classList.toggle('hidden',!preset);
+ const excluded=new Set((data?.individuals||[]).map(r=>r.id));
+ for(const g of data?.sets||[])if(g.under_review||g.in_purgatory)for(const id of g.members)excluded.add(id);
+ applyMainPreset.disabled=!idle||!preset||![...selection].some(id=>mainPresetCanQueue(id,excluded));
+ viewerMainPreset.disabled=!idle||!preset||!mainPresetCanQueue(viewerIds[viewerAt],excluded);
+}
+const mainPresetControls=controls;
+controls=function(){mainPresetControls();drawMainPreset()};
+const mainPresetViewer=drawViewer;
+drawViewer=function(){mainPresetViewer();drawMainPreset()};
+
+async function openMainPreset(repair=''){
+ const preset=data.state.main_preset;
+ const dialog=el('dialog');dialog.id='mainPresetDialog';
+ dialog.style.cssText='width:min(630px,94vw);height:auto;max-height:88vh;overflow:auto;padding:24px';
+ dialog.setAttribute('aria-label','Main shortcut');
+ const status=el('p');status.setAttribute('role','status');
+ const close=button('Close',()=>dialog.close());
+ const clear=button('Remove shortcut',()=>task(async()=>{
+  try{await mutate('set_main_preset',{scope:data.scope,clear:true});dialog.close()}
+  catch(error){status.textContent=error.message}
+ }));
+ dialog.addEventListener('close',()=>dialog.remove(),{once:true});
+ const heading=el('h2','Main shortcut');
+ async function load(owner){
+  status.textContent='Loading image categories…';
+  dialog.replaceChildren(heading,status);
+  if(preset)dialog.append(clear);
+  dialog.append(close);
+  try{
+   const catalog=await api('import-catalog',{job:data.job,character_id:owner});
+   if(!dialog.open)return;
+   status.textContent=repair;
+   if(catalog.choose_character){
+    status.textContent='Choose the destination girl.';
+    for(const c of catalog.choose_character)close.before(button(c.name,()=>task(()=>load(c.id))));
+    return;
+   }
+   heading.textContent='Main shortcut · '+catalog.name;
+   const choices=el('div');
+   choices.id='mainPresetCategories';
+   choices.style.cssText='display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin:14px 0';
+   const same=preset?.character_id===catalog.character_id&&preset.library_instance===catalog.library_instance;
+   for(const category of catalog.categories){
+    const label=el('label'),input=el('input');input.type='checkbox';input.value=category.id;
+    input.checked=!!same&&preset.categories.includes(category.id);
+    label.append(input,document.createTextNode(' '+category.name+(category.ghost?' (ghost)':'')));choices.append(label);
+   }
+   const hint=el('p',catalog.categories.length?'Choose the image categories to add with Main.':'This girl has no image categories. The shortcut can still queue Main.');
+   heading.after(hint,choices,el('p','Press M to queue the selection or the photo open in the viewer.','muted'));
+   const save=button('Save shortcut',()=>task(async()=>{
+    const categories=[...choices.querySelectorAll('input:checked')].map(input=>input.value);
+    try{
+     await mutate('set_main_preset',{scope:data.scope,character_id:catalog.character_id,library_instance:catalog.library_instance,categories});
+     dialog.close();
+    }catch(error){status.textContent=error.message}
+   }),'primary');
+   if(repair){
+    const showChoice=()=>{save.textContent=choices.querySelector('input:checked')?'Save shortcut':'Save Main only'};
+    choices.addEventListener('change',showChoice);showChoice();
+   }
+   status.after(save);save.focus();
+  }catch(error){status.textContent=error.message}
+ }
+ document.body.append(dialog);dialog.showModal();
+ await load(preset?.character_id||'');
+}
+
+async function queueWithMainPreset(inViewer){
+ const activeId=viewerIds[viewerAt],activeList=viewerIds,at=viewerAt;
+ const ids=inViewer?[activeId]:[...selection];
+ if(!ids.length||!data?.state.main_preset||pendingSetSave)return;
+ try{
+  const result=await mutate('queue_main_preset',{scope:data.scope,ids,following:inViewer?activeList.slice(at+1,at+61):[]});
+  const {queued,skipped,next_id,repair}=result.main_preset_result;
+  if(repair){await openMainPreset(repair);return}
+  const message=queued?queued+' '+(queued===1?'image':'images')+' queued for Main.'+(skipped?' '+skipped+' unavailable, held, or already queued or reviewed.':''):
+   'Nothing queued. The selected images are unavailable, held, or already queued or reviewed.';
+  toast(message);scheduleSession();
+  if(inViewer&&$('viewer').open&&activeList===viewerIds&&activeId===viewerIds[viewerAt]){
+   const next=queued&&next_id?viewerIds.indexOf(next_id):-1;
+   if(next>viewerAt){viewerAt=next;drawViewer()}
+   setViewerOpenStatus(message);
+  }
+ }catch(error){
+  if(inViewer&&$('viewer').open&&activeId===viewerIds[viewerAt])setViewerOpenStatus(error.message);
+  throw error;
+ }
+}
+
+document.addEventListener('keydown',event=>{
+ if(event.defaultPrevented||event.repeat||event.isComposing||event.keyCode===229
+    ||event.altKey||event.ctrlKey||event.metaKey||event.shiftKey||event.key.toLowerCase()!=='m')return;
+ const target=event.target;
+ if(target.closest?.('input,textarea,select,[contenteditable]:not([contenteditable="false"]),[role="textbox"]'))return;
+ const viewer=$('viewer'),inViewer=viewer.open;
+ if(inViewer?!viewer.contains(target):document.querySelector('dialog[open]'))return;
+ const action=inViewer?viewerMainPreset:applyMainPreset;
+ if(!action.disabled){
+  event.preventDefault();
+  action.click();
+ }
+});
 // Shift selects a range in the visible grid; browsing and zooming remain separate.
 let rangeAnchor='';const individualCard=card;
 card=function(i,suggestion=false){const c=individualCard(i,suggestion),pick=c.querySelector('[data-pick]');

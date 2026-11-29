@@ -4,10 +4,12 @@ import copy, hashlib, io, json, re, runpy, sqlite3, threading, time, uuid
 from contextlib import contextmanager
 from functools import lru_cache
 from pathlib import Path
+from urllib.parse import urlencode
 from types import SimpleNamespace
 import numpy as np
 import tracking
 import organizer_auto_sets
+import organizer_finish_shoot
 import organizer_likely_sets
 import organizer_post_merge
 import organizer_splits
@@ -46,7 +48,9 @@ class Organizer:
         self.lock=threading.RLock();self.cancel=threading.Event();self.thread=None
         self.job={'running':False,'phase':'Saved inventory ready','done':0,'total':0,'eta_seconds':None}
         self.library_placement=None
+        self.main_category_snapshot=None
         self.match_preparation=None
+        self.finish_shoots=organizer_finish_shoot.FinishShoots()
         self.likely_reviews={}
         self.bound=None;self.catalog={};self.posts={};self.order_cache={};self.vector_by_id={};self.quick={};self.photo_sizes={}
         self.encoder_type=None;self.recipe=None;self.scope='';self.revision=0;self.discarded=set();self.parked={}
@@ -80,7 +84,7 @@ class Organizer:
 
     def bind(self):
         current=self.bulk.current or {};cat=current.get('source_catalog',{})
-        key=(current.get('id'),len(cat))
+        key=(current.get('id'),len(cat),id(cat) if 'source_catalog' in current else None)
         if self.bound==key:return
         if self.job['running']:return
         if self.match_preparation:
@@ -121,6 +125,7 @@ class Organizer:
                 # Broad color/layout ordering only, never a duplicate or membership decision.
                 v=np.concatenate([a.mean((0,1)),a.reshape(4,8,4,8,3).mean((1,3)).ravel()])
                 self.quick[ident]=v/(np.linalg.norm(v)+1e-8)
+        self.finish_shoots.prepare(self)
 
     def hashes(self,ident):
         return source_navigation.photo_hashes(self.catalog[ident])
@@ -331,9 +336,20 @@ class Organizer:
             library=self.engine.library.request('/api/library');characters=library.get('characters',[])
             if not owner and len(characters)==1:owner=characters[0]['id']
             if not owner:return {'choose_character':[{'id':c['id'],'name':c['name']} for c in characters]}
-            character=next((c for c in characters if c['id']==owner),None)
-            if not character:raise ValueError('The saved character is not available in the connected library.')
-            return {'character_id':owner,'library_instance':self.engine.library.request('/api/tracking/status')['instance'],'name':character['name'],'categories':[c for c in character.get('categories',[]) if c.get('media_type','image')=='image']}
+            instance=self.engine.library.request('/api/tracking/status')['instance']
+            return self.main_category_catalog(library,owner,instance)
+
+    def main_category_catalog(self, library, owner, instance):
+        character=next((c for c in library.get('characters',[]) if c['id']==owner),None)
+        if not character:raise ValueError('The saved character is not available in the connected library.')
+        catalog={'character_id':owner,'library_instance':instance,'name':character['name'],
+                 'categories':[c for c in character.get('categories',[]) if c.get('media_type','image')=='image']}
+        self.main_category_snapshot=((owner,instance,library.get('revision')),catalog)
+        return catalog
+
+    def rapid_review_holds(self,owner):
+        staged=self.engine.library.request('/api/rapid-review?'+urlencode({'character_id':owner}))['items']
+        return {r['sha256'] for r in staged if r.get('character_id')==owner}
 
     def create_import_category(self,body):
         with self.lock,self.bulk.lock:
@@ -343,9 +359,87 @@ class Organizer:
             if not name or len(name)>100:raise ValueError('Enter an image category name (up to 100 characters).')
             return self.engine.library.request('/api/categories',{'character_id':catalog['character_id'],'name':name,'media_type':'image'})
 
-    def summary(self):
+    def main_preset(self, body):
+        if body.get('clear') is True:
+            return None
+        catalog=self.import_catalog(body)
+        if not catalog.get('character_id') or catalog['character_id']!=body.get('character_id') or catalog['library_instance']!=body.get('library_instance'):
+            raise ValueError('The destination changed. Open the Main shortcut setup again.')
+        options=runtime_helpers()['LibraryStore'].organizer_options({'destination':'main','categories':body.get('categories')})
+        names={c['id']:c['name'] for c in catalog['categories']}
+        if any(c not in names for c in options['categories']):
+            raise ValueError('Image categories changed. Open the Main shortcut setup again.')
+        return {
+            'character_id':catalog['character_id'], 'library_instance':catalog['library_instance'],
+            'name':catalog['name'], 'categories':options['categories'],
+            'category_names':[names[c] for c in options['categories']],
+        }
+
+    def main_preset_targets(self, body, state, existing):
+        preset=state.get('main_preset')
+        if not preset:
+            raise ValueError('Set up the Main shortcut first.')
+        if (self.bulk.current or {}).get('running'):
+            raise ValueError('Finish the current inventory before queuing images.')
+        owner=self.category_catalog().get('character_id') or preset['character_id']
+        if owner!=preset['character_id'] or self.engine.library.request('/api/tracking/status')['instance']!=preset['library_instance']:
+            raise ValueError('The destination changed. Edit the Main shortcut before queuing images.')
+        ids=body.get('ids')
+        following=body.get('following',[])
+        if (not isinstance(ids,list) or not 0<len(ids)<=15000 or not isinstance(following,list) or len(following)>60
+                or any(not isinstance(i,str) for i in ids+following)):
+            raise ValueError('Choose valid images for the Main shortcut.')
+        live=self.engine.library.catalog(owner)
+        placement=(owner,preset['library_instance'],live)
+        # The duplicate catalog includes the Library revision, but only category names
+        # on individual media. Read the category list once per revision when needed.
+        revision=live.get('revision')
+        key=(owner,preset['library_instance'],revision)
+        cached=self.main_category_snapshot
+        categories=(cached[1] if revision is not None and cached and cached[0]==key else
+                    self.main_category_catalog(self.engine.library.request('/api/library'),owner,preset['library_instance']))
+        names={c['id']:c['name'] for c in categories['categories']}
+        missing=[name for ident,name in zip(preset['categories'],preset['category_names']) if ident not in names]
+        if missing:
+            return [], {'queued':0,'repair':'Library removed '+', '.join('“'+name+'”' for name in missing)+'. Choose categories for the shortcut and try again.'}, placement
+
+        # Existing individual decisions and held material require the full editor.
+        excluded={r['id'] for r in existing}
+        excluded.update(i for g in self.sets().values() if g.get('under_review') or g.get('in_purgatory') for i in g['members'])
+        parked=set().union(*self.parked.values())
+        held=[r for r in live['files'] if any(r.get(flag) for flag in
+              ('in_review','in_purgatory','set_under_review','flagged_for_removal'))]
+        held_hashes={r['sha'] for r in held}|self.rapid_review_holds(owner)
+        excluded_hashes=parked|held_hashes
+        held_ids={r['id'] for r in held}
+        choices=state.get('duplicate_choices',{})
+
+        def eligible(ident):
+            item=self.catalog.get(ident)
+            if (not item or ident in excluded or ident in self.discarded or item.get('quarantine_only')
+                    or item.get('reference') or item.get('media_type','image')!='image'):
+                return False
+            hashes=self.hashes(ident)
+            choice=choices.get(item['sha'],{})
+            if hashes.intersection(excluded_hashes) or choice.get('target') in held_ids:
+                return False
+            try:
+                return self.original_path(ident,body['job'],body['scope']).is_file()
+            except (ValueError,OSError):
+                return False
+
+        selected=list(dict.fromkeys(ids))
+        queued=[i for i in selected if eligible(i)]
+        fresh=set(queued)
+        next_id=next((i for i in following if i not in fresh and eligible(i)),None)
+        if queued:
+            preset['name']=categories['name']
+            preset['category_names']=[names[ident] for ident in preset['categories']]
+        return queued, {'queued':len(queued),'skipped':len(selected)-len(queued),'next_id':next_id}, placement
+
+    def summary(self, *, placement=None):
         with self.lock,self.bulk.lock:
-            self.bind();self.refresh_library_placement(force=True);state=self.state();state.pop('save_receipts',None);state['selection']=[i for i in state.get('selection',[]) if i in self.catalog and i not in self.discarded];sets=self.sets();assigned={i for g in sets.values() for i in g['members']}
+            self.bind();self.refresh_library_placement(force=True, snapshot=placement);state=self.state();state.pop('save_receipts',None);state['selection']=[i for i in state.get('selection',[]) if i in self.catalog and i not in self.discarded];sets=self.sets();assigned={i for g in sets.values() for i in g['members']}
             reference=state.get('suggestion_reference')
             if reference not in self.catalog or reference in self.discarded or self.catalog[reference].get('quarantine_only'):state['suggestion_reference']='';reference=None
             with self.db() as db:statuses=dict(db.execute('SELECT id,status FROM posts WHERE scope=?',(self.scope,)))
@@ -413,24 +507,43 @@ class Organizer:
         if len(self.order_cache)>100:self.order_cache.pop(next(iter(self.order_cache)))
         return result
 
-    def refresh_library_placement(self,force=False):
+    def refresh_library_placement(self,force=False,*,snapshot=None,include_rapid=False):
         # Live metadata also covers inventories saved before placement badges existed.
         # Cache across the many image() calls in one page/suggestions response.
         config=(self.bulk.current or {}).get('config',{})
         key=(self.scope,config.get('character_id'),config.get('library_instance'))
         cached=self.library_placement
-        if not force and cached and cached['key']==key and time.monotonic()-cached['at']<5:return
-        result={'key':key,'at':time.monotonic(),'main':None,'review':None,'purgatory':None,
-                'set_dates':cached.get('set_dates',{}) if cached and cached['key']==key else {}}
-        self.library_placement=result
+        prior=cached if cached and cached['key']==key else {}
+        now=time.monotonic()
+        if (not force and prior and now-prior['at']<5
+                and (not include_rapid or now-prior.get('rapid_checked_at',0)<5)):return
         owner=config.get('character_id') or self.category_catalog().get('character_id')
+        if prior.get('owner')!=owner:prior={}
+        rapid=prior.get('rapid_held_hashes',set())
+        result={'key':key,'owner':owner,'at':now,'main':None,'review':None,'purgatory':None,
+                'set_dates':prior.get('set_dates',{}),'rapid_held_hashes':rapid,'held_hashes':rapid,
+                'rapid_checked_at':now if include_rapid else prior.get('rapid_checked_at',0)}
+        self.library_placement=result
         if not owner:return
         try:
-            catalog=self.engine.library.catalog(owner)
             expected=config.get('library_instance')
             # Sections store tracking's instance ID, not the catalog's store ID.
-            if expected and self.engine.library.request('/api/tracking/status')['instance']!=expected:return
-            main={};review=set();purgatory=set();held=set();set_ids_by_sha={};held_sets=set();set_names={}
+            if snapshot and snapshot[0]==owner:
+                _,instance,catalog=snapshot
+                if expected and instance!=expected:return
+            else:
+                catalog=self.engine.library.catalog(owner)
+                instance=(self.engine.library.request('/api/tracking/status')['instance'] if expected or include_rapid else
+                          prior.get('instance') if prior.get('library_id')==catalog.get('library_id') else None)
+                if expected and instance!=expected:return
+            if include_rapid:
+                try:
+                    rapid=self.rapid_review_holds(owner)
+                    result['rapid_held_hashes']=rapid
+                except (ValueError,OSError,KeyError,TypeError):
+                    # Keep the latest observed holds for this Library and girl.
+                    pass
+            main={};review=set();purgatory=set();held=set();set_ids_by_sha={};held_sets=set();set_names={};digests_by_id={}
             live_members={}
             for group in catalog.get('sets',[]):
                 if group.get('name'):set_names[group['id']]=group['name']
@@ -440,6 +553,7 @@ class Organizer:
                 if row.get('character_id',owner)!=owner:continue
                 digest=row.get('sha')
                 if not digest:continue
+                if row.get('id'):digests_by_id[row['id']]=digest
                 visible=bool(row.get('in_all',True)) and not row.get('in_review') and not row.get('in_purgatory')
                 main[digest]=main.get(digest,False) or bool(visible)
                 if row.get('in_review'):review.add(digest)
@@ -449,8 +563,9 @@ class Organizer:
                 set_names.update(zip(row.get('set_ids',[]),row.get('sets',[])))
                 current_sets=set(row.get('set_ids',[]))|live_members.get(row.get('id'),set())
                 if current_sets:set_ids_by_sha.setdefault(digest,set()).update(current_sets)
-            result.update(main=main,review=review,purgatory=purgatory,held_hashes=held,set_ids_by_sha=set_ids_by_sha,
-                          held_set_hashes=held_sets,set_names=set_names)
+            result.update(main=main,review=review,purgatory=purgatory,held_hashes=held|rapid,set_ids_by_sha=set_ids_by_sha,
+                          held_set_hashes=held_sets,set_names=set_names,digests_by_id=digests_by_id,
+                          library_id=catalog.get('library_id'),instance=instance)
             if 'set_dates' in catalog:result['set_dates']=catalog['set_dates']
         except (ValueError,OSError,KeyError,TypeError):
             # Disconnected or changed library is unknown, never "not in Main".
@@ -672,11 +787,14 @@ class Organizer:
             if not evidence_ids:return {'images':[],'posts':[],'sets':[],'total':0}
             evidence=self.state().get('post_evidence',{})
             visual=self.scores(evidence_ids);selected=set(seeds)|set(evidence_ids);sources={s for i in evidence_ids for s in self.catalog[i]['sources'] if s in self.posts and not self.is_mixed(s,evidence)}
-            with self.db() as db:rejected={r[0] for r in db.execute('SELECT id FROM rejected WHERE scope=? AND context=?',(self.scope,context))}
+            with self.db() as db:
+                rejected={r[0] for r in db.execute('SELECT id FROM rejected WHERE scope=? AND context=?',(self.scope,context))}
+                held=organizer_finish_shoot.blocked_hashes(allsets.get(str(body.get('target',''))),
+                                                          organizer_finish_shoot.dispositions(db,self.scope))
             ranked=[]
             assigned={i for g in allsets.values() for i in g['members']} if body.get('unassigned_only') is True else set()
             for ident,item in self.catalog.items():
-                if ident in selected or ident in rejected or ident in self.discarded or ident in assigned or item.get('quarantine_only'):continue
+                if ident in selected or ident in rejected or ident in self.discarded or ident in assigned or item.get('quarantine_only') or (held and self.hashes(ident)&held):continue
                 shared=sources & item['sources'].keys();v=visual.get(ident,0)
                 if not shared and v<.60:continue
                 source_score=sum(1/(max(1,len(self.posts[s]['ids']))**.5) for s in shared)
@@ -821,7 +939,10 @@ class Organizer:
             self.bind()
             if body.get('job')!=self.bound[0]:raise ValueError('Inventory changed. Reopen the organizer.')
             state=self.state()
-            request_id=body.get('request_id') if action=='save' else None
+            finish_action=action=='finish-shoot-action'
+            request_id=body.get('request_id') if action=='save' or finish_action else None
+            if finish_action and request_id is None:
+                raise ValueError('Use a request ID for the shoot decision.')
             if request_id is not None:
                 if not isinstance(request_id,str) or not re.fullmatch(r'[a-f0-9]{32}',request_id):
                     raise ValueError('Invalid Set save request.')
@@ -858,12 +979,18 @@ class Organizer:
                 return {'saved':True}
             if int(body.get('revision',-1))!=state.get('revision',0):raise OrganizerRevisionChanged('Review changed in another window. Reload before saving.')
             match_result=None
+            main_preset_result=None
+            main_preset_placement=None
             unavailable_targets=set()
             likely_action=action in ('approve_likely','dismiss_likely','discard_likely')
             keep_remaining=body.get('keep_remaining') is True or action=='discard_likely'
             separate=body.get('separate') is True
             separate_from=body.get('separate_from')
             split_action=action in ('combine_split','separate_split')
+            if finish_action:
+                if self.engine.status['running'] or (self.bulk.current or {}).get('running'):
+                    raise ValueError('Wait until the inventory is ready before saving this shoot.')
+                self.refresh_library_placement(force=True,include_rapid=True)
             if likely_action or split_action or action=='merge_likely_post' or (action=='undo' and (state.get('undo') or {}).get('split_review')):
                 self.check_collection_idle(body)
                 self.refresh_library_placement(force=True)
@@ -884,6 +1011,16 @@ class Organizer:
                 if int(body.get('revision',-1))!=state.get('revision',0):
                     raise OrganizerRevisionChanged('Review changed in another window. Reload before saving.')
                 previous_undo=copy.deepcopy(state.get('undo'))
+                finish_save=False
+                if finish_action:
+                    finish_review,finish_decision,finish_ids,finish_groups=organizer_finish_shoot.validate(self,body,state)
+                    finish_save=finish_decision=='add'
+                    if finish_save:
+                        body={'ids':finish_ids,'target':finish_review.target,
+                              'name':body.get('name'),
+                              'hold_for_review':body.get('hold_for_review') is True}
+                        if not finish_review.target:
+                            body.update(colors=[],categories=[],favorite=False)
                 if likely_action:
                     review,offer,choices=organizer_likely_sets.validate(self,action,body,state,db)
                     if action=='approve_likely':
@@ -905,35 +1042,52 @@ class Organizer:
                     pins=[p for p in state.get('pins',[]) if not hashes.intersection(p['hashes'])]
                     if body['pinned']:pins.append({'hashes':sorted(hashes),'created':time.time()})
                     state['pins']=pins
-                elif action in ('queue_individuals','remove_individuals'):
-                    ids=self.valid_ids(body.get('ids',[]))
+                elif action=='set_main_preset':
+                    self.check_selection_scope(body.get('job'),body.get('scope'))
+                    state['main_preset']=self.main_preset(body)
+                elif action in ('queue_individuals','queue_main_preset','remove_individuals'):
+                    quick=action=='queue_main_preset'
+                    existing=self.individual_imports(include_applied=True)
+                    if quick:
+                        self.check_selection_scope(body.get('job'),body.get('scope'))
+                        ids,main_preset_result,main_preset_placement=self.main_preset_targets(body,state,existing)
+                        if not ids:
+                            return dict(self.summary(placement=main_preset_placement),main_preset_result=main_preset_result)
+                        preset=state['main_preset']
+                        body=dict(body,character_id=preset['character_id'],library_instance=preset['library_instance'],
+                                  options={'destination':'main','categories':preset['categories']})
+                    else:
+                        ids=self.valid_ids(body.get('ids',[]))
                     keys=body.get('keys',[]) if action=='remove_individuals' else []
                     if not isinstance(keys,list) or any(not isinstance(k,str) for k in keys):raise ValueError('Choose valid queued images.')
                     if not ids and not keys:raise ValueError('Select at least one image.')
                     if any(self.catalog[i].get('media_type','image')!='image' for i in ids):raise ValueError('Select images for individual import. Video matching remains separate.')
-                    existing=self.individual_imports(include_applied=True)
                     if any(k not in {r['key'] for r in existing} for k in keys):raise ValueError('Import queue changed. Refresh it.')
                     touched={self.catalog[i]['sha'] for i in ids}|{r['key'] for r in existing if r['id'] in ids or r['key'] in keys}
                     previous={key:(db.execute('SELECT data FROM individual_imports WHERE scope=? AND sha=?',(self.scope,key)).fetchone() or [None])[0] for key in touched}
-                    if action=='queue_individuals':
+                    if action!='remove_individuals':
                         options=runtime_helpers()['LibraryStore'].organizer_options(body.get('options',{}))
                         owner=self.category_catalog().get('character_id') or str(body.get('character_id',''))
                         if not owner:raise ValueError('Choose the destination girl first.')
                         if body.get('character_id') and body['character_id']!=owner:raise ValueError('The selected images belong to another girl.')
                         if options['destination']=='categories' and not options['categories']:raise ValueError('Choose a category or use Main.')
-                    state['undo']={'action':'individuals','previous':previous,'selection':ids}
+                    state['undo']={'action':'individuals','previous':previous}
+                    if not quick:state['undo']['selection']=ids
                     for key in touched:db.execute('DELETE FROM individual_imports WHERE scope=? AND sha=?',(self.scope,key))
-                    if action=='queue_individuals':
+                    if action!='remove_individuals':
                         for ident in ids:
                             item=self.catalog[ident];row={'hashes':sorted(self.hashes(ident)),'name':self.image(ident)['name'],'character_id':owner,'library_instance':body.get('library_instance') or (self.bulk.current or {}).get('config',{}).get('library_instance'),'options':options,'created':time.time()}
                             db.execute('INSERT OR REPLACE INTO individual_imports VALUES (?,?,?)',(self.scope,item['sha'],json.dumps(row)))
-                    state['selection']=[]
+                    if not quick:state['selection']=[]
                 elif action=='dismiss_likely':
                     context=organizer_likely_sets.DISMISSED
                     db.execute('INSERT INTO rejected VALUES (?,?,?)',(self.scope,context,offer['key']))
                     state['undo']={'action':'reject','context':context,'ids':[offer['key']],'likely_review':offer['key']}
                     organizer_likely_sets.record(self,db,review,offer,'dismissed_likely',[])
-                elif action in ('save','approve_likely','save_evaluation'):
+                elif finish_action and not finish_save:
+                    organizer_finish_shoot.decide(db,self,state,finish_review,finish_decision,finish_ids)
+                    ident=finish_review.target;name=finish_review.group['name'];ids=finish_ids
+                elif action in ('save','approve_likely','save_evaluation') or finish_save:
                     if action=='save_evaluation':
                         proposal=next((g for g in self.bulk.current.get('proposals',[]) if g['id']==body.get('proposal')),None)
                         if not proposal or self.evaluation_set(proposal['id']) or body.get('target') or len(set(body.get('ids',[])))<2 or not set(body['ids'])<=set(proposal['members']):
@@ -941,11 +1095,11 @@ class Organizer:
                         if len(str(body.get('notes','')))>5000:raise ValueError('Notes are too long.')
                     ids=self.valid_ids(body.get('ids',[]))
                     if not ids:raise ValueError('Select at least one image.')
-                    target=str(body.get('target',''));allsets=self.sets(include_discarded=True);previous=allsets.get(target)
+                    target=str(body.get('target',''));allsets=finish_groups if finish_save else self.sets(include_discarded=True);previous=allsets.get(target)
                     if likely_action and target and not previous:
                         previous=choices['destination_set']
                     if target and not previous:raise ValueError('Set no longer available.')
-                    name=title_case_label(body.get('name') or (previous or {}).get('name',''))
+                    name=previous['name'] if finish_save and previous else title_case_label(body.get('name') or (previous or {}).get('name',''))
                     if not name or len(name)>250:raise ValueError('Give the set a name (up to 250 characters).')
                     # Adding the same keeper from another source post must not
                     # silently place it in a second set. Re-check on every save.
@@ -957,6 +1111,7 @@ class Organizer:
                             memberships[i].append({'id':sid,'name':g['name']})
                     conflicts=[{'id':i,'name':self.image(i)['name'],'sets':sorted(memberships[i],key=lambda g:g['id'])} for i in ids if memberships.get(i)]
                     if conflicts:
+                        if finish_save:raise ValueError('A photo is already assigned. Reopen Finish this shoot.')
                         if likely_action:raise ValueError('A photo has been assigned. Refresh the likely groups.')
                         signature=hashlib.sha256(json.dumps({'target':target,'ids':sorted(ids),'conflicts':conflicts},sort_keys=True).encode()).hexdigest()
                         if body.get('membership_confirmation')!=signature:
@@ -1011,6 +1166,10 @@ class Organizer:
                             organizer_likely_sets.mark_separate(self,db,state,[other,*offer.get('placed_sets',())],ident)
                         if group.get('under_review') or group.get('in_purgatory'):
                             unavailable_targets.add(ident)
+                    elif finish_save:
+                        state['undo'].update(selection=state.get('selection',[]),finish_shoot=True,
+                                             finish_hashes=sorted(set().union(*(self.hashes(i) for i in ids))))
+                        organizer_finish_shoot.record(db,self,finish_review,'add',ids,ident)
                     elif action=='save_evaluation':
                         state['undo']['selection']=state.get('selection',[])
                     else:
@@ -1142,10 +1301,12 @@ class Organizer:
                 elif action=='undo':
                     undo=state.pop('undo',None)
                     if not undo:raise ValueError('No organizer action to undo.')
-                    if undo['action']=='auto_sets':
+                    if undo['action']=='finish_shoot_decision':
+                        organizer_finish_shoot.undo(db,self,undo)
+                    elif undo['action']=='auto_sets':
                         organizer_auto_sets.undo_matches(self,db,undo)
                     elif undo['action']=='set':
-                        if undo.get('likely_review') or undo.get('split_review') or undo.get('set_review'):
+                        if undo.get('likely_review') or undo.get('split_review') or undo.get('set_review') or undo.get('finish_shoot'):
                             current=db.execute('SELECT data FROM sets WHERE scope=? AND id=?',(self.scope,undo['id'])).fetchone()
                             previous=json.loads(undo['previous']) if undo.get('previous') else {}
                             if not current or json.loads(current[0]).get('applied_at')!=previous.get('applied_at'):
@@ -1171,7 +1332,7 @@ class Organizer:
                         for key,raw in undo['previous'].items():
                             db.execute('DELETE FROM individual_imports WHERE scope=? AND sha=?',(self.scope,key))
                             if raw:db.execute('INSERT INTO individual_imports VALUES (?,?,?)',(self.scope,key,raw))
-                        state['selection']=undo.get('selection',[])
+                        if 'selection' in undo:state['selection']=undo['selection']
                     elif undo['action']=='disposition':
                         if undo.get('likely_review'):state['selection']=undo.get('selection',[])
                         table=undo['table']
@@ -1216,6 +1377,9 @@ class Organizer:
                     if undo.get('likely_review'):
                         tracking.journal().event(db,'decision.undo_likely_group',self.scope,
                                                  {'action':undo['action'],'set':undo.get('id'),'key':undo['likely_review']})
+                    if undo.get('finish_shoot'):
+                        tracking.journal().event(db,'decision.undo_finish_shoot',self.scope,
+                            {'set':undo['id'],'source_hashes':undo['finish_hashes'],'rule':organizer_finish_shoot.RULE})
                     history=state.get('undo_stack',[])
                     if history:state['undo']=history.pop()
                 elif action!='pin' and previous_undo and state.get('undo')!=previous_undo:
@@ -1234,6 +1398,7 @@ class Organizer:
                 state['revision']=state.get('revision',0)+1
                 if request_id is not None:
                     result={'id':ident,'name':name,'saved':len(ids),'revision':state['revision']}
+                    if finish_action:result['action']=finish_decision
                     saved=state.get('save_receipts',{})
                     saved[request_id]={'fingerprint':fingerprint,'result':result}
                     state['save_receipts']=dict(list(saved.items())[-32:])
@@ -1243,11 +1408,12 @@ class Organizer:
                 review.revision=state['revision']
                 review.rows=rows
             self.load_dispositions()
-            summary=self.summary()
+            summary=self.summary(placement=main_preset_placement)
             if likely_action:
                 summary['likely_result']={'remaining_key':remaining_key,'retained_ids':retained,
                     'offset':next((n for n,r in enumerate(rows) if r['key']==remaining_key),None)}
             if match_result is not None:summary['auto_result']=match_result
+            if main_preset_result is not None:summary['main_preset_result']=main_preset_result
             return summary
 
     def set_review_status(self,db,group,held,reason):

@@ -2,6 +2,7 @@ import copy
 import json
 import sys
 import tempfile
+import uuid
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -14,6 +15,7 @@ from test_organizer import fixture
 from engine import fingerprint, sha256, stat_key
 from organizer import Organizer
 from organizer_likely_sets import load_page
+from organizer_finish_shoot import load as finish_shoot
 import organizer_post_merge
 from likely_sets import propose, ranking_weights, review_queue
 from set_matching import WEIGHTS
@@ -569,6 +571,30 @@ class ReviewTests(unittest.TestCase):
         self.assertFalse(self.org.sets()[page['destination']].get('auto_members'))
         self.act('undo')
         self.assertEqual(set(self.org.sets()[page['destination']]['members']),old)
+
+    def test_finish_decisions_are_respected_in_likely_approval_and_whole_post_only_for_that_destination(self):
+        page = self.find(lambda p: bool(p['destination']))
+        target = page['destination']
+        original = page['photos'][0]
+        ident, post = original['id'], original['source_key']
+        ctx = {'job': self.job, 'scope': self.org.scope, 'revision': self.org.state()['revision']}
+        shoot = finish_shoot(self.org, dict(ctx, target=target, focus_id=ident, source_post=post))
+        self.org.mutate('finish-shoot-action', dict(ctx, session=shoot['session'], ids=[ident],
+                        action='different', request_id=uuid.uuid4().hex))
+        page = self.find(lambda p: p['destination']==target and any(r['id']==ident for r in p['photos']))
+        self.assertIn(ident, page['blocked_checked'])
+        self.assertTrue(next(p for p in page['photos'] if p['id']==ident)['unavailable_reason'])
+        request = {'session': page['session'], 'key': page['key'], 'source_post': post,
+                   'include_selectable': True, 'post_context': True}
+        blocked = self.get(**request, destination=target)
+        self.assertNotIn(ident, blocked['selectable_ids'])
+        self.assertIn(ident, self.get(**request, destination='')['selectable_ids'])
+        self.assertFalse(next(p for p in self.get(session=page['session'],offset=page['offset'],destination='')['photos']
+                              if p['id']==ident)['unavailable_reason'])
+        with self.assertRaisesRegex(ValueError, 'Different shoot'):
+            self.act('approve_likely', session=page['session'], key=page['key'], ids=[ident], target=target)
+        with self.assertRaisesRegex(ValueError, 'Different shoot'):
+            organizer_post_merge.preview(self.org, dict(request, job=self.job, ids=[ident], target=target))
 
     def test_applied_library_transfer_cannot_be_undone_as_a_draft(self):
         page=self.find(lambda p:not p['destination'])

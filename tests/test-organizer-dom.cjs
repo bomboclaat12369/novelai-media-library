@@ -158,6 +158,113 @@ test('solo transfer defaults to individual images and applies without any sets',
  }finally{f.dom.window.close()}
 });
 
+test('Main shortcut respects text and dialog focus and queues the viewed photo without editing the Set draft',async()=>{
+ const ids=['kept','photo','held','next'],photos=ids.map(id=>({id,name:id+'.png',path:'/source/'+id+'.png',media_type:'image',sources:['first'],sets:[],origins:[]}));
+ let renderedPreset;
+ const f=await fixture({photos,state:{sets:[{id:'shoot',name:'Saved shoot',members:['held'],saved:true,under_review:true,count:1}]},route(route,body,state){
+  if(route==='import-catalog')return {character_id:'owner',library_instance:'library',name:'Nikki',categories:[{id:'portrait',name:'Portraits'}]};
+  if(route==='set_main_preset'){
+   renderedPreset={character_id:body.character_id,library_instance:body.library_instance,name:'Nikki',categories:body.categories,category_names:['Portraits']};
+   state.state.main_preset=renderedPreset;state.state.revision++;return state;
+  }
+  if(route==='queue_main_preset'){
+   state.individuals=(state.individuals||[]).concat(body.ids.map(id=>({id,options:{destination:'main',categories:['portrait']}})));
+   state.state.revision++;return {...state,main_preset_result:{queued:body.ids.length,skipped:0,next_id:body.following.includes('next')?'next':null}};
+  }
+ }});try{
+  const key=(target,options={})=>target.dispatchEvent(new f.dom.window.KeyboardEvent('keydown',{key:'m',bubbles:true,cancelable:true,...options}));
+  f.d.querySelector('[data-id="kept"] [data-pick]').click();
+  await f.dom.window.eval("pickOrganizerSet('shoot')");
+  f.d.getElementById('configureMainPreset').click();
+  await ready(()=>f.d.querySelector('#mainPresetCategories input'));
+  const option=f.d.querySelector('#mainPresetCategories input');option.checked=true;key(option);
+  key(f.d.getElementById('mainPresetDialog'));
+  assert(!f.calls.some(c=>c.route==='queue_main_preset'));
+  [...f.d.querySelectorAll('#mainPresetDialog button')].find(b=>b.textContent==='Save shortcut').click();
+  await ready(()=>!f.d.getElementById('mainPresetDialog'));
+  assert.deepEqual(renderedPreset.categories,['portrait']);
+  assert.match(f.d.getElementById('applyMainPreset').textContent,/Main \+ Portraits · Nikki/);
+  key(f.d.getElementById('search'));key(f.d.body,{repeat:true});key(f.d.body,{ctrlKey:true});
+  assert(!f.calls.some(c=>c.route==='queue_main_preset'));
+  f.d.querySelector('[data-id="photo"] img').click();
+  const viewerButton=f.d.getElementById('viewerMainPreset');
+  key(viewerButton);
+  await ready(()=>f.d.getElementById('viewerName').textContent.includes('next.png')&&!viewerButton.disabled);
+  const queueCalls=()=>f.calls.filter(c=>c.route==='queue_main_preset');
+  assert.deepEqual(queueCalls()[0].body.ids,['photo']);assert.deepEqual(queueCalls()[0].body.following,['held','next']);
+  assert.equal(f.d.getElementById('target').value,'shoot');
+  assert.equal(f.d.getElementById('selectionCount').textContent,'1 selected');
+  assert.equal(f.d.getElementById('title').textContent,'Post 1');
+  f.d.getElementById('viewerClose').click();
+  key(f.d.body);
+  await ready(()=>f.state.individuals?.length===2);
+  assert.deepEqual(queueCalls()[1].body.ids,['kept']);
+  assert.deepEqual(f.state.state.selection,['kept']);assert.deepEqual(f.errors,[]);
+ }finally{f.dom.window.close()}
+});
+
+test('a removed Main category opens repair from the viewer and waits for an explicit retry',async()=>{
+ const photos=['photo','later'].map(id=>({id,name:id+'.png',path:'/source/'+id+'.png',media_type:'image',sources:['first'],sets:[],origins:[]}));
+ const state={revision:1,selection:['later'],main_preset:{character_id:'owner',library_instance:'library',name:'Nikki',categories:['removed'],category_names:['Portraits']}};
+ const f=await fixture({photos,state:{state},route(route,body,summary){
+  if(route==='import-catalog')return {character_id:'owner',library_instance:'library',name:'Nikki',categories:[{id:'new',name:'Headshots'}]};
+  if(route==='set_main_preset'){
+   summary.state.main_preset={...state.main_preset,categories:body.categories,category_names:['Headshots']};
+   summary.state.revision++;return summary;
+  }
+  if(route==='queue_main_preset'){
+   if(summary.state.main_preset.categories.includes('removed'))
+    return {...summary,main_preset_result:{queued:0,repair:'Library removed “Portraits”. Choose categories for the shortcut and try again.'}};
+   summary.individuals=[{id:'photo',options:{destination:'main',categories:['new']}}];
+   return {...summary,main_preset_result:{queued:1,next_id:'later'}};
+  }
+ }});try{
+  const viewer=f.d.getElementById('viewer'),action=f.d.getElementById('viewerMainPreset');
+  f.d.querySelector('[data-id="photo"] img').click();action.click();
+  await ready(()=>f.d.querySelector('#mainPresetCategories input'));
+  const repair=f.d.getElementById('mainPresetDialog');
+  assert.match(repair.textContent,/Library removed “Portraits”/);
+  assert(viewer.open);assert.match(f.d.getElementById('viewerName').textContent,/photo.png/);
+  assert.equal(f.d.getElementById('selectionCount').textContent,'1 selected');
+  const choice=repair.querySelector('input'),save=[...repair.querySelectorAll('button')].find(b=>b.textContent==='Save Main only');
+  choice.click();assert.equal(save.textContent,'Save shortcut');save.click();
+  await ready(()=>!f.d.getElementById('mainPresetDialog')&&!action.disabled);
+  const requests=()=>f.calls.filter(c=>c.route==='queue_main_preset');
+  assert.equal(requests().length,1);
+  assert.match(action.textContent,/Main \+ Headshots/);action.click();
+  await ready(()=>f.d.getElementById('viewerName').textContent.includes('later.png'));
+  assert.deepEqual(requests().map(c=>c.body.ids),[['photo'],['photo']]);
+  assert.deepEqual(f.errors,[]);
+ }finally{f.dom.window.close()}
+});
+
+test('Import preview includes both queues by default and keeps an explicit scope across retries',async()=>{
+ const row={id:'photo',options:{destination:'main'}};
+ const sets=[{id:'ready',name:'New shoot',saved:true,members:[],count:0},{id:'held',name:'Held shoot',saved:true,under_review:true,members:[],count:0}];
+ const f=await fixture({state:{individuals:[row],sets},route(route,body){
+  if(route==='transfer-preview')return {token:'combined',sets:body.include_sets?[{name:'New shoot',action:'create',count:2},{name:'Existing shoot',action:'unchanged',count:4}]:[],
+   individuals:body.include_individuals?[row]:[],imports:[],existing_count:2,under_review_count:1,conflicts:[],issues:[]};
+ }});try{
+  f.d.getElementById('applyDrafts').click();
+  const dialog=f.d.getElementById('transferDialog'),scopeInputs=()=>[...dialog.querySelectorAll('input')];
+  const previews=()=>f.calls.filter(c=>c.route==='transfer-preview').map(c=>[c.body.include_sets,c.body.include_individuals]);
+  await ready(()=>scopeInputs().length===2);
+  assert.deepEqual(previews(),[[true,true]]);
+  assert.match(dialog.textContent,/1 individual image queued · 1 ready Set change · 1 Set up to date/);
+  assert.match(dialog.textContent,/1 Set under review will stay in Workbench/);
+  const tick=(n)=>{scopeInputs()[n].checked=!scopeInputs()[n].checked;scopeInputs()[n].dispatchEvent(new f.dom.window.Event('change',{bubbles:true}))};
+  tick(0);await ready(()=>dialog.textContent.includes('individual image excluded'));
+  assert.deepEqual(previews(),[[true,true],[true,false]]);
+  await f.dom.window.eval('task(()=>previewTransfer({keepScope:true}))');
+  assert.deepEqual(previews(),[[true,true],[true,false],[true,false]]);
+  tick(1);await ready(()=>dialog.textContent.includes('Choose what to include'));
+  assert(![...dialog.querySelectorAll('button')].some(b=>b.textContent==='Apply changes'));
+  tick(0);await ready(()=>dialog.textContent.includes('Saved Set drafts excluded'));
+  assert.deepEqual(previews(),[[true,true],[true,false],[true,false],[false,true]]);
+  assert.deepEqual(f.errors,[]);
+ }finally{f.dom.window.close()}
+});
+
 test('stopping transfer waits for the current copy and never applies a partial batch',async()=>{
  let finishCopy;const copied=new Promise(resolve=>finishCopy=resolve),row={id:'photo',options:{destination:'main'}};
  const f=await fixture({state:{individuals:[row]},async route(route){

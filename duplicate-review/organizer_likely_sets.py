@@ -4,9 +4,21 @@ import uuid
 import tracking
 from likely_sets import RULE, proposal_key, review_queue
 from organizer_auto_sets import live_memberships, matching_inputs, remaining
+from organizer_finish_shoot import blocked_hashes, dispositions
 from organizer_splits import pair_key, pending
 
 DISMISSED = 'likely-set-group'
+SHOOT_DECISION = 'Marked Hold or Different shoot for this Set. Reconsider in Finish this shoot.'
+
+
+def blocked_for_destination(organizer, db, destination, ids):
+    if not destination:
+        return set()
+    blocked = blocked_hashes(destination, dispositions(db, organizer.scope))
+    if not blocked:
+        return set()
+    members = set(destination.get('members', ()))
+    return {i for i in ids if i not in members and i in organizer.catalog and organizer.hashes(i) & blocked}
 
 
 def new_name(groups):
@@ -201,6 +213,9 @@ def source_page(organizer, review, body, state):
     if order not in ('original', 'similar'):
         raise ValueError('Choose original post order or visual grouping.')
     original, post_ids, visible_photos = post_photos(organizer, source)
+    chosen = body.get('destination', row['target']) or ''
+    with organizer.db() as db:
+        blocked = blocked_for_destination(organizer, db, destination_group(organizer, groups, chosen), visible_photos)
     positions = {ident: pos for pos, ident in enumerate(original, 1)}
     context = body.get('post_context') is True
     suggested = set(row['members'])
@@ -237,13 +252,13 @@ def source_page(organizer, review, body, state):
         if not names and organizer.catalog[ident]['sha'] in placement.get('held_set_hashes', ()):
             names.append('a Set under review')
         names = list(dict.fromkeys(names))
-        reason = '' if ident in available else ('In ' + ', '.join(names) if names else 'Unavailable for this group')
+        reason = SHOOT_DECISION if ident in blocked else '' if ident in available else ('In ' + ', '.join(names) if names else 'Unavailable for this group')
         photos.append(dict(organizer.image(ident), source_position=positions[ident], suggested=ident in suggested,
                            set_names=names, destination_sets=targets, unavailable_reason=reason,
                            display_name=organizer.original_name(ident, source)))
     result = {'photos': photos, 'offset': offset, 'total': len(page_ids), 'limit': limit, 'focus_id': focus}
     if body.get('include_selectable'):
-        result['selectable_ids'] = [i for i in visible_photos if i in available]
+        result['selectable_ids'] = [i for i in visible_photos if i in available and i not in blocked]
     return result
 
 
@@ -285,6 +300,11 @@ def page(organizer, review, body):
     groups = organizer.sets()
     chosen = body.get('destination', row['target']) or ''
     destination = destination_group(organizer, groups, chosen)
+    checked = body.get('checked_ids', [])
+    if not isinstance(checked, list) or len(checked) > 15000 or any(not isinstance(i, str) for i in checked):
+        raise ValueError('Choose valid checked photos.')
+    with organizer.db() as db:
+        blocked = blocked_for_destination(organizer, db, destination, [*row['members'], *checked])
     separate_name = ''
     if destination:
         from organizer import runtime_helpers
@@ -295,7 +315,7 @@ def page(organizer, review, body):
         item = organizer.image(ident)
         key = row['posts'].get(ident)
         return dict(item, source_key=key, source_label=organizer.posts.get(key,{}).get('label',key),
-                    source_position=row['positions'].get(ident))
+                    source_position=row['positions'].get(ident), unavailable_reason=SHOOT_DECISION if ident in blocked else '')
     refs = row['references'] if chosen == row['target'] else destination.get('members', ())[:4]
     reason = ''
     if row.get('partial_post') and chosen == row['target']:
@@ -314,6 +334,7 @@ def page(organizer, review, body):
             reason = f'The same surviving photo links nearby images in {labels[0]} and {labels[1]}.'
     answer.update(key=row['key'], proposed_target=row['target'], destination=chosen, new_name=new_name(groups),
                   remaining_group=bool(row.get('parent_group')), separate_name=separate_name,
+                  blocked_checked=sorted(blocked),
                   destination_set=destination if chosen and chosen not in groups else None,
                   alternatives=row['alternatives'], source_reason=reason,
                   source_posts=[{'id': key, 'label': organizer.posts[key].get('label') or key}
@@ -372,6 +393,8 @@ def validate(organizer, action, body, state, db):
     destination = destination_group(organizer, groups, target)
     if destination:
         groups[target] = destination
+        if blocked_for_destination(organizer, db, destination, ids):
+            raise ValueError(SHOOT_DECISION)
     anchor = body.get('destination_anchor')
     if anchor:
         if (anchor not in organizer.catalog or anchor in organizer.discarded or not destination or

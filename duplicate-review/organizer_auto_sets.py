@@ -6,6 +6,7 @@ import time
 import uuid
 
 import tracking
+import organizer_finish_shoot
 import organizer_splits
 from split_sets import reconcile_plan
 from bulk.sources import original_sequence
@@ -36,7 +37,8 @@ def exclusions(organizer, groups, state, db):
     ignored = set(state.get('selection', [])) | organizer.discarded
     ignored.update(i for g in groups.values() for i in g.get('removed_members', []))
     ignored.update(i for g in groups.values() if g.get('under_review') for i in g['members'])
-    rejected = {row[0] for row in db.execute('SELECT id FROM rejected WHERE scope=?', (organizer.scope,))}
+    rejected = {row[0] for row in db.execute('SELECT id FROM rejected WHERE scope=? AND context NOT LIKE ?',
+                (organizer.scope, organizer_finish_shoot.PREFIX + '%'))}
     parked = set().union(*organizer.parked.values()) if organizer.parked else set()
     deferred = {r[0] for r in db.execute("SELECT id FROM posts WHERE scope=? AND status='deferred'", (organizer.scope,))}
     queued = {r['id'] for r in organizer.individual_imports()
@@ -81,6 +83,9 @@ class MatchPreparation:
         self.items=organizer.catalog
         self.vectors=organizer.vector_by_id
         self.groups,self.excluded,self.mixed=matching_inputs(organizer,state,db)
+        saved=organizer_finish_shoot.dispositions(db,organizer.scope)
+        self.destination_holds={key:organizer_finish_shoot.blocked_hashes(group,saved)
+                                for key,group in self.groups.items()}
         self.held = organizer_splits.pending(organizer,db,self.groups,self.excluded)
         self.excluded.update(i for g in self.held.values() for i in g['members'])
         self.sequences=post_sequences(self.items,organizer.posts)
@@ -101,8 +106,17 @@ class MatchPreparation:
                 self.status={'running':True,'phase':'Checking outfits and scene details','done':done,'total':total}
             hits=source_matches(self.items,valid,self.groups,self.excluded,self.mixed,self.scene,progress)
             raw=combine(plan,hits,self.items,valid,self.groups)
+            for target,matches in raw['add'].items():
+                blocked=self.destination_holds.get(target,set())
+                raw['add'][target]={i:match for i,match in matches.items()
+                                    if not (organizer_finish_shoot.photo_hashes(self.items[i]) & blocked)}
+            raw['add']={g:matches for g,matches in raw['add'].items() if matches}
             visible={gid:dict(g,members=[i for i in g['members'] if i not in self.excluded]) for gid,g in self.groups.items()}
             self.plan=reconcile_plan(raw,self.items,valid,visible,self.mixed)
+            if 'held_fragments' in self.plan:
+                self.plan['held_fragments']=[fragment for fragment in self.plan['held_fragments']
+                    if not any(organizer_finish_shoot.photo_hashes(self.items[i]) & self.destination_holds.get(fragment['anchor'],set())
+                               for i in fragment['members'])]
             self.status={'running':False,'phase':'Matches prepared'}
         except Exception as error:
             self.status={'running':False,'phase':'Matching stopped','error':str(error)}

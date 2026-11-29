@@ -44,6 +44,7 @@ def make_server(engine, port=0, token=None):
     from bulk.workbench import Workbench
     bulk = Workbench(engine)
     from organizer import Organizer, OrganizerRevisionChanged
+    import organizer_finish_shoot
     import organizer_likely_sets
     from updater import Updater
     organizer = Organizer(engine, bulk)
@@ -64,7 +65,8 @@ def make_server(engine, port=0, token=None):
     organizer_html = organizer_html.replace('__UPDATER__',update_js)
     organizer_html = organizer_html.replace('__ORGANIZER_WORKFLOW__',(Path(__file__).parent/'missing-files.js').read_text(encoding='utf-8')+'\n'+(Path(__file__).parent/'organizer-workflow.js').read_text(encoding='utf-8')+'\n'+(Path(__file__).parent/'organizer-search.js').read_text(encoding='utf-8'))
     review_scripts = ('organizer-session.js', 'organizer-commit.js', 'organizer-selection.js',
-                      'organizer-match-review.js', 'organizer-likely.js', 'organizer-splits.js','organizer-set-decisions.js')
+                      'organizer-match-review.js', 'organizer-likely.js', 'organizer-splits.js',
+                      'organizer-set-decisions.js', 'organizer-finish-shoot.js')
     review_js = '\n'.join((Path(__file__).parent/name).read_text(encoding='utf-8') for name in review_scripts)
     # A gallery request from either entry point belongs to the collection shown in its tab.
     gallery_params = 'new URLSearchParams({kind,id,offset:page,'
@@ -306,6 +308,8 @@ def make_server(engine, port=0, token=None):
                     result=organizer.duplicate_choice(body)
                 elif path == '/api/organizer/related':
                     result=organizer.related(body)
+                elif path == '/api/organizer/finish-shoot':
+                    result=organizer_finish_shoot.load(organizer,body)
                 elif path == '/api/organizer/index':
                     result=organizer.index(body.get('ids'),match_request=body if body.get('for_set_matching') else None)
                 elif path in ('/api/organizer/video-step','/api/organizer/video-frame'):
@@ -425,6 +429,8 @@ def make_server(engine, port=0, token=None):
                 self.send(200, result)
             except OrganizerRevisionChanged as e:
                 return self.send(409, {'error': str(e), 'code': 'review_changed'})
+            except organizer_finish_shoot.SessionExpired as e:
+                return self.send(409, {'error': str(e), 'code': 'shoot_session_expired'})
             except Exception as e:
                 self.send(400, {'error': str(e)})
 
@@ -480,6 +486,7 @@ def main():
         pass
     finally:
         server.organizer.cancel.set()
+        server.organizer.finish_shoots.close()
         if server.organizer.thread:
             server.organizer.thread.join(timeout=10)
         server.bulk.cancel.set()

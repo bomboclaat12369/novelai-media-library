@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "id": "workbench-selected-photos-and-set-recency-2.0.51",
-  "components": ["standalone", "runtime", "workbench"],
+  "id": "workbench-finish-shoot-original-post-2.0.52",
+  "components": ["workbench"],
   "publish": true,
-  "workbench_notes": "Review all selected photos across posts, recover your Set selection after a disconnect, and find recently edited Sets in Workbench and Media Library."
+  "workbench_notes": "Finish a shoot from its original post, select consecutive photos across pages, and check likely additions from other posts. Queue individual photos to Main with a saved category and review both individual and Set changes together before importing."
 }

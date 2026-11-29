@@ -70,6 +70,9 @@ def plan(organizer, db, state, body):
     sources = [g for k,g in participating.items() if k != keep]
     retired = [g['id'] for g in sources]
     moving = {i for g in sources for i in g['members']}
+    blocked = likely.blocked_for_destination(organizer, db, target, visible | moving | set(checked))
+    if blocked & (moving | set(checked)):
+        raise ValueError(likely.SHOOT_DECISION)
     if any(i not in organizer.catalog or i in organizer.discarded or organizer.catalog[i].get('quarantine_only')
            or organizer.hashes(i) & held_hashes
            or set(live_memberships(organizer,i)) - {target.get('library_id')} for i in moving):
@@ -88,7 +91,7 @@ def plan(organizer, db, state, body):
         edited.update(in_purgatory=details['in_purgatory'], purgatory_edited=True)
     group = splits.combined_group(edited, sources, retired)
     group['colors'] = set_name_colors(group['name'], group['colors'])
-    additions = list(dict.fromkeys([*(i for i in post_ids if i in available and i not in protected), *checked]))
+    additions = list(dict.fromkeys([*(i for i in post_ids if i in available and i not in protected and i not in blocked), *checked]))
     group['members'] = list(dict.fromkeys([*group['members'], *live, *additions]))
     members = set(group['members'])
     group['removed_members'] = [i for i in group['removed_members'] if i not in members]
