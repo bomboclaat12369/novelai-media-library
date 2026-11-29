@@ -145,6 +145,7 @@ const openFinishShoot=(()=>{
   #finishShoot>header,#finishShoot>footer{min-height:0;padding-block-start:6px}
   #finishShoot>footer{padding-block-end:6px}
   #finishShoot .shoot-anchor-tools{padding-block:4px}
+  #shoot-panel-original>.shoot-anchor-tools{position:static}
   #finishShoot .shoot-source{padding-bottom:4px}
   #finishShoot .shoot-range-tools{margin-bottom:4px}
   #finishShoot button:not(.shoot-preview){min-height:31px}
@@ -697,8 +698,8 @@ const openFinishShoot=(()=>{
    requestAnimationFrame(()=>{
     const focus=grid.querySelector('.shoot-focus');
     if(!focus?.isConnected||work?.activeView!=='original')return;
-    const row=focus.getBoundingClientRect(),controlsBottom=tools.getBoundingClientRect().bottom;
-    body.scrollTop+=row.top-controlsBottom-10;
+    const top=getComputedStyle(tools).position==='sticky'?tools.getBoundingClientRect().bottom:body.getBoundingClientRect().top;
+    body.scrollTop+=focus.getBoundingClientRect().top-top-10;
     const open=focus.querySelector('.shoot-preview');
     (open.disabled?focus.querySelector('.shoot-inspect'):open).focus({preventScroll:true});
    });
