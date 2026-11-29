@@ -1,5 +1,6 @@
 """Read hand-picked Set artwork and expose the sides or forms a career can view."""
 import hashlib
+import re
 
 
 MASTERY_LEVELS = {3: (0, 2, 5), 4: (0, 1, 3, 5)}
@@ -7,8 +8,7 @@ DUO_SIDES = ('front', 'back')
 SET_CARDS = ('evolution', 'duo')
 
 
-def selected_ids(group, kind, media):
-    recipe = group.get('after_hours_' + kind)
+def selected_ids(group, kind, recipe, media):
     if not isinstance(recipe, dict) or type(recipe.get('version')) is not int or recipe['version'] != 1:
         return []
     if kind == 'evolution' and recipe.get('status') != 'ready':
@@ -33,9 +33,9 @@ def form_key(ident, media_id):
     return hashlib.sha256((ident + '\0' + media_id).encode()).hexdigest()
 
 
-def selected_forms(group, kind, ident, media, paths_for):
+def selected_forms(ids, kind, ident, media, paths_for):
     forms = []
-    for mid in selected_ids(group, kind, media):
+    for mid in ids:
         item = media[mid]
         paths = paths_for(item)
         if kind == 'duo' and not paths['original']:
@@ -53,7 +53,9 @@ def set_rarity(forms, cards, kind):
                default=2 if kind=='evolution' else 0)
 
 
-def ready_cards(groups, media, people, paths_for, specialty_for, ordinary_cards):
+def set_selections(groups, media, people):
+    used_photos = set()
+    additional = []
     for group in groups:
         if not isinstance(group, dict) or group.get('kind', 'set') != 'set' or group.get('in_purgatory'):
             continue
@@ -64,13 +66,39 @@ def ready_cards(groups, media, people, paths_for, specialty_for, ordinary_cards)
             ident = kind + ':' + sid
             if ident in media:
                 continue
-            forms = selected_forms(group, kind, ident, media, paths_for)
-            if forms:
-                yield {'id': ident, 'owner': owner, 'name': group.get('name') or ('Duo' if kind == 'duo' else 'Evolution Set'),
-                       'source': kind, 'forms': forms, 'rarity': set_rarity(forms, ordinary_cards, kind),
-                       'rarity_schema': 2, 'specialty': specialty_for(ident), 'categories': [], 'source_categories': [],
-                       'available': all(f['original'] for f in forms), 'ranked': False, 'rating': 1200,
-                       'image': None, 'original': None}
+            ids = selected_ids(group, kind, group.get('after_hours_' + kind), media)
+            if not ids:
+                continue
+            if kind == 'duo':
+                if not used_photos.isdisjoint(ids):
+                    continue
+                used_photos.update(ids)
+            yield group, kind, ident, ids
+        recipes = group.get('after_hours_duos')
+        if isinstance(recipes, dict):
+            for key, recipe in recipes.items():
+                if isinstance(key, str) and re.fullmatch('[0-9a-f]{32}', key):
+                    additional.append((sid, key, group, recipe))
+    # Existing Duos have first claim. Stable keys settle malformed overlaps
+    # independently of the editor's object order.
+    for sid, key, group, recipe in sorted(additional, key=lambda row: row[:2]):
+        ident = 'duo-pair:' + sid + ':' + key
+        ids = selected_ids(group, 'duo', recipe, media)
+        if ident in media or not ids or not used_photos.isdisjoint(ids):
+            continue
+        used_photos.update(ids)
+        yield group, 'duo', ident, ids
+
+
+def ready_cards(selections, media, paths_for, specialty_for, ordinary_cards):
+    for group, kind, ident, ids in selections:
+        forms = selected_forms(ids, kind, ident, media, paths_for)
+        if forms:
+            yield {'id': ident, 'owner': group['character_id'], 'name': group.get('name') or ('Duo' if kind == 'duo' else 'Evolution Set'),
+                   'source': kind, 'forms': forms, 'rarity': set_rarity(forms, ordinary_cards, kind),
+                   'rarity_schema': 2, 'specialty': specialty_for(ident), 'categories': [], 'source_categories': [],
+                   'available': all(f['original'] for f in forms), 'ranked': False, 'rating': 1200,
+                   'image': None, 'original': None}
 
 
 def form_keys(forms, kind='evolution'):

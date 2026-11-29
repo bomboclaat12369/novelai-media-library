@@ -9,7 +9,7 @@ import uuid
 from game import engine, migrations
 from game.catalog import public_catalog, read_library
 from game.store import merge_catalog
-from tests.test_game_evolutions import pack_seed, write_fixture
+from tests.test_game_evolutions import pack_seed, playing, write_fixture
 
 
 class Duos(unittest.TestCase):
@@ -25,6 +25,92 @@ class Duos(unittest.TestCase):
     def read(self):
         (self.root / 'library.json').write_text(json.dumps(self.data), encoding='utf-8')
         return read_library(self.root)
+
+    def test_multiple_recipes_share_neither_faces_nor_battle_competitors(self):
+        group = self.data['sets'][1]
+        sides = group['media_ids']
+        first = {'version': 1, 'media_ids': sides[:2]}
+        second = {'version': 1, 'media_ids': sides[2:]}
+        key = '0123456789abcdef' * 2
+        card = 'duo-pair:b-set:' + key
+        primary = 'duo:b-set'
+        group['after_hours_duos'] = {key: second}
+        self.assertIn(card, self.read()['cards'])
+        self.assertNotIn(primary, self.read()['cards'])
+        group['after_hours_duo'] = first
+        group['after_hours_duos'].update({key.upper(): first, 'short': second, '1'*32: None,
+                                         '2'*32: {'version': 1, 'media_ids': [sides[0], sides[2]]},
+                                         'f'*32: dict(second)})
+        ratings = {}
+        for ids, rating in ((sides[:2], 1300), (sides[2:], 1650)):
+            battle_id = 'duo:' + uuid.uuid5(uuid.NAMESPACE_URL, json.dumps(sorted(ids))).hex
+            ratings[battle_id] = dict(rating=rating, played=8, rd=90, opponents={'x':1,'y':1,'z':1})
+        (self.root/'battles.json').write_text(json.dumps({'boards':{'b:images':{'ratings':ratings}}}))
+        catalog = self.read()
+        self.assertEqual({k for k,c in catalog['cards'].items() if c['source']=='duo'}, {primary, card})
+        self.assertEqual([catalog['cards'][k]['presentation']['rating'] for k in (primary,card)], [1300,1650])
+        self.assertEqual(sorted(row['rating'] for row in catalog['people']['b']['duo_rating_rows']),[1300,1650])
+        group['after_hours_duos'] = dict(reversed(group['after_hours_duos'].items()))
+        self.assertEqual(self.read(), catalog)
+        group['after_hours_duos'][key]['media_ids'] = list(reversed(sides[2:]))
+        live = self.read()
+        self.assertEqual([f['media_id'] for f in live['cards'][card]['forms']], list(reversed(sides[2:])))
+        held = merge_catalog(catalog, live, {card:{'duo_side':'back'}})
+        self.assertEqual(held['cards'][card], catalog['cards'][card])
+        # Only this pair's originals and status govern its availability.
+        (self.root / (sides[2]+'.png')).unlink()
+        self.assertNotIn(card, self.read()['cards'])
+        self.assertIn(primary, self.read()['cards'])
+
+    def test_refresh_pull_flip_and_restore_each_duo_independently(self):
+        group = self.data['sets'][1]
+        front, back, extra_front, extra_back = group['media_ids']
+        group['after_hours_duo'] = {'version':1,'media_ids':[front,back]}
+        primary, key = 'duo:b-set', 'a'*32
+        extra = 'duo-pair:b-set:' + key
+        original = self.read()
+        group['after_hours_duos'] = {key:{'version':1,'media_ids':[extra_front,extra_back]}}
+        expanded = self.read()
+        # Pick a reproducible two-pack career. Exercise the actual shop for both pulls.
+        for seed in range(500):
+            state = engine.new_game(original, ['a','b'], seed)
+            state = engine.command(state,original,'pack',{'pack':'spotlight','target':'b'})
+            if primary not in state['owned']:
+                continue
+            state = engine.command(state,original,'reveal',{'all':True})
+            state = engine.command(state,original,'reveal_done')
+            if extra in engine.command(state,expanded,'pack',{'pack':'spotlight','target':'b'})['owned']:
+                break
+        else:
+            self.fail('Could not find a two-pack fixture seed')
+        del group['after_hours_duos']
+        self.read()
+        with playing(self.root, self.root.parent/'career.sqlite3') as player:
+            player.action('new', selected=['a','b'], seed=seed)
+            def pull():
+                player.action('pack', pack='spotlight', target='b')
+                player.action('reveal', all=True)
+                player.action('reveal_done')
+            pull()
+            player.action('duo_side', card=primary, side='back')
+            player.action('equip', owner='b', card=primary)
+            before = player.get('export')
+            group['after_hours_duos'] = {key:{'version':1,'media_ids':[extra_front,extra_back]}}
+            self.read()
+            player.get('refresh',{'revision':player.revision})
+            self.assertEqual(player.get('state')['state'],before['save']['state'])
+            self.assertEqual(player.request('image/'+extra+'?side=back')[0],403)
+            pull()
+            self.assertEqual(player.get('state')['state']['owned'][extra].get('duo_side','front'),'front')
+            player.action('duo_side', card=extra, side='back')
+            player.action('duo_side', card=primary, side='front')
+            snapshot = player.get('export')
+            player.restore(snapshot)
+            saved = player.get('state')['state']
+            self.assertEqual(saved['owned'],snapshot['save']['state']['owned'])
+            self.assertEqual(saved['people']['b']['card'],primary)
+            for ident, photo in ((primary,front),(extra,extra_back)):
+                self.assertEqual(player.request('image/'+ident+'?original=1'),(200,(self.root/(photo+'.png')).read_bytes()))
 
     def test_overall_uses_one_live_battle_competitor_for_either_side(self):
         self.group['after_hours_duo'] = self.pair

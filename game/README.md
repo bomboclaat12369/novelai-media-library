@@ -155,8 +155,10 @@ have yet to drop use the latest ready order. Withdrawing a Set or removing
 a chosen photo from the ready selection preserves the career record and
 hides the withdrawn artwork on refresh. Set-only photos stay in their Set.
 
-A Set can also have a **Duo** with two chosen photos. Refresh the catalog,
-then pull the Duo from a pack to reveal its front. Choose **Flip to back**
+A Set can hold several **Duos**, each with its own front and back. Each
+photo belongs to one Duo. Refresh the catalog to add the saved pairs to
+the pack pool. The original Duo keeps its ownership, mastery and selected
+side. Pull a Duo from a pack to reveal its front. Choose **Flip to back**
 in the pack opening or your collection to see the second photo immediately.
 Flipping also chooses the side displayed in the album and while equipped.
 Both sides share one card, specialty, copy count and mastery. Each new pack

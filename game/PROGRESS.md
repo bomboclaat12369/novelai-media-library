@@ -1,5 +1,19 @@
 # After Hours — game development and releases
 
+## Version 1.7.1 — multiple Duo cards in a Set
+
+A Set can supply several independent front/back pairs. Existing Duos keep
+their original card identity. Additional pairs use the Set and the editor’s
+stable recipe ID. Each pair keeps its own ownership, flip, specialty and
+mastery. The game reads each pair’s Battles overall from its two photo IDs
+and applies the existing rarity and pack rules.
+
+A browser upgrade from 1.7.0 kept an earned, equipped card on its back. A
+second Duo in the same Set was drawn from a pack and flipped independently.
+Reopening the career preserved both faces. The local checks also exercised
+export and restore, overlapping recipes, and a Set containing only additional
+pairs.
+
 ## Version 1.7.0 — earned Studio commissions and VIP stays
 
 Six successful Studio shoots unlock the four-night high-budget commission.
