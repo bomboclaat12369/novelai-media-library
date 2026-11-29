@@ -514,7 +514,8 @@ const openFinishShoot=(()=>{
     updateChoices();
    };
    const indicator=el('label');indicator.append(checked,el('span',text));caption.append(indicator);
-   if(!anchorKey)caption.append(el('small',work.mode==='review'?'Candidate':work.mode==='held'?'Held for this Set':'Different shoot for this Set','muted'));
+   if(!anchorKey)caption.append(el('small',row.reason||
+    (work.mode==='review'?'Candidate':work.mode==='held'?'Held for this Set':'Different shoot for this Set'),'muted'));
   }else{
    caption.append(el('span',text));
    const reason=context?'Outside suggested stretch':row.reason;
@@ -658,7 +659,8 @@ const openFinishShoot=(()=>{
    if(work!==owner)return;
    owner.writing=false;
    if(!error.uncertain||!owner.pendingReady)owner.pending=null;
-   setStatus(error.message,owner.pending?write:error.code==='review_changed'?reloadReview:null);
+   const staleReview=error.code==='review_changed'||error.code==='shoot_session_expired';
+   setStatus(error.message,owner.pending?write:staleReview?reloadReview:null);
    updateChoices();return;
   }
   if(work!==owner)return;
