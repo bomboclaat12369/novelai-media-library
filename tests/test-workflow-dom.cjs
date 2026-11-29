@@ -90,3 +90,39 @@ test('Set Purgatory is separate from normal sets and restores the same set',asyn
   f.root.getElementById('naiSelectSets').click();await delay(30);const tile=f.root.querySelector('.naiSetTile[data-set-id="abc123"]');tile.click();await delay(30);f.root.getElementById('naiBulkSetPurgatory').click();await waitFor(()=>held.in_purgatory===false,f.errors);assert.deepEqual(held.media_ids,['photo']);assert.deepEqual(f.errors,[]);
  }finally{f.dom.window.close()}
 });
+
+test('Alice Sets open highest resolution first and keep manual arrangement separate', async () => {
+  const alice = '744a53a2ad5b4aa59696ea97e7c645f4';
+  const f = await fixture();
+  try {
+    f.library.characters.push({id:alice,name:'Alice',categories:[]});
+    const saved = ['small','unknown','large','medium'];
+    for (const [i,id] of saved.entries()) {
+      f.library.media.push({...image,id,original_name:id,character_id:alice,width:[100,0,900,400][i],height:400});
+    }
+    f.library.sets.push({id:'alice-set',character_id:alice,name:'Test Set',media_ids:[...saved],cover_media_id:'small',manual_order:true});
+    f.root.getElementById('refreshBtn').click();
+    const owner = f.root.getElementById('characterSelect');
+    await waitFor(()=>[...owner.options].some(o=>o.value===alice),f.errors);
+    owner.value=alice;
+    owner.dispatchEvent(new f.w.Event('change',{bubbles:true}));
+    await f.root.naiOpenGroup('alice-set');
+    const ids = () => Array.from(f.root.naiViewerCollectionIds());
+    const sort = () => f.root.querySelector('[aria-label="Sort media in this Set"]');
+    assert.deepEqual(ids(),['large','medium','small','unknown']);
+    assert.equal(sort().value,'pixels-desc');
+    const tiles = () => Array.from(f.root.querySelectorAll('#grid .tile[data-id]'), tile => tile.dataset.id);
+    await waitFor(()=>tiles().length===saved.length,f.errors);
+    assert.deepEqual(tiles(),ids());
+    sort().value='pixels-asc';
+    sort().dispatchEvent(new f.w.Event('change',{bubbles:true}));
+    assert.deepEqual(ids(),['small','medium','large','unknown']);
+    f.root.querySelector('#naiArrangeSet').click();
+    assert.deepEqual(ids(),saved);
+    assert.equal(sort().disabled,true);
+    await f.root.naiOpenGroup('alice-set');
+    assert.deepEqual(ids(),['large','medium','small','unknown']);
+    assert.deepEqual(f.library.sets[0].media_ids,saved);
+    assert.deepEqual(f.errors,[]);
+  } finally { f.dom.window.close(); }
+});

@@ -58,8 +58,8 @@
     "payload/userscript-2.9.24.project-tools.txt",
     "payload/userscript-2.8.3.transport-end.txt"
   ],
-  "release_build": 198,
-  "version": "2.9.44",
+  "release_build": 199,
+  "version": "2.9.45",
   "title_artwork": {
     "team_captain": "assets/cards/captain-royal-ink.webp",
     "former_number_one": "assets/cards/former-number-one-legacy-gold.webp"

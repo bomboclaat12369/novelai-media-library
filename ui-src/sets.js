@@ -61,7 +61,12 @@
   }
   function counts(s){const {images,videos}=collectionStats(s);return `${images} images · ${videos} videos`;}
 
+  const ALICE_CHARACTER_ID = '744a53a2ad5b4aa59696ea97e7c645f4';
+  let aliceSetSort = 'pixels-desc';
   let openSetId = null;
+  function usesAliceSetSort(set) {
+    return set?.character_id === ALICE_CHARACTER_ID && set.id !== RECENT_SET_ID;
+  }
   let arranging=false,orderSaving=false,draggedId=null;
   const reminderFields = [['possible_duo', 'Possible Duo'], ['possible_evolution', 'Possible Evolution']];
   const searchText=s=>[s.name,...(s.aliases||[]),s.notes||'',...reminderFields.filter(([key])=>s[key]).map(([,label])=>label)].join(' ').toLowerCase();
@@ -357,7 +362,16 @@
       const names=new Map();for(const group of setsForCurrentCharacter())for(const id of group.media_ids||[])names.set(id,(names.get(id)||'')+' '+searchText(group));
       items=items.filter(m=>(recentType==='all' || (m.media_type||'image')===recentType) && (!recentOnlyOutsideMain || !isInMain(m)) && (!q || String(searchScope==='sets' ? names.get(m.id)||'' : m.original_name||'').toLowerCase().includes(q)));
     }else items=items.filter(m=>!q || String(m.original_name || '').toLowerCase().includes(q));
-    return (root.naiApplyCombinedFilters?.(items,library) || items).map(m=>m.id);
+    items = root.naiApplyCombinedFilters?.(items,library) || items;
+    if (usesAliceSetSort(set) && !arranging && aliceSetSort !== 'set-order') {
+      const pixels = m => (Number(m.width) || 0) * (Number(m.height) || 0);
+      const direction = aliceSetSort === 'pixels-desc' ? -1 : 1;
+      items = [...items].sort((a,b) => {
+        const left = pixels(a), right = pixels(b);
+        return Number(!left) - Number(!right) || direction * (left - right);
+      });
+    }
+    return items.map(m=>m.id);
   }
   root.naiRefreshCollectionView=(snapshot)=>{if(snapshot)library=snapshot;if(openSetId){renderOpenSet();return true;}if(setsView){renderSetsView();return true;}return false;};
 
@@ -759,7 +773,7 @@
   function ensureControls() {
     syncSearchScope();
     root.naiSetFilterBrowserMode?.(setsView && !openSetId);
-    for(const id of ['sortSelect','sortDirectionBtn'])root.getElementById(id)?.classList.toggle('hidden',(setsView && !openSetId) || openSetId===RECENT_SET_ID);
+    for(const id of ['sortSelect','sortDirectionBtn'])root.getElementById(id)?.classList.toggle('hidden',(setsView && !openSetId) || openSetId===RECENT_SET_ID || (!!openSetId && charSelect.value===ALICE_CHARACTER_ID));
     if (!library) return;
     // Both media modes share the same collection browser.
     const selectedCharacter = charSelect.value;
@@ -972,6 +986,16 @@
     `;
     const arrange=head.querySelector('#naiArrangeSet');arrange.disabled=orderSaving;arrange.onclick=()=>{arranging=!arranging;renderOpenSet();};
     head.querySelector('#naiFindMissingMembers').onclick=()=>root.naiScanForSets(set.character_id,set.id);
+    if (usesAliceSetSort(set)) {
+      const sort = document.createElement('select');
+      sort.setAttribute('aria-label','Sort media in this Set');
+      sort.append(new Option('Pixel count - highest first','pixels-desc'),
+        new Option('Pixel count - lowest first','pixels-asc'), new Option('Set order','set-order'));
+      sort.value = arranging ? 'set-order' : aliceSetSort;
+      sort.disabled = arranging;
+      sort.onchange = () => { aliceSetSort = sort.value; renderOpenSet(); };
+      head.appendChild(sort);
+    }
     head.appendChild(favoriteButton(set));
     head.append(reminderControls(set));
     head.querySelector('#naiSetRenameBtn').onclick=()=>editSetDetails(set.id);
@@ -1033,7 +1057,7 @@
     const empty=document.createElement('div'); empty.className='empty';
     empty.textContent=q ? 'No matching media in this collection.' : 'This collection has no media.';
     root.naiRenderSetMedia216(library,shown,{
-      key:`set:${set.id}:${q}:${root.naiCombinedFilterKey?.() || ''}`, header:head, headerKey:`${set.id}:${set.name}:${ids.length}:${!!set.favorite}:${!!set.possible_duo}:${!!set.possible_evolution}:${arranging}:${orderSaving}`,
+      key:`set:${set.id}:${q}:${root.naiCombinedFilterKey?.() || ''}`, header:head, headerKey:`${set.id}:${set.name}:${ids.length}:${aliceSetSort}:${!!set.favorite}:${!!set.possible_duo}:${!!set.possible_evolution}:${arranging}:${orderSaving}`,
       decorationKey:`${set.id}:${set.cover_media_id}:${set.cover_source}:${coverSaving}:${arranging}:${orderSaving}:${set.media_ids.join(',')}`,decorate,empty,
     });
     updateSetCounter();
@@ -1123,6 +1147,7 @@
       searchScope,
     };
     arranging=false;
+    aliceSetSort='pixels-desc';
     openSetId = setId;
     setsView = false;defaultMediaSearch();
 

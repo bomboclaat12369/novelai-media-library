@@ -1,7 +1,8 @@
 {
   "schema": 1,
-  "id": "workbench-library-sets-under-review-2.0.54",
-  "components": ["runtime", "workbench"],
-  "publish": true,
-  "workbench_notes": "Import held Workbench Sets directly into Media Library’s Sets under review. You can also restore review status for verified previous imports without importing other pending work."
+  "id": "alice-set-pixel-sort-2.9.45",
+  "components": [
+    "standalone"
+  ],
+  "publish": true
 }
