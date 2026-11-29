@@ -19,6 +19,9 @@
     .naiSmallIcon{width:14px;height:14px;display:inline-block;vertical-align:middle;flex-shrink:0;pointer-events:none;filter:drop-shadow(0 1px 2px #000) drop-shadow(0 0 1px #000)}
     .naiGroupBadge,.naiMainBadge,.naiVideoBadge{position:absolute;z-index:3;display:grid;place-items:center;width:16px;height:16px;padding:0;background:none;color:#eeeaff;line-height:1;pointer-events:none}
     .naiGroupBadge{bottom:4px;right:4px}.naiMainBadge{top:5px;left:27px;color:#a1e1d0}.naiVideoBadge{bottom:4px;left:4px;color:#fff}
+    .tile:has(> .naiGroupBadge) > .naiReplacementBadge{bottom:24px}
+    .tile:has(> .naiRecentSetCaption) > .naiGroupBadge{bottom:24px}
+    .tile:has(> .naiRecentSetCaption) > .naiReplacementBadge{bottom:44px}
     .naiCollectionVideo .videoMark{display:none!important}
     .naiSetCover216,.naiSetPick .naiSetCoverBtn{display:grid!important;place-items:center!important;width:20px!important;height:20px!important;min-width:20px!important;padding:2px!important;border:0!important;background:rgba(8,10,25,.18)!important;border-radius:50%!important;color:#fff}
     .naiSetCover216:hover,.naiSetPick .naiSetCoverBtn:hover{background:rgba(8,10,25,.65)!important}
