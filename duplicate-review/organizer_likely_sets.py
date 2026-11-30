@@ -6,7 +6,7 @@ from urllib.parse import urlencode
 import tracking
 from likely_sets import RULE, proposal_key, review_queue
 from likely_shoots import RULE as COMPLETION_RULE, ShootFinder, eligible_additions
-from organizer_auto_sets import live_memberships, matching_inputs, remaining
+from organizer_auto_sets import REVIEWED_ADDITIONS, live_memberships, matching_inputs, remaining
 from organizer_finish_shoot import blocked_hashes, dispositions
 from organizer_splits import pair_key, pending
 
@@ -128,6 +128,10 @@ def load_page(organizer, body):
             free = eligible_additions(organizer, state, available - excluded, groups)
             decisions = dispositions(db, organizer.scope)
             holds = {gid: blocked_hashes(g, decisions) for gid, g in groups.items()} if decisions else {}
+            if breadth == 'started':
+                for context, digest in db.execute('SELECT context,id FROM rejected WHERE scope=? AND context LIKE ?',
+                                                  (organizer.scope, REVIEWED_ADDITIONS + '%')):
+                    holds.setdefault(context[len(REVIEWED_ADDITIONS):], set()).add(digest)
         sources = organizer.finish_shoots.source
         matrix, vector_ids = organizer.matrix, organizer.vector_ids
     # All expensive comparisons run on a read-only snapshot outside the writer lock.
@@ -224,6 +228,20 @@ def advance(organizer, review, offer, consumed, state, unavailable_targets, keep
         state['undo']['previous_likely_remainders'] = {k: before.get(k) for k in changed if before.get(k) != saved.get(k)}
         state['likely_remainders'] = saved
     return pending_rows, current_key
+
+
+def finish_additions(organizer, db, state, offer, selected):
+    # Only the proposed photos in this Set's review were considered. Photos from
+    # browsing a whole post or the similar-photo sidebar can still be suggested.
+    unchecked = sorted(set(offer['members']) - set(selected))
+    context = REVIEWED_ADDITIONS + offer['target']
+    hashes = sorted({h for ident in unchecked for h in organizer.hashes(ident)})
+    added = [h for h in hashes if db.execute('INSERT OR IGNORE INTO rejected VALUES (?,?,?)',
+                                             (organizer.scope, context, h)).rowcount]
+    state['undo']['reviewed_additions'] = {'context': context, 'hashes': added}
+    tracking.journal().event(db, 'decision.finish_set_additions', organizer.scope,
+                             {'set': offer['target'], 'key': offer['key'], 'selected': list(selected),
+                              'unchecked': unchecked, 'source_hashes': hashes, 'rule': offer['rule_version']})
 
 
 def mark_separate(organizer, db, state, other_sets, target):

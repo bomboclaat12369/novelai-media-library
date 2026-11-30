@@ -324,8 +324,9 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/play
     const chosenExtra=await extra.inputValue();
     await extra.check();
     await postResponse(()=>postBrowser.getByRole('button',{name:'Next photos'}).click());
-    const use=assigned.getByRole('button',{name:'Use Existing shoot as destination',exact:true});
-    await use.click();await idle();
+    const use=assigned.getByRole('button',{name:'In Existing shoot',exact:true});
+    assert.equal(await assigned.locator('.likely-membership').innerText(),'In Existing shoot');
+    await use.focus();await use.press('Enter');await idle();
     assert.equal(await picker.inputValue(),'library:existing');
     await assigned.locator('.likely-membership').filter({hasText:'Destination'}).waitFor();
     await primary.click();await idle();

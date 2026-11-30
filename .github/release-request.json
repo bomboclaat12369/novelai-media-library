@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "id": "workbench-photo-first-suggestions-2.0.61",
+  "id": "workbench-finish-additions-2.0.62",
   "components": ["workbench"],
   "publish": true,
-  "workbench_notes": "Find the rest gives suggestion thumbnails more room. Filenames and repeated match explanations are hidden. Select, View post and the reference control share one row in Auto-match Sets."
+  "workbench_notes": "Finish a saved Set's additions review in one action. Unchecked suggestions stay available for other Sets. In matching posts, click a photo's In Set label to choose the destination."
 }

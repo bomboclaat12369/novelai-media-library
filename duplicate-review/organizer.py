@@ -1083,6 +1083,9 @@ class Organizer:
                             body.update(colors=[],categories=[],favorite=False)
                 if likely_action:
                     review,offer,choices=organizer_likely_sets.validate(self,action,body,state,db)
+                    finish_additions=(body.get('finish_additions') is True and review.breadth=='started'
+                                      and action in ('approve_likely','dismiss_likely') and not separate
+                                      and offer['target'] and body.get('target')==offer['target'])
                     if action=='approve_likely':
                         body={**choices,'hold_for_review':body.get('hold_for_review',False)}
                 if action=='auto_sets':
@@ -1442,6 +1445,10 @@ class Organizer:
                             {'set':undo['id'],'under_review':bool(previous.get('under_review')),'members':previous.get('members',[])})
                     if undo.get('split_review'):
                         tracking.journal().event(db,'decision.undo_split_review',self.scope,{'set':undo.get('id'),'sources':list(undo.get('moved',{})),'separate_pairs':undo.get('ids',[]),'placement_restored':list(undo.get('review_sets',{}))})
+                    reviewed=undo.get('reviewed_additions')
+                    if reviewed:
+                        db.executemany('DELETE FROM rejected WHERE scope=? AND context=? AND id=?',
+                                       ((self.scope,reviewed['context'],h) for h in reviewed['hashes']))
                     if undo.get('likely_review'):
                         tracking.journal().event(db,'decision.undo_likely_group',self.scope,
                                                  {'action':undo['action'],'set':undo.get('id'),'key':undo['likely_review']})
@@ -1454,6 +1461,10 @@ class Organizer:
                     state['undo_stack']=(state.get('undo_stack',[])+[previous_undo])[-19:]
                 if likely_action or action=='merge_likely_post':
                     consumed=set(choices.get('ids',())) if likely_action else set(reviewed_ids)
+                    if likely_action and finish_additions:
+                        keep_remaining=True
+                        organizer_likely_sets.finish_additions(self,db,state,offer,consumed)
+                        unavailable_targets.add(offer['target'])
                     retained=()
                     if action=='discard_likely':
                         consumed.update(i for i in self.catalog if hashes.intersection(self.hashes(i)))

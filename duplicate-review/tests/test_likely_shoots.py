@@ -68,6 +68,57 @@ class LikelyShootTests(unittest.TestCase):
             org.mutate('undo',dict(job=job,revision=org.state()['revision']))
             self.assertEqual(org.sets(),before)
 
+    def test_finished_additions_are_per_photo_and_set_and_undoable(self):
+        with tempfile.TemporaryDirectory() as folder:
+            _, bulk, org, ids = fixture(folder)
+            split_source_posts(bulk, ids)
+            extras, gap = add_completion_photos(bulk, ids)
+            org.bound = None
+            org.bind()
+            job = bulk.current['id']
+
+            def mutate(action, **fields):
+                return org.mutate(action, dict(fields, job=job, revision=org.state()['revision']))
+
+            def review():
+                return load_page(org, dict(job=job, breadth='started', include_queue=True))
+
+            mutate('save', name='Studio Run', ids=ids[12:15])
+            original = review()
+            target = original['destination']
+            fields = dict(target=target, session=original['session'], key=original['key'],
+                          finish_additions=True, keep_remaining=True)
+            mutate('approve_likely', ids=[gap], **fields)
+            self.assertEqual(org.sets()[target]['members'], ids[12:15] + [gap])
+            self.assertEqual(review()['total'], 0)
+            mutate('undo')
+            restored = review()
+            self.assertEqual({p['id'] for p in restored['photos']}, {p['id'] for p in original['photos']})
+            fields.update(session=restored['session'], key=restored['key'])
+            mutate('dismiss_likely', ids=[], **fields)
+            self.assertEqual(org.sets()[target]['members'], ids[12:15])
+            self.assertEqual(review()['total'], 0)
+
+            # A newly discovered candidate can reopen this Set. Old suggestions
+            # from the same upload are still available to another saved Set.
+            source = {'post:3':dict(bulk.current['source_catalog'][ids[12]]['sources']['post:3'])}
+            source['post:3'].pop('original_path')
+            fresh = add_post_extra(bulk, '76394705_17', source, (31, 28, 98))
+            org.bound = None
+            org.bind()
+            updated = review()
+            self.assertEqual([p['id'] for p in updated['photos']], [fresh])
+            mutate('save', name='Second Run', ids=extras[:2])
+            updated = review()
+            for offset in range(updated['total']):
+                row = load_page(org, dict(job=job, session=updated['session'], offset=offset))
+                offered = {p['id'] for p in row['photos']}
+                if row['destination'] == target:
+                    self.assertEqual(offered, {fresh})
+                else:
+                    self.assertIn(extras[2], offered)
+            self.assertEqual({entry['name'] for entry in updated['queue']}, {'Studio Run', 'Second Run'})
+
     def test_saved_held_shoot_keeps_its_review_status_when_approving_an_addition(self):
         with tempfile.TemporaryDirectory() as folder:
             _,bulk,org,ids=fixture(folder)

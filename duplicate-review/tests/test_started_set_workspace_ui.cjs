@@ -32,7 +32,7 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES + '/pl
   await page.locator('#startedSetAdditions').click();
   await review.getByRole('heading',{name:'Additions for my Sets'}).waitFor();await idle();
   assert.equal(await review.getByRole('combobox',{name:'Destination Set'}).inputValue(),set);
-  assert(await review.locator('.likely-footer .primary').isDisabled());
+  assert(await review.getByRole('button',{name:'Finish review',exact:true}).isEnabled());
   assert(await post.isVisible());
   await post.getByRole('combobox',{name:'Matching post'}).selectOption('forum:repost');
   const filter=review.getByRole('checkbox',{name:'Hide photos already in Sets'});
@@ -74,19 +74,27 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES + '/pl
   assert.equal(await page.locator('#grid .card[data-id="'+ids[12]+'"]').count(),0);
   assert(await page.locator('main .hide-assigned input:visible').isChecked());
   await page.locator('#startedSetAdditions').click();await idle();
-  await review.getByRole('button',{name:'Approve selected (1)',exact:true}).click();
+  await review.getByRole('button',{name:'Add 1 and finish',exact:true}).click();
   await page.waitForFunction(([set,gap])=>!busy&&data.sets.find(s=>s.id===set).members.includes(gap),[set,gap]);
   await page.reload();await idle();
   assert.deepEqual(new Set(await page.evaluate(id=>data.sets.find(g=>g.id===id).members,set)),new Set([...seeds,gap]));
   assert(await page.locator('main .hide-assigned input:visible').isChecked());
   await page.locator('main .hide-assigned input:visible').uncheck();await idle();
   await tile(ids[12]).waitFor();
+  await page.locator('#startedSetAdditions').click();
+  await review.getByText('No pending additions for your saved Sets.',{exact:false}).waitFor();
+  await review.getByRole('button',{name:'Undo last review'}).click();
+  await review.getByRole('button',{name:'Finish review',exact:true}).click();
+  await review.getByText('No pending additions for your saved Sets.',{exact:false}).waitFor();
+  await review.getByRole('button',{name:'Undo last review'}).click();
+  await review.getByRole('button',{name:'Finish review',exact:true}).waitFor();
+  await page.locator('#postsTab').click();await idle();
   // Enlarge the disposable Set so the second reference page contains real members.
-  await page.evaluate(async({ids,set})=>{
+  await page.evaluate(async({ids,set,gap})=>{
    const assigned=new Set(data.sets.flatMap(g=>g.members));
    const more=ids.filter(id=>!assigned.has(id)).slice(0,10);
-   await mutate('save',{target:set,name:'Studio Run',ids:more});
-  },{ids,set});
+   await mutate('save',{target:set,name:'Studio Run',ids:[...more,gap]});
+  },{ids,set,gap});
   await page.locator('#startedSetAdditions').click();await idle();
   const strip=review.locator('.set-members-strip');
   await strip.getByRole('button',{name:'Next photos',exact:true}).click();

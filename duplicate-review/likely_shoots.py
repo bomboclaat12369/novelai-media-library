@@ -133,8 +133,7 @@ class ShootFinder:
             seeds = [i for i in group['members'] if i in self.items and i not in excluded and i not in pending]
             if not seeds:
                 continue
-            hits = {i: hit for i, hit in self.additions({'members': seeds}).items()
-                    if not identities(self.items[i]) & holds.get(gid, set())}
+            hits = self.additions({'members': seeds}, skip_hashes=holds.get(gid, ()))
             if not hits:
                 continue
             members = list(hits)
@@ -149,12 +148,12 @@ class ShootFinder:
                              seeded_hits=hits, rule_version='started-set-additions-v1'))
         return rows
 
-    def additions(self, row, references=()):
+    def additions(self, row, references=(), *, skip_hashes=()):
         """Find optional photos from an upload, shared post positions, or two visual matches."""
         src = self.sources
         seeds = list(dict.fromkeys([*row['members'], *references]))
         members = set(seeds)
-        known = set().union(*(identities(self.items[i]) for i in members))
+        known = set(skip_hashes).union(*(identities(self.items[i]) for i in members))
         hits = {}
 
         def offer(ident, post, rank, reason, refs, upload=None):

@@ -15,6 +15,10 @@ from shoot_scene import RECIPE as SCENE_RECIPE, SceneEvidence
 from source_shoots import combine, source_matches
 
 
+# These per-Set photo decisions only affect the saved Set's additions queue.
+REVIEWED_ADDITIONS = 'started-set-reviewed:'
+
+
 def post_sequences(catalog, posts):
     return {p:original_sequence(catalog,p,g['ids']) for p,g in posts.items()
             if g.get('kind') in ('instagram','forum') and len(g['ids'])>MAX_POST}
@@ -37,8 +41,8 @@ def exclusions(organizer, groups, state, db, held_references=()):
     ignored = set(state.get('selection', [])) | organizer.discarded
     ignored.update(i for g in groups.values() for i in g.get('removed_members', []))
     ignored.update(i for g in groups.values() if g.get('under_review') for i in g['members'] if i not in held_references)
-    rejected = {row[0] for row in db.execute('SELECT id FROM rejected WHERE scope=? AND context NOT LIKE ?',
-                (organizer.scope, organizer_finish_shoot.PREFIX + '%'))}
+    rejected = {row[0] for row in db.execute('SELECT id FROM rejected WHERE scope=? AND context NOT LIKE ? AND context NOT LIKE ?',
+                (organizer.scope, organizer_finish_shoot.PREFIX + '%', REVIEWED_ADDITIONS + '%'))}
     parked = set().union(*organizer.parked.values()) if organizer.parked else set()
     deferred = {r[0] for r in db.execute("SELECT id FROM posts WHERE scope=? AND status='deferred'", (organizer.scope,))}
     queued = {r['id'] for r in organizer.individual_imports()
