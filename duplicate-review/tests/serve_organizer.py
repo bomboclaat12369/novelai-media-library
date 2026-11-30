@@ -48,6 +48,10 @@ with tempfile.TemporaryDirectory() as temp:
     if '--likely-sets' in sys.argv:
         from test_likely_sets import split_source_posts
         split_source_posts(bulk,ids)
+        if '--likely-additions' in sys.argv:
+            from test_likely_shoots import add_completion_photos
+            extras,gap=add_completion_photos(bulk,ids)
+            selection_info.update(extras=extras,gap=gap)
         if '--likely-post-details' in sys.argv:
             from test_likely_sets import add_post_extra, add_review_gallery
             add_post_extra(bulk)

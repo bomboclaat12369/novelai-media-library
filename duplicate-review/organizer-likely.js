@@ -55,6 +55,45 @@ likelyStyle.textContent = `
  .likely-merge-dialog ul{margin:8px 0;padding-inline-start:22px}
  .likely-merge-actions{display:flex;justify-content:flex-end;flex-wrap:wrap;gap:8px;margin-top:14px}
  .likely-photos .unavailable{color:var(--muted);font-size:.8em}
+ .likely-review-nav{display:flex;align-items:center;gap:4px;flex-wrap:wrap;margin:4px 0 8px}
+ .likely-review-nav button{padding:6px 10px;background:transparent;color:var(--muted)}
+ .likely-review-nav button[aria-pressed=true]{color:var(--text);background:var(--panel);border-color:var(--accent)}
+ .likely-additions{min-width:0;padding:8px 12px;background:var(--bg);border:1px solid var(--line);border-radius:8px}
+ .likely-additions h4{margin:6px 0 4px}.likely-additions .likely-tools{justify-content:space-between}
+ .likely-additions .likely-strip+.likely-strip{margin-top:10px}
+ .likely-additions .likely-photos{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,146px),1fr))}
+ .likely-additions .likely-photos img{height:clamp(110px,calc(var(--photo-size)*.72),225px);max-height:none}
+ .likely-additions .likely-enlarge{border-radius:4px}.likely-additions .likely-tools span{color:var(--muted)}
+ .likely-comparison:not([data-pane=additions])>.likely-additions,.likely-comparison[data-pane=additions]>.likely-post-browser{display:none}
+ .likely-comparison[data-pane=additions] .likely-suggestions .likely-photos{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,calc(var(--photo-size)*.72)),1fr))}
+ .likely-comparison[data-pane=additions] .likely-suggestions .likely-photos img{height:var(--photo-size);max-height:50dvh}
+ .likely-more-actions{display:none}.likely-secondary-actions{display:contents}
+ @media(min-width:960px) and (min-height:520px){
+  #likelyGroupsDialog .match-body:has(.likely-comparison[data-pane=additions]){display:flex;flex-direction:column;overflow:hidden}
+  .likely-comparison[data-pane=additions]{display:grid;grid-template-columns:minmax(0,1.12fr) minmax(0,1fr);gap:12px;min-height:0;flex:1}
+  .likely-comparison[data-pane=additions]>section{min-height:0;overflow:auto;overscroll-behavior:contain}
+ }
+ @media(max-width:959px),(max-height:519px){
+  .likely-comparison[data-pane=additions]>.likely-suggestions,.likely-comparison[data-pane=posts]>.likely-suggestions{display:none}
+  .likely-review-nav{position:sticky;top:0;z-index:2;background:var(--bg);padding:4px 0}
+ }
+ @media(max-width:640px){
+  #likelyGroupsDialog .likely-header{display:grid;grid-template-columns:minmax(0,1fr) auto auto}
+  .likely-header h2{grid-column:1/3;grid-row:1}.likely-header>button:last-child{grid-column:3;grid-row:1;justify-self:end}
+  .likely-header>select{grid-column:1;grid-row:2;width:100%;min-width:0}
+  .likely-header>button:not(:last-child){grid-row:2}
+  .likely-destination select{min-width:0;flex:1 1 40%}.likely-destination>input{order:1;flex:1 1 40%;min-width:80px}
+  .likely-destination .likely-size{order:2}
+  .likely-review-nav{flex-wrap:nowrap;gap:3px}.likely-review-nav button{flex:1;padding:7px 4px}
+  .likely-review-nav button,.likely-photos label{min-height:36px}
+  .likely-suggestions .likely-photos{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,calc(var(--photo-size)*.72)),1fr))}
+  .likely-suggestions .likely-photos img{height:var(--photo-size);max-height:42dvh}
+  #likelyGroupsDialog .likely-footer{position:relative}
+  .likely-footer .primary[data-destination]::after{content:attr(data-destination);display:block;max-width:39vw;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:.82em;font-weight:500}
+  .likely-more-actions{display:inline-block}.likely-footer .likely-status{width:100%;font-size:.8em}
+  .likely-secondary-actions{display:none}
+  .likely-footer:has(.likely-more-actions[aria-expanded=true]) .likely-secondary-actions{display:flex;position:absolute;bottom:100%;left:4px;z-index:3;flex-direction:column;gap:4px;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:6px}
+ }
  @media(min-width:960px) and (min-height:520px){
   #likelyGroupsDialog .match-body:has(.likely-post-browser[open]){display:flex;flex-direction:column;overflow:hidden}
   .likely-comparison:has(.likely-post-browser[open]){flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:10px}
@@ -114,7 +153,10 @@ async function openLikelyGroups(){
  const tier=el('select');tier.setAttribute('aria-label','Suggestion range');
  tier.add(new Option('Closest matches','closest'));tier.add(new Option('More from post order','broader'));
  tier.add(new Option('Finish partial Sets','partial'));
- tier.onchange=()=>task(async()=>{breadth=tier.value;session='';choices.clear();await load()});
+ async function switchList(value){
+  tier.value=breadth=value;session='';choices.clear();await load();
+ }
+ tier.onchange=()=>task(()=>switchList(tier.value));
  const heading=el('h2','Likely groups across posts');
  header.append(heading,tier,prev,next,close);
  prev.disabled=next.disabled=true;
@@ -204,8 +246,15 @@ async function openLikelyGroups(){
    footer.append(button('Undo last review',()=>task(async()=>{await mutate('undo');dirty=true;await restart()})));
   }
   if(!page.total){
-   status.textContent=breadth==='partial'?'No partial Sets with suggested photos.':'No pending cross-post groups.';
-   body.append(el('p',breadth==='closest'?'Choose More from post order to look for additional groups.':'Other unmatched photos are available in Review unmatched photos.'));
+   status.textContent=breadth==='partial'?'No partial Sets with suggested photos.':breadth==='broader'?'No pending cross-post groups.':'No pending groups in this list.';
+   const actions=el('div',undefined,'likely-tools');
+   if(breadth!=='partial')actions.append(button('Check approved Sets for missing photos',()=>task(()=>switchList('partial')),'primary'));
+   if(breadth==='closest')actions.append(button('Review more from post order',()=>task(()=>switchList('broader'))));
+   actions.append(button('Review unmatched photos',()=>task(async()=>{
+    if(dirty){await refresh();dirty=false}
+    likelyDialog.close();await reviewUnmatched();
+   })));
+   body.append(actions);
    return;
   }
   status.textContent='Group '+(index+1)+' of '+page.total+' · '+page.photos_left+' suggested photos left';
@@ -256,6 +305,7 @@ async function openLikelyGroups(){
    applyPendingSetDetails=values=>{
     state.details.set(target,values);
     if(!target){state.named=true;state.name=values.name;name.value=values.name}
+    showDestination();
    };
   }));
   const sizeLabel=el('label','Photo size','likely-size'),size=el('input');
@@ -269,8 +319,9 @@ async function openLikelyGroups(){
   const hint=discarding?'Check photos in either pane to send to Discard. You can restore them from Discarded.':
    state.splitting||page.remaining_group?'Check one shoot at a time. After saving, the remaining photos stay here.':
    'Check the photos that belong to this shoot. Your selection is saved when you approve.';
-  body.append(el('p',hint,'muted'));
+  if(discarding||state.splitting||page.remaining_group)body.append(el('p',hint,'muted'));
   if(page.source_reason)body.append(el('p',page.source_reason));
+  const nav=el('div',undefined,'likely-review-nav');nav.setAttribute('role','navigation');nav.setAttribute('aria-label','Group review views');body.append(nav);
   const comparison=el('div',undefined,'likely-comparison'), suggestions=el('section',undefined,'likely-suggestions');
   comparison.append(suggestions);body.append(comparison);
   const suggestionTools=el('div',undefined,'likely-tools');
@@ -281,7 +332,7 @@ async function openLikelyGroups(){
    }));
    split.title='Start with an empty selection and save each shoot separately.';
    if(page.photos.length>1&&!state.splitting)suggestionTools.append(split);
-   suggestionTools.append(button('Select suggested',()=>{for(const p of page.photos)state.selected.add(p.id);updateSelection()}),
+   suggestionTools.append(button('Select suggested',()=>{for(const id of eligible)state.selected.add(id);updateSelection()}),
     button('Clear selection',()=>{state.selected.clear();updateSelection()}));
   }
   suggestions.append(suggestionTools);
@@ -333,6 +384,45 @@ async function openLikelyGroups(){
     figure.prepend(band);
    }else if(photo.unavailable_reason)figure.append(el('small',photo.unavailable_reason,'unavailable'));
    return figure;
+  }
+  const additions=el('section',undefined,'likely-additions'), batches=[], selectButtons=[];
+  additions.setAttribute('aria-label','Possible additions');
+  const additionCount=(page.additions||[]).reduce((n,p)=>n+p.photos.length,0);
+  if(additionCount){
+   comparison.append(additions);
+   additions.append(el('h3','Possible additions'),el('small',discarding?'Check photos to discard.':'Check any photos to include when you approve.','muted'));
+   for(const post of page.additions){
+    const postHeading=el('div',undefined,'likely-tools');
+    postHeading.append(el('h4',post.label),button('View post',()=>openPost(post.post,post.photos[0].id),'small'));
+    additions.append(postHeading);
+    const start=batches.length;
+    let batch;
+    for(const p of post.photos){
+     if(!batch||batch.photos.length===12||batch.last+1!==p.source_position||batch.reason!==p.reason){
+      const strip=el('div',undefined,'likely-strip'),bar=el('div',undefined,'likely-tools'),grid=el('div',undefined,'likely-photos');
+      batch={photos:[],reason:p.reason,grid};batches.push(batch);
+      const current=batch;
+      current.note=el('span');bar.append(current.note);
+      if(!discarding){
+       current.toggle=selectPhotos(current.photos,post.label);
+       bar.append(current.toggle);
+      }
+      strip.append(bar,grid);additions.append(strip);
+     }
+     batch.photos.push(p);batch.last=p.source_position;
+     batch.grid.append(photoChoice(p,post.photos,post.post));
+    }
+    if(!discarding&&batches.length-start>1&&post.photos.length>3)
+     postHeading.append(selectPhotos(post.photos,post.label,true));
+   }
+  }
+  function selectPhotos(photos,label,wholePost=false){
+   const control=button('',()=>{
+    const remove=photos.every(p=>state.selected.has(p.id));
+    for(const p of photos){if(remove)state.selected.delete(p.id);else state.selected.add(p.id)}
+    updateSelection();
+   },'small');
+   selectButtons.push({control,photos,label,wholePost});return control;
   }
   const browser=el('details',undefined,'likely-post-browser'), postPicker=el('select');
   const controls=el('div',undefined,'likely-post-controls'), postStatus=el('span'), extraGrid=el('div',undefined,'likely-photos');
@@ -420,18 +510,34 @@ async function openLikelyGroups(){
    }catch(error){if(serial===request&&browser.isConnected){postStatus.textContent=error.message;displayed='';extraGrid.append(button('Retry',()=>showPost(at,focusId)))}}
   }
   function openPost(source,focusId){
-   state.postOrder='original';
-   postPicker.value=source;browser.open=true;
+   state.postOrder='original';delete state.postScroll;delete state.postOffset;state.anchor=focusId;
+   postPicker.value=source;setPane('posts');
    showPost(undefined,focusId);
    browser.querySelector('summary').scrollIntoView({block:'nearest'});postPicker.focus({preventScroll:true});
   }
   browser.ontoggle=()=>{
    state.browsing=browser.open;
+   if(browser.open)setPane('posts');else if(state.pane==='posts')setPane('group');
    if(browser.open&&!displayed)showPost(state.postOffset,state.anchor);
-   if(!browser.open){request++;displayed='';state.postOffset=undefined;state.postOrder='original'}
+   if(!browser.open){request++;displayed=''}
   };
   postPicker.onchange=()=>{state.postOrder='original';showPost()};
-  if(state.browsing)browser.open=true;
+  const viewButtons=new Map();
+  function viewButton(key,label){
+   const control=button(label,()=>{setPane(key);body.scrollTop=0},'small');
+   viewButtons.set(key,control);nav.append(control);
+  }
+  viewButton('group','Group ('+page.photos.length+')');
+  if(additionCount)viewButton('additions','Possible additions ('+additionCount+')');
+  if(posts.length)viewButton('posts','Matching posts ('+posts.length+')');
+  function setPane(key){
+   if(!viewButtons.has(key))key='group';
+   if(browser.open&&key!=='posts'&&currentPage){state.postScroll=browser.scrollTop;state.postOffset=currentPage.offset}
+   state.pane=key;comparison.dataset.pane=key;
+   for(const [value,control] of viewButtons)control.setAttribute('aria-pressed',String(value===key));
+   browser.open=key==='posts';
+  }
+  setPane(state.browsing?'posts':state.pane||(additionCount&&matchMedia('(min-width:960px) and (min-height:520px)').matches?'additions':'group'));
   function runDecision(action,hold=false){
    if(busy){if(!saving)status.textContent='Workbench is finishing the previous action. Try again in a moment.';return}
    return task(()=>decide(action,hold));
@@ -451,6 +557,21 @@ async function openLikelyGroups(){
   const sendDiscard=button('Send to Discard',()=>runDecision('discard_likely'),'primary');
   if(discarding)footer.append(cancelDiscard,sendDiscard);
   else footer.append(dismiss,discard,hold,approve);
+  const primary=discarding?sendDiscard:approve, secondary=el('div',undefined,'likely-secondary-actions');
+  for(const control of [...footer.querySelectorAll('button')])if(control!==primary)secondary.append(control);
+  const moreActions=button('More actions',()=>moreActions.setAttribute('aria-expanded',String(moreActions.getAttribute('aria-expanded')!=='true')),'small likely-more-actions');
+  moreActions.setAttribute('aria-expanded','false');footer.insertBefore(moreActions,primary);footer.insertBefore(secondary,primary);
+  function showDestination(){
+   if(discarding)return;
+   const label=state.details.get(state.target)?.name||data.sets.find(g=>g.id===state.target)?.name||state.name;
+   primary.dataset.destination=label||'New Set';primary.setAttribute('aria-description','Destination Set: '+primary.dataset.destination);
+  }
+  showDestination();name?.addEventListener('input',showDestination);
+  footer.onkeydown=event=>{
+   if(event.key==='Escape'&&moreActions.getAttribute('aria-expanded')==='true'){
+    event.preventDefault();event.stopPropagation();moreActions.setAttribute('aria-expanded','false');moreActions.focus();
+   }
+  };
   function updateSelection(){
    for(const check of comparison.querySelectorAll('input[type=checkbox]'))check.checked=!check.disabled&&(discarding?state.discards:state.selected).has(check.value);
    bulkSelect.disabled=!currentPage||!selectableIds?.length;
@@ -458,10 +579,21 @@ async function openLikelyGroups(){
    const allInPost=selectableIds?.length&&selectableIds.every(id=>state.selected.has(id));
    bulkSelect.textContent=allInPost?'Deselect entire post':'Select entire post';
    const count=state.selected.size;
+   for(const batch of batches){
+    const first=batch.photos[0].source_position;
+    batch.note.textContent='#'+first+(first===batch.last?'':'–'+batch.last)+' · '+batch.reason;
+   }
+   for(const {control,photos,label,wholePost} of selectButtons){
+    const all=photos.every(p=>state.selected.has(p.id));
+    control.textContent=(all?'Uncheck ':'Select ')+(wholePost?'all ':'')+photos.length+(wholePost?' additions':'');
+    const range=wholePost?'':' from #'+photos[0].source_position+'–'+photos[photos.length-1].source_position;
+    control.setAttribute('aria-label',control.textContent+range+' in '+label);
+   }
    const entireGroup=count===page.photos.length&&page.photos.every(photo=>state.selected.has(photo.id));
    approve.textContent=(entireGroup?'Approve group (':'Approve selected (')+count+')';
    hold.disabled=approve.disabled=count<(state.target?1:2);
    if(state.splitting)approve.textContent='Save Set ('+count+')';
+   approve.setAttribute('aria-label',approve.textContent);
    sendDiscard.textContent='Send to Discard ('+(state.discards?.size||0)+')';
    sendDiscard.disabled=!state.discards?.size;
   }

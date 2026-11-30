@@ -1,11 +1,7 @@
 {
   "schema": 1,
-  "id": "multiple-set-duos-2.9.46",
-  "components": [
-    "standalone",
-    "runtime",
-    "workbench"
-  ],
+  "id": "workbench-likely-group-additions-2.0.57",
+  "components": ["workbench"],
   "publish": true,
-  "workbench_notes": "Includes companion support for multiple independent Duo cards from the same Set."
+  "workbench_notes": "Review possible additions beside each likely group, check original posts, and approve the selected photos together. Likely groups also finds consecutive shoots inside large posts and can offer missing photos for an existing Set."
 }

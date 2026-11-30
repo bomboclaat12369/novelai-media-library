@@ -215,7 +215,13 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/play
     assert.equal(await rowLength(),4);
     await page.setViewportSize({width:430,height:760});
     assert(await dialog.evaluate(d=>d.scrollWidth<=d.clientWidth+2));
-    assert((await postBrowser.boundingBox()).y>(await suggestions.boundingBox()).y);
+    assert(await postBrowser.isVisible());
+    assert(!(await suggestions.isVisible()));
+    const views=dialog.getByRole('navigation',{name:'Group review views'});
+    await views.getByRole('button',{name:/^Group \(/}).click();
+    assert(await suggestions.isVisible());
+    await postResponse(()=>views.getByRole('button',{name:/^Matching posts/}).click());
+    assert(await postBrowser.isVisible());
     const priorMembers=await page.evaluate(()=>data.sets.find(s=>s.id==='library:existing').members);
     const combined=new Set([...priorMembers,...expectIds]);
     await bulk.click();
@@ -223,6 +229,7 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/play
     await page.waitForFunction(n=>data.sets.find(s=>s.id==='library:existing').members.length===n&&!busy,combined.size);
     const members=await page.evaluate(()=>data.sets.find(s=>s.id==='library:existing').members);
     assert.deepEqual(new Set(members),combined);
+    await dialog.getByRole('button',{name:'More actions'}).click();
     await dialog.getByRole('button',{name:'Undo last review'}).click();
     await page.waitForFunction(n=>data.sets.find(s=>s.id==='library:existing').members.length===n&&!busy,priorMembers.length);
     await picker.selectOption('');await page.waitForFunction(()=>!busy);
@@ -241,7 +248,9 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/play
     await mergeDialog.getByRole('button',{name:'Merge into '+survivor.name,exact:true}).click();
     await page.waitForFunction(n=>!busy&&data.sets.find(s=>s.id==='library:existing').members.length===n,finalMembers.size);
     assert.deepEqual(new Set(await page.evaluate(()=>data.sets.find(s=>s.id==='library:existing').members)),finalMembers);
-    await dialog.getByRole('button',{name:'Undo last review'}).click();
+    const undoReview=dialog.getByRole('button',{name:'Undo last review'});
+    if(!await undoReview.isVisible())await dialog.getByRole('button',{name:'More actions'}).click();
+    await undoReview.click();
     await page.waitForFunction(n=>!busy&&data.sets.find(s=>s.id==='library:existing').members.length===n,survivor.members.length);
     await page.setViewportSize({width:1400,height:900});
     const idle=()=>page.waitForFunction(()=>!busy);

@@ -1,0 +1,113 @@
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from likely_shoots import ShootFinder, eligible_additions
+from organizer_finish_shoot import SourceIndex
+from organizer_likely_sets import load_page
+from set_matching import WEIGHTS
+from test_likely_sets import add_post_extra, split_source_posts
+from test_organizer import fixture
+
+
+def add_completion_photos(bulk, ids):
+    catalog = bulk.current['source_catalog']
+    post = 'post:3'
+    for n, ident in enumerate(ids[12:15]):
+        origin = catalog[ident]['sources'][post]
+        origin['original_path'] = f'76394705_{n+1:02d}.jpg'
+        catalog[ident]['origins'] = [dict(origin)]
+    source = {post:dict(catalog[ids[12]]['sources'][post])}
+    source[post].pop('original_path')
+    extras = [add_post_extra(bulk, f'76394705_{n+4:02d}', source, (30, 110+n*15, 63))
+              for n in range(3)]
+    other = {'key':'forum:repost','kind':'forum','label':'Studio repost'}
+    for n, ident in enumerate((ids[12], ids[13])):
+        origin = dict(other, path=f'repost_{n*2+1}.jpg')
+        catalog[ident]['sources'][other['key']] = origin
+        catalog[ident]['origins'].append(origin)
+    gap = add_post_extra(bulk, 'repost_2', {other['key']:other}, (47, 97, 70))
+    return extras, gap
+
+
+class LikelyShootTests(unittest.TestCase):
+    def test_additions_respect_saved_copy_choices_and_queued_individuals(self):
+        ids = ('member', 'keeper', 'elsewhere', 'intentional', 'queued', 'alias', 'unrelated')
+        catalog = {i:{'sha':i} for i in ids}
+        catalog['alias']['copies'] = [{'sha':'queued'}]
+        catalog['unrelated']['sha'] = 'free'
+        placement = {'owner':'girl','library_id':'lib','instance':'local','digests_by_id':{'lib-photo':'keeper'},
+                     'set_ids_by_sha':{'keeper':{'other'},'free':set()}}
+        choice = {'library_id':'lib','library_instance':'local','action':'keep','target':'lib-photo','target_sha':'keeper'}
+        state = {'duplicate_choices':{'elsewhere':dict(choice,source_sha='elsewhere'),
+                                      'intentional':dict(choice,action='separate',source_sha='intentional')}}
+        organizer = SimpleNamespace(catalog=catalog,library_placement=placement,
+                                    individual_imports=lambda:[{'id':'queued'}])
+        free = eligible_additions(organizer,state,set(ids),{'group':{'members':['member']}})
+        self.assertEqual(free,{'intentional','unrelated'})
+
+    def test_source_additions_checked_once_across_posts_and_undo(self):
+        with tempfile.TemporaryDirectory() as folder:
+            engine, bulk, org, ids = fixture(folder)
+            split_source_posts(bulk, ids)
+            extras, gap = add_completion_photos(bulk, ids)
+            org.bound = None
+            org.bind()
+            body = {'job':bulk.current['id']}
+            page = load_page(org, body)
+            for offset in range(page['total']):
+                page = load_page(org, dict(body,session=page['session'],offset=offset))
+                if ids[12] in {p['id'] for p in page['photos']}:
+                    break
+            offered = {p['id']:p for source in page['additions'] for p in source['photos']}
+            self.assertTrue(all(offered[i]['reason'].startswith('Same upload as #') for i in extras))
+            self.assertEqual(offered[gap]['reason'], 'Between two group photos')
+            signed = dict(body,session=page['session'],key=page['key'])
+            post = load_page(org,dict(signed,source_post='forum:repost',post_context=True,focus_id=gap))
+            self.assertEqual(post['focus_id'],gap)
+            selected = [p['id'] for p in page['photos']] + [extras[0],gap]
+            before = org.sets()
+            org.mutate('approve_likely',dict(signed,revision=org.state().get('revision',0),ids=selected,
+                                             target='',name='Studio shoot',keep_remaining=True))
+            group = next(g for g in org.sets().values() if g['name']=='Studio Shoot')
+            self.assertEqual(set(group['members']),set(selected))
+            with org.db() as db:
+                event = json.loads(db.execute("SELECT payload FROM tracking_events WHERE kind='decision.approved_likely_group'").fetchone()[0])
+            self.assertEqual(event['addition_evidence'][gap]['post'],'forum:repost')
+            self.assertEqual(event['addition_evidence'][extras[0]]['upload_id'],'76394705')
+            self.assertEqual(set(event['manual_post_additions']),{extras[0],gap})
+            org.mutate('undo',dict(body,revision=org.state()['revision']))
+            self.assertEqual(org.sets(),before)
+
+    def test_single_post_stretch_inside_large_mixed_archive(self):
+        # Positions around a coherent run belong to other shoots. No global visual scan needed.
+        items, vectors = {}, {}
+        post = 'archive'
+        vector = np.zeros((3,768),np.float32)
+        vector[:,0] = np.sqrt(WEIGHTS)
+        members = [str(n) for n in range(1500,1540)]
+        for n in range(3000):
+            ident = str(n)
+            origin = dict(key=post,kind='forum',path=f'{n:04d}.jpg')
+            items[ident] = dict(id=ident,sha=ident,path=origin['path'],sources={post:origin},origins=[origin])
+            if ident in members:
+                vectors[ident] = vector.ravel()
+        source = SourceIndex(items,{post:{'kind':'forum','ids':list(items)}})
+        finder = ShootFinder(items,vectors,[],[],source,set(),set(items))
+        rows = finder.missed_groups([],{},set(),set(),{})
+        self.assertEqual([r['members'] for r in rows],[members])
+        self.assertEqual(finder.missed_groups([],{},set(),{rows[0]['key']},{}),[])
+        self.assertEqual(finder.missed_groups(rows,{},set(),set(),{}),[])
+        finder.free.difference_update(members[:2])
+        groups = {'saved':{'members':members[:2]}}
+        partial = finder.missed_groups([],groups,set(),set(),{'saved':{members[5]}},partial=True)
+        self.assertEqual(partial[0]['target'],'saved')
+        self.assertEqual(set(partial[0]['members']), set(members[2:])-{members[5]})
+        ignored = ShootFinder(items,vectors,[],[],source,{post},set(items))
+        self.assertEqual(ignored.missed_groups([],{},set(),set(),{}),[])

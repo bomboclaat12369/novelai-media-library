@@ -1,8 +1,10 @@
 """Review-only group sessions. All decisions use the Organizer's normal transaction."""
 import uuid
+from concurrent.futures import CancelledError
 
 import tracking
 from likely_sets import RULE, proposal_key, review_queue
+from likely_shoots import RULE as COMPLETION_RULE, ShootFinder, eligible_additions
 from organizer_auto_sets import live_memberships, matching_inputs, remaining
 from organizer_finish_shoot import blocked_hashes, dispositions
 from organizer_splits import pair_key, pending
@@ -41,6 +43,7 @@ class Review:
         self.breadth = breadth
         self.rows = []
         self.training = {}
+        self.seen_additions = {}
 
     def current(self, organizer, state):
         return (self.job == organizer.bound and self.scope == organizer.scope
@@ -64,7 +67,7 @@ def load_page(organizer, body):
             review = session(organizer, body, state)
             if 'source_post' in body:
                 return source_page(organizer, review, body, state)
-            return page(organizer, review, body)
+            return page(organizer, review, body, state)
         organizer.refresh_library_placement(force=True)
         breadth = body.get('breadth','closest')
         if breadth not in ('closest','broader','partial'):
@@ -82,9 +85,22 @@ def load_page(organizer, body):
                 excluded.update(members)
                 if saved['breadth'] == breadth:
                     unfinished.append(remainder(organizer, saved, members, breadth))
+            free = eligible_additions(organizer, state, available - excluded, groups)
+            decisions = dispositions(db, organizer.scope)
+            holds = {gid: blocked_hashes(g, decisions) for gid, g in groups.items()} if decisions else {}
+        sources = organizer.finish_shoots.source
+        matrix, vector_ids = organizer.matrix, organizer.vector_ids
     # All expensive comparisons run on a read-only snapshot outside the writer lock.
     review.rows, review.training = review_queue(review.items, review.vectors, groups, excluded, mixed,
                                                dismissed, review.breadth)
+    try:
+        source_index = sources.result()
+    except CancelledError:
+        raise ValueError('The collection changed while finding groups. Refresh to use the current photos.') from None
+    review.finder = ShootFinder(review.items, review.vectors, matrix, vector_ids, source_index, mixed, free)
+    if breadth in ('closest','partial'):
+        review.rows.extend(review.finder.missed_groups(review.rows, groups, excluded, dismissed, holds,
+                                                       partial=breadth == 'partial'))
     review.rows = unfinished + review.rows
     with organizer.lock, organizer.bulk.lock:
         organizer.bind()
@@ -93,12 +109,13 @@ def load_page(organizer, body):
         if len(organizer.likely_reviews) >= 4:
             del organizer.likely_reviews[next(iter(organizer.likely_reviews))]
         organizer.likely_reviews[review.token] = review
-        return page(organizer, review, body)
+        return page(organizer, review, body, state)
 
 
 def matching_posts(organizer, row):
     keys = list(row['posts'].values())
     keys.extend(row.get('matching_sources', ()))
+    keys.extend(hit['post'] for hit in row.get('addition_evidence', {}).values())
     for link in row['source_links']:
         keys.extend([link['source']] if 'source' in link else link.get('sources', []))
     return [key for key in dict.fromkeys(keys) if key in organizer.posts]
@@ -227,11 +244,12 @@ def source_page(organizer, review, body, state):
     focus = None
     if context and 'post_offset' not in body:
         requested = body.get('focus_id')
-        if requested in suggested and requested in included:
+        additions = [i for i, hit in row.get('addition_evidence', {}).items() if hit['post'] == source]
+        if requested in included and (requested in suggested or requested in additions):
             focus = requested
         else:
             candidates = [i for i in row['members'] if row['posts'].get(i) == source]
-            focus = next((i for i in [*candidates, *row['members'], *row['references']] if i in included), None)
+            focus = next((i for i in [*candidates, *row['members'], *row['references'], *additions] if i in included), None)
             if focus is None:
                 witnesses = {link['survivor_sha'] for link in row['source_links']
                              if source in link.get('sources', ()) and link.get('survivor_sha')}
@@ -289,7 +307,7 @@ def destination_group(organizer, groups, target):
     return group
 
 
-def page(organizer, review, body):
+def page(organizer, review, body, state):
     rows = review.rows
     offset = max(0, min(int(body.get('offset',0)), len(rows)-1))
     answer = {'session': review.token, 'total': len(rows), 'offset': offset,
@@ -303,8 +321,26 @@ def page(organizer, review, body):
     checked = body.get('checked_ids', [])
     if not isinstance(checked, list) or len(checked) > 15000 or any(not isinstance(i, str) for i in checked):
         raise ValueError('Choose valid checked photos.')
+    refs = row['references'] if chosen == row['target'] else destination.get('members', ())[:4]
+    confirmed = [i for i in row['references'] if destination and chosen == row['target'] and i in destination['members']]
+    hits = {} if row.get('parent_group') else review.finder.additions(row, confirmed)
+    seen = review.seen_additions.setdefault(row['key'], {})
+    for ident in checked:
+        if ident in seen and ident not in hits:
+            hits[ident] = seen[ident]
     with organizer.db() as db:
-        blocked = blocked_for_destination(organizer, db, destination, [*row['members'], *checked])
+        blocked = blocked_for_destination(organizer, db, destination, [*row['members'], *checked, *hits])
+        available = set()
+        if hits:
+            live, _, _, free = reviewable_photos(organizer, state, db)
+            available = eligible_additions(organizer, state, hits.keys() & free, live) - blocked
+    row['addition_evidence'] = {i: hit for i, hit in hits.items() if i in available}
+    seen.update(row['addition_evidence'])
+    additions = {}
+    for ident, hit in row['addition_evidence'].items():
+        source = hit['post']
+        additions.setdefault(source, []).append(dict(organizer.image(ident, refresh_placement=False),
+                source_position=hit['position'], display_name=organizer.original_name(ident, source), reason=hit['reason']))
     separate_name = ''
     if destination:
         from organizer import runtime_helpers
@@ -316,8 +352,7 @@ def page(organizer, review, body):
         key = row['posts'].get(ident)
         return dict(item, source_key=key, source_label=organizer.posts.get(key,{}).get('label',key),
                     source_position=row['positions'].get(ident), unavailable_reason=SHOOT_DECISION if ident in blocked else '')
-    refs = row['references'] if chosen == row['target'] else destination.get('members', ())[:4]
-    reason = ''
+    reason = row.get('run_reason', '')
     if row.get('partial_post') and chosen == row['target']:
         post = row['partial_post']
         label = organizer.posts.get(post, {}).get('label', post)
@@ -336,6 +371,9 @@ def page(organizer, review, body):
                   remaining_group=bool(row.get('parent_group')), separate_name=separate_name,
                   blocked_checked=sorted(blocked),
                   destination_set=destination if chosen and chosen not in groups else None,
+                  additions=[{'post':p, 'label':organizer.posts[p]['label'],
+                              'photos':sorted(photos, key=lambda item:item['source_position'])}
+                             for p, photos in additions.items()],
                   alternatives=row['alternatives'], source_reason=reason,
                   source_posts=[{'id': key, 'label': organizer.posts[key].get('label') or key}
                                 for key in matching_posts(organizer, row)],
@@ -387,6 +425,9 @@ def validate(organizer, action, body, state, db):
         retained = checked_photos(organizer, row, {'ids': body.get('retain_ids', [])}, mixed, available)
         return review, row, {'ids': ids, 'retained': retained}
     ids = checked_photos(organizer, row, body, mixed, available)
+    completion = set(ids) if row.get('run_reason') else set(ids).intersection(row.get('addition_evidence', {}))
+    if completion and eligible_additions(organizer, state, completion, groups) != completion:
+        raise ValueError('A suggested photo is already queued or assigned. Refresh the group to check the available photos.')
     target = str(body.get('target') or '')
     if not ids:
         raise ValueError('Select photos from this group.')
@@ -437,9 +478,13 @@ def record(organizer, db, review, row, action, selected, target=None):
     additions = {i: [p for p in matching_posts(organizer, row) if p in organizer.catalog[i].get('sources', {})]
                  for i in selected if i not in row['members']}
     identities.update(additions)
+    offered = row.get('addition_evidence', {})
+    identities.update(offered)
     post_choices = 'manual_post_discards' if action == 'discarded_likely' else 'manual_post_additions'
     evidence = {**row, post_choices: additions, 'rule': row.get('rule_version', RULE), 'breadth':review.breadth, 'analysis_recipe': review.recipe, 'ranking': review.training,
                 'inventory': organizer.bound[0], 'collection': organizer.collection_id,
                 'source_hashes': {i: organizer.catalog[i]['sha'] for i in identities},
                 'selected': list(selected), 'destination': target}
+    if offered:
+        evidence['addition_rule'] = COMPLETION_RULE
     tracking.journal().event(db, 'decision.'+action+'_group', organizer.scope, evidence)

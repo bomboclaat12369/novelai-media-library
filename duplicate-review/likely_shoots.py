@@ -1,0 +1,205 @@
+"""Review suggestions from the original post sequence, including single-post shoots."""
+from collections import defaultdict
+from itertools import groupby
+
+import numpy as np
+
+from likely_sets import identities, proposal_key
+from organizer_finish_shoot import MAX_UPLOAD_HINT, explicit_duplicate, independent
+from set_matching import channel_agreement, independent_photos, post_ids
+
+
+RULE = 'likely-shoot-completion-v1'
+
+
+def eligible_additions(organizer, state, available, groups):
+    """Existing assignments, duplicate decisions and individual queues take precedence."""
+    placement = organizer.library_placement or {}
+    queued = {r['id'] for r in organizer.individual_imports()}
+    reserved = set(placement.get('held_hashes') or ())
+    reserved.update(sha for sha, owners in (placement.get('set_ids_by_sha') or {}).items() if owners)
+    for ident in queued & organizer.catalog.keys():
+        reserved.update(identities(organizer.catalog[ident]))
+    for group in groups.values():
+        for ident in group['members']:
+            if ident in organizer.catalog:
+                reserved.update(identities(organizer.catalog[ident]))
+    choices = state.get('duplicate_choices', {})
+    free = set()
+    for ident in available - queued:
+        item = organizer.catalog[ident]
+        target, error = explicit_duplicate(item, choices, placement)
+        if not error and target not in reserved and not identities(item) & reserved:
+            free.add(ident)
+    return free
+
+
+class ShootFinder:
+    def __init__(self, items, vectors, matrix, vector_ids, sources, mixed, free):
+        self.items = items
+        self.vectors = vectors
+        self.matrix = matrix
+        self.vector_ids = vector_ids
+        self.sources = sources
+        self.free = free
+        self.posts = {p for p, order in sources.orders.items()
+                      if order and p not in mixed and p in post_ids(items[order[0]])}
+
+    def visual_runs(self, post):
+        """A change of upload or a break in appearance starts a fresh stretch."""
+        run = []
+        last_upload = None
+        for ident in self.sources.orders[post]:
+            upload = self.sources.uploads.get((post, ident))
+            vector = self.vectors.get(ident)
+            if run and (upload != last_upload or vector is None or
+                        not self.resembles(ident, run[0]) or not self.resembles(ident, run[-1])):
+                yield run, last_upload
+                run = []
+            if vector is not None and self.items[ident].get('media_type', 'image') == 'image' and not self.items[ident].get('quarantine_only'):
+                run.append(ident)
+            last_upload = upload
+        if run:
+            yield run, last_upload
+
+    def resembles(self, ident, reference):
+        return np.all(channel_agreement(self.vectors[ident], self.vectors[reference]) >= (.80, .67, .68))
+
+    def missed_groups(self, existing, groups, excluded, dismissed, holds, *, partial=False):
+        claimed = {i for row in existing for i in row['members']}
+        owners = defaultdict(set)
+        for gid, group in groups.items():
+            for ident in group['members']:
+                owners[ident].add(gid)
+        found = []
+        for post in sorted(self.posts, key=lambda p: (len(self.sources.orders[p]), p)):
+            for run, upload in self.visual_runs(post):
+                if (len(run) < (3 if upload else 4) or len(run) > MAX_UPLOAD_HINT
+                        or claimed.intersection(run) or not independent_photos(self.items, run)):
+                    continue
+                assigned = set().union(*(owners.get(i, ()) for i in run))
+                if len(assigned) > 1:
+                    continue
+                target = next(iter(assigned), None)
+                if partial and not target:
+                    continue
+                refs = [i for i in run if owners.get(i)]
+                if target:
+                    group = groups[target]
+                    unreviewed = set(group.get('auto_members', ())) - set(group.get('auto_reviewed', ()))
+                    refs = [i for i in refs if i not in excluded and i not in unreviewed]
+                    if len(refs) < 2 or group.get('under_review') or group.get('in_purgatory'):
+                        continue
+                members = [i for i in run if i in self.free and i not in excluded]
+                if target:
+                    members = [i for i in members if not identities(self.items[i]) & holds.get(target, set())]
+                proof = {}
+                if target and members:
+                    sampled = [refs[n] for n in np.linspace(0, len(refs)-1, min(8,len(refs)), dtype=int)]
+                    for i in members:
+                        witnesses = [r for r in sampled if self.resembles(i, r)]
+                        if len(witnesses) >= 2:
+                            proof[i] = [{'id': r, 'post': post} for r in witnesses[:3]]
+                    members = list(proof)
+                    refs = list(dict.fromkeys(w['id'] for votes in proof.values() for w in votes))
+                minimum = 3 if upload else 4
+                if len(members) < (1 if target else minimum):
+                    continue
+                # A hidden or assigned gap cannot substantiate a new shoot.
+                if not target and len(members) != len(run):
+                    continue
+                key = proposal_key(self.items, members, target)
+                if key in dismissed:
+                    continue
+                reason = 'Consecutive photos with matching appearance'
+                if upload:
+                    reason += ' and the same upload ID'
+                refs = refs[:4]
+                found.append(dict(key=key, members=members, target=target, references=refs,
+                                  posts=dict.fromkeys(members + refs, post), alternatives=[], source_links=[],
+                                  reference_evidence=proof,
+                                  positions={i: self.sources.positions[post][i]+1 for i in members + refs},
+                                  rule_version=RULE, run_reason=reason, upload_id=upload))
+                claimed.update(members)
+        return found
+
+    def additions(self, row, references=()):
+        """Find optional photos from an upload, shared post positions, or two visual matches."""
+        src = self.sources
+        seeds = list(dict.fromkeys([*row['members'], *references]))
+        members = set(seeds)
+        known = set().union(*(identities(self.items[i]) for i in members))
+        hits = {}
+
+        def offer(ident, post, rank, reason, refs, upload=None):
+            if ident not in self.free or ident in members or identities(self.items[ident]) & known:
+                return
+            if ident not in hits or rank > hits[ident]['rank']:
+                hits[ident] = dict(post=post, position=src.positions[post][ident]+1,
+                                   rank=rank, reason=reason, references=refs)
+                if upload:
+                    hits[ident]['upload_id'] = upload
+
+        def plausible(ident, refs):
+            # Check for contradictory appearance when evidence exists. A shared
+            # upload can still bring previously unindexed photos into review.
+            available = [r for r in refs if r in self.vectors]
+            return (ident not in self.vectors or not available or
+                    any(self.vectors[ident] @ self.vectors[r] >= .62 for r in available))
+
+        anchors = defaultdict(list)
+        for i in seeds:
+            for post in sorted(post_ids(self.items[i]) & self.posts):
+                anchors[post].append(i)
+        for post, refs in anchors.items():
+            order, pos = src.orders[post], src.positions[post]
+            for upload, same in groupby(sorted(refs, key=lambda i: src.uploads.get((post, i), '')),
+                                        key=lambda i: src.uploads.get((post, i))):
+                if upload:
+                    peers = src.series[post, upload]
+                    witnesses = list(same)
+                    if len(peers) <= MAX_UPLOAD_HINT:
+                        for ident in peers:
+                            if plausible(ident, witnesses):
+                                offer(ident, post, 3, f'Same upload as #{pos[witnesses[0]]+1}', witnesses, upload)
+            ordered = sorted(refs, key=pos.get)
+            for left, right in zip(ordered, ordered[1:]):
+                if pos[right] - pos[left] > 16:
+                    continue
+                shared = (post_ids(self.items[left]) & post_ids(self.items[right])) - {post}
+                for ident in order[pos[left]+1:pos[right]]:
+                    upload = src.uploads.get((post, ident))
+                    edge_uploads = {src.uploads.get((post, r)) for r in (left, right)}
+                    if upload and None not in edge_uploads and upload not in edge_uploads:
+                        continue
+                    if (shared and plausible(ident, (left, right))) or (ident in self.vectors and any(
+                            r in self.vectors and self.resembles(ident, r) for r in (left, right))):
+                        offer(ident, post, 2, 'Between two group photos', [left, right])
+            for ref in ordered:
+                if ref in self.vectors:
+                    for ident in order[max(0, pos[ref]-3):pos[ref]+4]:
+                        if ident in self.vectors and self.resembles(ident, ref):
+                            offer(ident, post, 1, 'Next to a similar group photo', [ref])
+
+        analyzed = [i for i in seeds if i in self.vectors]
+        sample = [analyzed[n] for n in np.linspace(0,len(analyzed)-1,min(16,len(analyzed)),dtype=int)]
+        refs = independent(self.items, sample, 8)
+        if len(refs) >= 2 and len(self.matrix):
+            scores = self.matrix @ np.stack([self.vectors[i] for i in refs]).T
+            second = np.partition(scores, -2, axis=1)[:, -2]
+            candidates = np.flatnonzero((second >= .83) & (scores.max(axis=1) >= .87))
+            visual_hits = 0
+            for ix in candidates[np.argsort(-second[candidates], kind='stable')]:
+                ident = self.vector_ids[ix]
+                if ident not in self.free or ident in hits or ident in members:
+                    continue
+                posts = post_ids(self.items[ident]) & self.posts
+                if posts and not identities(self.items[ident]) & known:
+                    post = min(posts, key=lambda p: (len(src.orders[p]), p))
+                    top = np.argsort(-scores[ix], kind='stable')[:2]
+                    offer(ident, post, 0, 'Resembles two group photos', [refs[n] for n in top])
+                    visual_hits += 1
+                    if visual_hits == 24:
+                        break
+        ranked = sorted(hits, key=lambda i: (-hits[i]['rank'], hits[i]['post'], hits[i]['position'], i))
+        return {i: hits[i] for i in independent(self.items, ranked, MAX_UPLOAD_HINT)}
