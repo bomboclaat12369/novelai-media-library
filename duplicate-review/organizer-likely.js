@@ -1,18 +1,45 @@
-// Each proposal stays local to this dialog until an explicit review decision.
-const likelyDialog = el('dialog');
-likelyDialog.id = 'likelyGroupsDialog';
-likelyDialog.setAttribute('aria-label','Likely groups across posts');
+// Checks belong to one proposal. Approval commits them through the existing review transaction.
+const likelyPanel = el('section');
+likelyPanel.id = 'likelyGroups';
+likelyPanel.setAttribute('aria-label','Likely groups across posts');
+const recentLikelyViews=new Map();
+let likelyViewerActions=null;
+function groupViewer(){
+ return $('viewer').dataset.matchReview==='1'&&likelyViewerActions;
+}
+const ordinaryToggle=toggle;
+toggle=function(photo){
+ const group=groupViewer();
+ if(!group)return ordinaryToggle(photo);
+ if(!busy&&photo){group.choose(photo.id);updateViewerSelection()}
+};
+const ordinaryViewerSelection=updateViewerSelection;
+updateViewerSelection=function(){
+ ordinaryViewerSelection();
+ const group=groupViewer();
+ if(!group)return;
+ const id=viewerIds[viewerAt], photo=group.state.known.get(id);
+ const selected=group.discarding?group.state.discards:group.state.selected;
+ $('viewerSelect').disabled=busy||!photo||(!group.discarding&&!!photo.unavailable_reason);
+ $('viewerSelect').textContent=selected.has(id)?'✓ Checked':'Check photo';
+ $('viewerReference').textContent=group.state.reference===id?'Clear reference':'Use for suggestions';
+};
+$('viewerReference').addEventListener('click',event=>{
+ const group=groupViewer();if(!group)return;
+ event.stopImmediatePropagation();group.pin(viewerIds[viewerAt]);updateViewerSelection();
+},true);
+$('viewer').addEventListener('close',()=>{delete $('viewer').dataset.matchReview});
 const likelyStyle = el('style');
 likelyStyle.textContent = `
- #likelyGroupsDialog{width:calc(100% - 16px);max-width:none;height:calc(100dvh - 16px);max-height:none;padding:0;--photo-size:230px}
- #likelyGroupsDialog[open]{display:flex;flex-direction:column}
- #likelyGroupsDialog h2,#likelyGroupsDialog h3{margin:0}
- #likelyGroupsDialog .match-body{flex:1;max-height:none;min-height:0;padding:8px 12px}
- #likelyGroupsDialog .match-body>p{margin:4px 0 8px}
+ #likelyGroups{--photo-size:230px}
+ #viewer[data-match-review] :is(#viewerMainPreset,#viewerEdit,#viewerStar,#viewerDiscard){display:none}
+ #likelyGroups h2,#likelyGroups h3{margin:0}
+ #likelyGroups .match-body{flex:1;max-height:none;min-height:0;padding:8px 12px}
+ #likelyGroups .match-body>p{margin:4px 0 8px}
  .likely-header,.likely-footer{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:7px 12px;flex:none}
  .likely-header{border-bottom:1px solid var(--line)}.likely-header h2{margin-right:auto!important}
  .likely-footer{border-top:1px solid var(--line)}.likely-footer .primary{margin-left:auto}
- #likelyGroupsDialog .likely-footer{padding-inline-end:max(5.5rem,calc(env(safe-area-inset-right) + 5rem))}
+ #likelyGroups .likely-footer{padding-inline-end:max(5.5rem,calc(env(safe-area-inset-right) + 5rem))}
  .likely-tools{display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin:4px 0}
  .likely-footer .likely-error{color:#ffb7aa;font-weight:600}
  .likely-membership button{padding:2px 5px;margin-inline-start:5px;color:inherit;border-color:#8abbd0}
@@ -69,7 +96,7 @@ likelyStyle.textContent = `
  .likely-comparison[data-pane=additions] .likely-suggestions .likely-photos img{height:var(--photo-size);max-height:50dvh}
  .likely-more-actions{display:none}.likely-secondary-actions{display:contents}
  @media(min-width:960px) and (min-height:520px){
-  #likelyGroupsDialog .match-body:has(.likely-comparison[data-pane=additions]){display:flex;flex-direction:column;overflow:hidden}
+  #likelyGroups .match-body:has(.likely-comparison[data-pane=additions]){display:flex;flex-direction:column;overflow:hidden}
   .likely-comparison[data-pane=additions]{display:grid;grid-template-columns:minmax(0,1.12fr) minmax(0,1fr);gap:12px;min-height:0;flex:1}
   .likely-comparison[data-pane=additions]>section{min-height:0;overflow:auto;overscroll-behavior:contain}
  }
@@ -78,7 +105,7 @@ likelyStyle.textContent = `
   .likely-review-nav{position:sticky;top:0;z-index:2;background:var(--bg);padding:4px 0}
  }
  @media(max-width:640px){
-  #likelyGroupsDialog .likely-header{display:grid;grid-template-columns:minmax(0,1fr) auto auto}
+  #likelyGroups .likely-header{display:grid;grid-template-columns:minmax(0,1fr) auto auto}
   .likely-header h2{grid-column:1/3;grid-row:1}.likely-header>button:last-child{grid-column:3;grid-row:1;justify-self:end}
   .likely-header>select{grid-column:1;grid-row:2;width:100%;min-width:0}
   .likely-header>button:not(:last-child){grid-row:2}
@@ -88,27 +115,27 @@ likelyStyle.textContent = `
   .likely-review-nav button,.likely-photos label{min-height:36px}
   .likely-suggestions .likely-photos{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,calc(var(--photo-size)*.72)),1fr))}
   .likely-suggestions .likely-photos img{height:var(--photo-size);max-height:42dvh}
-  #likelyGroupsDialog .likely-footer{position:relative}
+  #likelyGroups .likely-footer{position:relative}
   .likely-footer .primary[data-destination]::after{content:attr(data-destination);display:block;max-width:39vw;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:.82em;font-weight:500}
   .likely-more-actions{display:inline-block}.likely-footer .likely-status{width:100%;font-size:.8em}
   .likely-secondary-actions{display:none}
   .likely-footer:has(.likely-more-actions[aria-expanded=true]) .likely-secondary-actions{display:flex;position:absolute;bottom:100%;left:4px;z-index:3;flex-direction:column;gap:4px;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:6px}
  }
  @media(min-width:960px) and (min-height:520px){
-  #likelyGroupsDialog .match-body:has(.likely-post-browser[open]){display:flex;flex-direction:column;overflow:hidden}
+  #likelyGroups .match-body:has(.likely-post-browser[open]){display:flex;flex-direction:column;overflow:hidden}
   .likely-comparison:has(.likely-post-browser[open]){flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:10px}
   .likely-comparison:has(.likely-post-browser[open])>.likely-suggestions,.likely-comparison>.likely-post-browser[open]{overflow-y:auto;min-height:0;overscroll-behavior:contain}
   .likely-comparison>.likely-post-browser[open]{margin:0}
   .likely-post-browser[open] .likely-post-controls{position:sticky;top:0;z-index:1;background:var(--bg)}
  }
  @media(max-width:640px){
-  #likelyGroupsDialog{width:100%;height:100dvh;border-radius:0}
-  #likelyGroupsDialog .match-body,.likely-header,.likely-footer{padding:6px}
+  #likelyGroups{width:100%;height:100dvh;border-radius:0}
+  #likelyGroups .match-body,.likely-header,.likely-footer{padding:6px}
   .likely-header,.likely-footer{gap:4px}.likely-size{margin-inline-start:0}
  }
 `;
 document.head.append(likelyStyle);
-document.body.append(likelyDialog);
+
 
 function confirmMatchingPostMerge(plan){
  const dialog=el('dialog',undefined,'likely-merge-dialog');
@@ -140,38 +167,58 @@ function confirmMatchingPostMerge(plan){
  });
 }
 
-async function openLikelyGroups(){
- const job = data.job, choices = new Map();
- let session='', index=0, page=null, dirty=false, closed=false, breadth='closest', saving=false;
- matchDialog.close();
+async function openLikelyGroups(breadth='closest',at){
+ const job=data.job, scope=data.scope;
+ let closed=false, saving=false, dirty=false, serial=0, queueChanged=true, invalidateSide=()=>{}, sideControls=null;
+ function remember(){
+  if(page)recentLikelyViews.set(breadth,{job,scope,revision:pageRevision,session,index,choices});
+ }
+ function recalled(){
+  const saved=recentLikelyViews.get(breadth);
+  return saved?.job===job&&saved.scope===scope&&saved.revision===data.state.revision?saved:null;
+ }
+ matchWorkspace.mount(likelyPanel,()=>{
+  closed=true;++serial;invalidateSide();likelyViewerActions=null;likelyPanel.dispatchEvent(new Event('match-leave'));
+  remember();
+  if(dirty&&view&&job===data.job&&!matchWorkspace.active)refreshPost();
+ });
+ const resume=recalled();
+ let choices=resume?.choices||new Map();
+ let session=resume?.session||'', index=at??resume?.index??0, page=null,pageRevision=data.state.revision;
+ const range=el('div',undefined,'match-range');
+ range.append(el('label','Review list'));
  const header=el('div',undefined,'likely-header'), body=el('div',undefined,'match-body');
  const footer=el('div',undefined,'likely-footer'), status=el('p','Finding cross-post groups…','likely-status');
  status.setAttribute('role','status');
  const prev=button('Previous group',()=>task(()=>load(index-1)));
  const next=button('Next group',()=>task(()=>load(index+1)));
- const close=button('Close',()=>{if(!saving)likelyDialog.close()});
+ const browse=button('Groups',()=>matchWorkspace.browse(),'small match-mobile-nav');
+ const find=button('Find the rest',()=>matchWorkspace.side(true),'small match-mobile-related');
  const tier=el('select');tier.setAttribute('aria-label','Suggestion range');
  tier.add(new Option('Closest matches','closest'));tier.add(new Option('More from post order','broader'));
- tier.add(new Option('Finish partial Sets','partial'));
+ tier.add(new Option('Finish partial Sets','partial'));tier.add(new Option('Additions for my Sets','started'));
+ tier.value=breadth;range.firstChild.append(tier);
  async function switchList(value){
-  tier.value=breadth=value;session='';choices.clear();await load();
+  remember();tier.value=breadth=value;const saved=recalled();
+  choices=saved?.choices||new Map();session=saved?.session||'';queueChanged=true;page=null;
+  matchWorkspace.closeDrawer();await load(saved?.index||0);
  }
  tier.onchange=()=>task(()=>switchList(tier.value));
  const heading=el('h2','Likely groups across posts');
- header.append(heading,tier,prev,next,close);
+ header.append(browse,heading,prev,next,find);
  prev.disabled=next.disabled=true;
- likelyDialog.replaceChildren(header,body,footer);
+ likelyPanel.replaceChildren(header,body,footer);
+ matchWorkspace.setQueue([],0,()=>{},range);
  footer.append(status);
- likelyDialog.showModal();
  const protectSave=event=>{if(saving){event.preventDefault();event.returnValue=''}};
  window.addEventListener('beforeunload',protectSave);
- likelyDialog.oncancel=event=>{if(saving)event.preventDefault()};
+
  async function refreshPost(){
   if(data.job!==job||!view)return;
   try{const saved=captureSession();await open(currentKind,currentId,view.offset||0,false);await related();await restoreScroll(saved)}
   catch(error){toast(error.message)}
  }
- likelyDialog.onclose=async()=>{closed=true;window.removeEventListener('beforeunload',protectSave);if(dirty)await refreshPost()};
+ likelyPanel.addEventListener('match-leave',()=>window.removeEventListener('beforeunload',protectSave),{once:true});
  await saveDraft();
 
  function preview(photo,list,source,shootTarget,shootName){
@@ -179,6 +226,7 @@ async function openLikelyGroups(){
   $('viewer').finishShootLink={
    target:shootTarget,name:shootName,sources:new Map(list.map(item=>[item.id,source]))
   };
+  $('viewer').dataset.matchReview='1';
   viewerIds=list.map(p=>p.id);viewerAt=viewerIds.indexOf(photo.id);
   drawViewer();$('viewer').showModal();
  }
@@ -195,29 +243,33 @@ async function openLikelyGroups(){
   b.append(im);figure.append(b);return figure;
  }
  async function load(at=0, destination){
-  heading.textContent=breadth==='partial'?'Finish partial Sets':'Likely groups across posts';
-  likelyDialog.setAttribute('aria-label',heading.textContent);
+  const request=++serial;
+  invalidateSide();sideControls=null;likelyViewerActions=null;
+  matchWorkspace.right.replaceChildren();body.inert=true;
+  heading.textContent=breadth==='started'?'Additions for my Sets':breadth==='partial'?'Finish partial Sets':'Likely groups across posts';
+  likelyPanel.setAttribute('aria-label',heading.textContent);
   status.textContent=breadth==='partial'?'Looking for photos from the same post…':'Finding cross-post groups…';
   try{
    const checked=destination===undefined?undefined:choices.get(page?.key)?.selected;
-   const result=await api('likely-groups',{job,session,breadth,offset:at,...(destination===undefined?{}:{destination,checked_ids:[...(checked||[])]})});
-   if(closed||!likelyDialog.open)return;
-   session=result.session;index=result.offset;page=result;
+   const result=await api('likely-groups',{job,session,breadth,offset:at,include_queue:queueChanged,...(destination===undefined?{}:{destination,checked_ids:[...(checked||[])]})});
+   if(closed||request!==serial)return;
+   session=result.session;index=result.offset;page=result;pageRevision=data.state.revision;queueChanged=false;
+   matchWorkspace.setQueue(result.queue,index,load,range);
    if(page.destination_set?.id&&!data.sets.some(g=>g.id===page.destination_set.id))data.sets.push(page.destination_set);
    const saved=choices.get(page.key);
    if(destination===undefined&&saved&&saved.target!==page.destination){await load(index,saved.target);return}
    render();
   }catch(e){
-   if(closed)return;
+   if(closed||request!==serial)return;
    status.textContent=e.message;
    body.replaceChildren();footer.replaceChildren(status,button('Refresh groups',()=>task(restart)));
    prev.disabled=next.disabled=true;
-  }
+  }finally{if(!closed&&request===serial)body.inert=false}
  }
  async function restart(){
   await refresh();
-  if(data.job!==job){likelyDialog.close();return}
-  session='';choices.clear();await load();
+  if(data.job!==job){matchWorkspace.leave();return}
+  session='';queueChanged=true;choices.clear();await load();
  }
  async function analyze(){
   try{
@@ -235,6 +287,7 @@ async function openLikelyGroups(){
   }catch(e){status.textContent=e.message}
  }
  function render(){
+  invalidateSide();sideControls=null;likelyViewerActions=null;
   body.replaceChildren();body.scrollTop=0;footer.replaceChildren(status);
   status.classList.remove('likely-error');
   prev.disabled=!index;next.disabled=index+1>=page.total;
@@ -246,22 +299,24 @@ async function openLikelyGroups(){
    footer.append(button('Undo last review',()=>task(async()=>{await mutate('undo');dirty=true;await restart()})));
   }
   if(!page.total){
-   status.textContent=breadth==='partial'?'No partial Sets with suggested photos.':breadth==='broader'?'No pending cross-post groups.':'No pending groups in this list.';
+   matchWorkspace.right.replaceChildren();
+   status.textContent=breadth==='started'?'No pending additions for your saved Sets. Save a shoot in Posts, then check here for more photos.':breadth==='partial'?'No partial Sets with suggested photos.':breadth==='broader'?'No pending cross-post groups.':'No pending groups in this list.';
    const actions=el('div',undefined,'likely-tools');
    if(breadth!=='partial')actions.append(button('Check approved Sets for missing photos',()=>task(()=>switchList('partial')),'primary'));
    if(breadth==='closest')actions.append(button('Review more from post order',()=>task(()=>switchList('broader'))));
    actions.append(button('Review unmatched photos',()=>task(async()=>{
     if(dirty){await refresh();dirty=false}
-    likelyDialog.close();await reviewUnmatched();
+    await reviewUnmatched();
    })));
    body.append(actions);
    return;
   }
-  status.textContent='Group '+(index+1)+' of '+page.total+' · '+page.photos_left+' suggested photos left';
+  status.textContent=(breadth==='started'?'Set ':'Group ')+(index+1)+' of '+page.total+' · '+page.photos_left+' suggested photos left';
   const eligible=page.photos.filter(p=>!p.unavailable_reason).map(p=>p.id);
-  const state=choices.get(page.key)||{selected:new Set(eligible),target:page.destination,details:new Map()};
-  if(!state.selected)state.selected=new Set(state.splitting&&page.photos.length>2?[]:eligible);
+  const state=choices.get(page.key)||{selected:new Set(breadth==='started'?[]:eligible),target:page.destination,details:new Map()};
+  if(!state.selected)state.selected=new Set(breadth==='started'||state.splitting&&page.photos.length>2?[]:eligible);
   for(const id of page.blocked_checked||[])state.selected.delete(id);
+  state.known??=new Map();
   const discarding=!!state.discards;
   body.classList.toggle('likely-discarding',discarding);
   if(!state.named)state.name=page.new_name;
@@ -311,7 +366,7 @@ async function openLikelyGroups(){
   const sizeLabel=el('label','Photo size','likely-size'),size=el('input');
   size.type='range';size.min='150';size.max='420';size.step='10';
   size.value=localStorage.getItem('organizer-likely-photo-size')||'230';
-  const applySize=()=>likelyDialog.style.setProperty('--photo-size',size.value+'px');
+  const applySize=()=>likelyPanel.style.setProperty('--photo-size',size.value+'px');
   size.oninput=applySize;
   size.onchange=()=>localStorage.setItem('organizer-likely-photo-size',size.value);
   applySize();sizeLabel.append(size);destination.append(sizeLabel);
@@ -320,7 +375,7 @@ async function openLikelyGroups(){
    state.splitting||page.remaining_group?'Check one shoot at a time. After saving, the remaining photos stay here.':
    'Check the photos that belong to this shoot. Your selection is saved when you approve.';
   if(discarding||state.splitting||page.remaining_group)body.append(el('p',hint,'muted'));
-  if(page.source_reason)body.append(el('p',page.source_reason));
+
   const nav=el('div',undefined,'likely-review-nav');nav.setAttribute('role','navigation');nav.setAttribute('aria-label','Group review views');body.append(nav);
   const comparison=el('div',undefined,'likely-comparison'), suggestions=el('section',undefined,'likely-suggestions');
   comparison.append(suggestions);body.append(comparison);
@@ -358,21 +413,31 @@ async function openLikelyGroups(){
    })));
    suggestions.append(refTools);
    const refs=el('div',undefined,'match-examples likely-photos');
-   for(const photo of page.references)refs.append(photoFigure(photo,page.references,'',state.target,state.name));
+   if(!hideAssigned)for(const photo of page.references)refs.append(photoFigure(photo,page.references,'',state.target,state.name));
    suggestions.append(refs);
   }
   function photoChoice(photo,list,source=''){
+   state.known.set(photo.id,{...state.known.get(photo.id),...photo});
    const figure=photoFigure(photo,list,source,state.target,state.name), check=el('input');
    const selected=discarding?state.discards:state.selected;
    check.type='checkbox';check.value=photo.id;check.checked=selected.has(photo.id);check.disabled=!discarding&&!!photo.unavailable_reason;
    const caption=el('label'), text=el('span',(photo.suggested?'Suggested · ':'')+(photo.source_position?'#'+photo.source_position+' · ':'')+(photo.display_name||photo.name));
    text.title=photo.display_name||photo.name;caption.append(check,text);
    check.setAttribute('aria-label',(discarding?'Discard ':'Include ')+photo.name);
+   let rangeClick=false;
+   check.onclick=event=>{rangeClick=event.shiftKey};
    check.onchange=()=>{
-    if(check.checked)selected.add(photo.id);else selected.delete(photo.id);
+    const start=list.findIndex(p=>p.id===state.rangeStart),end=list.indexOf(photo);
+    const range=rangeClick&&start>=0?list.slice(Math.min(start,end),Math.max(start,end)+1):[photo];
+    for(const item of range)if(discarding||!item.unavailable_reason){if(check.checked)selected.add(item.id);else selected.delete(item.id)}
+    state.rangeStart=photo.id;rangeClick=false;
     updateSelection();
    };
-   figure.append(caption);
+   const foot=el('div',undefined,'match-card-tools');
+   const pin=button('◎',()=>sideControls?.reference(photo.id),'small quiet match-reference');pin.dataset.photo=photo.id;
+   pin.setAttribute('aria-label','Use '+photo.name+' for suggestions');pin.title='Use this photo for suggestions';
+   pin.setAttribute('aria-pressed',String(state.reference===photo.id));foot.append(caption,pin);figure.append(foot);
+   if(photo.reason)figure.append(el('small',photo.reason,'muted'));
    if(photo.set_names?.length){
     figure.classList.add('assigned');
     const band=el('div','In '+photo.set_names.join(', '),'likely-membership');
@@ -426,7 +491,8 @@ async function openLikelyGroups(){
   }
   const browser=el('details',undefined,'likely-post-browser'), postPicker=el('select');
   const controls=el('div',undefined,'likely-post-controls'), postStatus=el('span'), extraGrid=el('div',undefined,'likely-photos');
-  const posts=page.source_posts||[], groupKey=page.key;
+  const posts=[...(page.source_posts||[])], groupKey=page.key;
+  for(const p of state.extraPosts||[])if(!posts.some(v=>v.id===p.id))posts.push(p);
   let request=0, displayed='', currentPage=null, selectableIds=null;
   postPicker.setAttribute('aria-label','Matching post');
   for(const post of posts)postPicker.add(new Option(post.label,post.id));
@@ -471,7 +537,26 @@ async function openLikelyGroups(){
   columns.oninput=applyColumns;
   columns.onchange=()=>localStorage.setItem('organizer-likely-post-columns',columns.value);
   applyColumns();columnsLabel.append(columns,columnCount);
-  postStatus.setAttribute('role','status');controls.append(postPicker,finish,similar,bulkSelect,merge,columnsLabel,back,more,postStatus);
+  const postTools=el('details',undefined,'match-post-tools'), toolsList=el('div');
+  postTools.append(el('summary','Post tools'),toolsList);toolsList.append(similar,bulkSelect,merge,columnsLabel,finish);
+  postTools.addEventListener('click',e=>{if(e.target.closest('button'))postTools.open=false});
+  postTools.onkeydown=e=>{if(e.key==='Escape'){postTools.open=false;postTools.querySelector('summary').focus()}};
+  postTools.onfocusout=e=>{if(e.relatedTarget&&!postTools.contains(e.relatedTarget))postTools.open=false};
+  comparison.onpointerdown=e=>{if(!postTools.contains(e.target))postTools.open=false};
+  const nextPost=button('Next post',()=>{
+   const next=(postPicker.selectedIndex+1)%posts.length;postPicker.selectedIndex=next;postPicker.onchange();
+  },'small');
+  nextPost.hidden=posts.length<2;
+  const filter=hideAssignedControl(()=>{
+   if(currentPage){
+    const top=controls.getBoundingClientRect().bottom;
+    const first=[...extraGrid.querySelectorAll('figure')].find(f=>f.getBoundingClientRect().bottom>top);
+    state.anchor=first?.querySelector('input')?.value||currentPage.photos[0]?.id;
+    state.preservePosition=!!state.anchor;state.postOffset=undefined;delete state.postScroll;
+   }
+   render();
+  });
+  postStatus.setAttribute('role','status');controls.append(postPicker,nextPost,postTools,postStatus,back,more);
   if(discarding){bulkSelect.hidden=true;merge.hidden=true}
   browser.append(el('summary','Browse matching posts'),controls,extraGrid);
   if(posts.length)comparison.append(browser);
@@ -485,12 +570,21 @@ async function openLikelyGroups(){
    extraGrid.replaceChildren();postStatus.textContent='Loading photos…';
    try{
     const result=await api('likely-groups',{job,session,key:groupKey,source_post:source,destination:state.target,
-     post_context:true,focus_id:focusId,post_offset:at,post_order:state.postOrder||'original',include_selectable:selectableIds===null});
+     post_context:true,hide_assigned:hideAssigned,preserve_position:!!state.preservePosition,focus_id:focusId,post_offset:at,post_order:state.postOrder||'original',include_selectable:selectableIds===null});
     if(serial!==request||!browser.isConnected||closed)return;
     if(result.selectable_ids)selectableIds=result.selectable_ids;
-    currentPage=result;state.postOffset=at===undefined?undefined:result.offset;
-    postStatus.textContent=result.total?(result.offset+1)+'–'+(result.offset+result.photos.length)+' of '+result.total+' photos':'No photos in this post.';
-    if(at===undefined&&focusId&&result.focus_id!==focusId)postStatus.textContent+=' · Requested photo unavailable';
+    delete state.preservePosition;currentPage=result;state.postOffset=at===undefined?undefined:result.offset;
+    state.visited??=new Set();state.visited.add(source);
+    for(const option of postPicker.options){
+     const post=posts.find(p=>p.id===option.value);
+     option.textContent=(state.visited.has(option.value)?'✓ ':'')+post.label;
+    }
+    back.hidden=more.hidden=result.total<=result.limit;
+    postStatus.textContent=result.total?'Page '+(1+Math.floor(result.offset/result.limit))+' of '+Math.ceil(result.total/result.limit)+' · '+(result.offset+1)+'–'+(result.offset+result.photos.length)+' of '+result.total+' photos':'No photos in this post.';
+    if(result.total)postStatus.textContent+=' · '+(state.postOrder==='similar'?'Grouped by similarity':'Original post order');
+    if(result.hidden_assigned)postStatus.textContent+=' · '+result.hidden_assigned+' hidden in Sets';
+    if(posts.length>1)nextPost.title=state.visited.size+' of '+posts.length+' matching posts viewed';
+    if(at===undefined&&focusId&&result.focus_id!==focusId&&!result.hidden_assigned)postStatus.textContent+=' · Requested photo unavailable';
     else if(at===undefined&&result.total&&!result.focus_id)postStatus.textContent+=' · No visible match in this post';
     if(at===undefined)state.anchor=result.focus_id;
     back.disabled=!result.offset;more.disabled=result.offset+result.limit>=result.total;
@@ -502,22 +596,30 @@ async function openLikelyGroups(){
      postStatus.textContent+=' · Located #'+photo.source_position;
      requestAnimationFrame(()=>{
       if(serial!==request||!browser.open||!figure.isConnected||closed)return;
-      figure.scrollIntoView({block:'center',inline:'nearest'});figure.focus({preventScroll:true});
+      const frame=browser.getBoundingClientRect(), tile=figure.getBoundingClientRect(), tools=controls.offsetHeight;
+      if(tile.top<frame.top+tools||tile.bottom>frame.bottom)
+       browser.scrollTop+=tile.top-frame.top-tools-Math.max(0,(frame.height-tools-tile.height)/2);
+      figure.focus({preventScroll:true});
      });
     }
     if(state.postScroll!=null){browser.scrollTop=state.postScroll;delete state.postScroll}
     updateSelection();
    }catch(error){if(serial===request&&browser.isConnected){postStatus.textContent=error.message;displayed='';extraGrid.append(button('Retry',()=>showPost(at,focusId)))}}
   }
-  function openPost(source,focusId){
+  function openPost(source,focusId,label){
+   if(!posts.some(p=>p.id===source)){
+    const p={id:source,label:label||source};posts.push(p);(state.extraPosts??=[]).push(p);postPicker.add(new Option(p.label,source));
+   }
+   nextPost.hidden=posts.length<2;viewButtons.get('posts').textContent='Matching posts ('+posts.length+')';
+   matchWorkspace.side(false);
    state.postOrder='original';delete state.postScroll;delete state.postOffset;state.anchor=focusId;
    postPicker.value=source;setPane('posts');
    showPost(undefined,focusId);
-   browser.querySelector('summary').scrollIntoView({block:'nearest'});postPicker.focus({preventScroll:true});
+   postPicker.focus({preventScroll:true});
   }
   browser.ontoggle=()=>{
    state.browsing=browser.open;
-   if(browser.open)setPane('posts');else if(state.pane==='posts')setPane('group');
+   if(browser.open&&state.pane!=='posts')setPane('posts');
    if(browser.open&&!displayed)showPost(state.postOffset,state.anchor);
    if(!browser.open){request++;displayed=''}
   };
@@ -527,17 +629,54 @@ async function openLikelyGroups(){
    const control=button(label,()=>{setPane(key);body.scrollTop=0},'small');
    viewButtons.set(key,control);nav.append(control);
   }
+  if(posts.length)viewButton('posts','Matching posts ('+posts.length+')');
   viewButton('group','Group ('+page.photos.length+')');
   if(additionCount)viewButton('additions','Possible additions ('+additionCount+')');
-  if(posts.length)viewButton('posts','Matching posts ('+posts.length+')');
+  const checkedPane=el('section',undefined,'likely-checked'), checkedGrid=el('div',undefined,'likely-photos');
+  checkedPane.append(checkedGrid);comparison.append(checkedPane);
+  viewButton('checked','Checked ('+state.selected.size+')');
+  nav.append(filter);
+  const checkedPages=el('div',undefined,'likely-tools');checkedPane.prepend(checkedPages);
+  let checkedRequest=0;
+  async function drawChecked(){
+   const serial=++checkedRequest;
+   if(state.pane!=='checked')return;
+   const ids=[...(discarding?state.discards:state.selected)];
+   state.checkedOffset=Math.min(state.checkedOffset||0,Math.floor(Math.max(0,ids.length-1)/60)*60);
+   const at=state.checkedOffset, slice=ids.slice(at,at+60);
+   checkedPages.replaceChildren();
+   if(ids.length>60){
+    for(const [label,to] of [['Previous checked',at-60],['Next checked',at+60]]){
+     const b=button(label,()=>{state.checkedOffset=to;drawChecked();checkedPane.scrollTop=0},'small');
+     b.disabled=to<0||to>=ids.length;checkedPages.append(b);
+    }
+    checkedPages.append(el('span',(at+1)+'–'+(at+slice.length)+' of '+ids.length));
+   }
+   const missing=slice.filter(id=>!state.known.has(id));
+   if(missing.length){
+    checkedGrid.replaceChildren(el('p','Loading checked photos…','muted'));
+    try{
+     const result=await api('selection-images',{job,scope,ids:missing});
+     if(serial!==checkedRequest||!checkedGrid.isConnected)return;
+     for(const photo of result.images)if(!state.known.has(photo.id))state.known.set(photo.id,photo);
+    }catch(error){
+     if(serial===checkedRequest&&checkedGrid.isConnected)checkedGrid.replaceChildren(el('p',error.message),button('Retry',drawChecked));
+     return;
+    }
+   }
+   const photos=slice.map(id=>state.known.get(id)).filter(Boolean);
+   checkedGrid.replaceChildren(...photos.map(p=>photoChoice(p,photos,p.source_key)));
+   if(!ids.length)checkedGrid.append(el('p','No photos checked.','muted'));
+   if(photos.length<slice.length)checkedGrid.append(el('p','Some checked photos are no longer available. Refresh groups to update this review.','muted'));
+  }
   function setPane(key){
    if(!viewButtons.has(key))key='group';
    if(browser.open&&key!=='posts'&&currentPage){state.postScroll=browser.scrollTop;state.postOffset=currentPage.offset}
    state.pane=key;comparison.dataset.pane=key;
    for(const [value,control] of viewButtons)control.setAttribute('aria-pressed',String(value===key));
-   browser.open=key==='posts';
+   browser.open=key==='posts';drawChecked();
   }
-  setPane(state.browsing?'posts':state.pane||(additionCount&&matchMedia('(min-width:960px) and (min-height:520px)').matches?'additions':'group'));
+  setPane(state.pane||(posts.length?'posts':'group'));
   function runDecision(action,hold=false){
    if(busy){if(!saving)status.textContent='Workbench is finishing the previous action. Try again in a moment.';return}
    return task(()=>decide(action,hold));
@@ -548,7 +687,7 @@ async function openLikelyGroups(){
   hold.title='Save the checked photos to this Set under review.';
   function discardMode(on){
    if(currentPage){state.postOffset=currentPage.offset;state.postScroll=browser.scrollTop}
-   const scroll=body.scrollTop, within=suggestions.scrollTop;
+    const scroll=body.scrollTop, within=suggestions.scrollTop;
    if(on)state.discards=new Set();else delete state.discards;
    render();body.scrollTop=scroll;body.querySelector('.likely-suggestions').scrollTop=within;
   }
@@ -573,12 +712,14 @@ async function openLikelyGroups(){
    }
   };
   function updateSelection(){
-   for(const check of comparison.querySelectorAll('input[type=checkbox]'))check.checked=!check.disabled&&(discarding?state.discards:state.selected).has(check.value);
+   for(const check of [...comparison.querySelectorAll('input[type=checkbox]'),...matchWorkspace.right.querySelectorAll('.match-photo input[type=checkbox]')])check.checked=!check.disabled&&(discarding?state.discards:state.selected).has(check.value);
    bulkSelect.disabled=!currentPage||!selectableIds?.length;
-   merge.disabled=!currentPage;
+   merge.disabled=!currentPage||hideAssigned;
+   if(hideAssigned)merge.title='Show photos already in Sets to merge the whole post.';
    const allInPost=selectableIds?.length&&selectableIds.every(id=>state.selected.has(id));
    bulkSelect.textContent=allInPost?'Deselect entire post':'Select entire post';
    const count=state.selected.size;
+   viewButtons.get('checked').textContent='Checked ('+(discarding?state.discards.size:count)+')';drawChecked();sideControls?.schedule();
    for(const batch of batches){
     const first=batch.photos[0].source_position;
     batch.note.textContent='#'+first+(first===batch.last?'':'–'+batch.last)+' · '+batch.reason;
@@ -597,13 +738,24 @@ async function openLikelyGroups(){
    sendDiscard.textContent='Send to Discard ('+(state.discards?.size||0)+')';
    sendDiscard.disabled=!state.discards?.size;
   }
+  sideControls=groupRelatedPanel({request:{job,scope,session,key:groupKey},state,current:()=>!closed&&comparison.isConnected,
+   tile:(photo,list)=>{
+    const tile=photoChoice(photo,list,photo.source_key);
+    if(photo.source_key)tile.append(button('View post',()=>openPost(photo.source_key,photo.id,photo.source_label),'small likely-source'));
+    return tile;
+   },preview:(p,list)=>photoFigure(p,list,'',state.target,state.name),useSet:chooseTarget,openPost});
+  invalidateSide=sideControls.dispose;
+  likelyViewerActions={state,choose:id=>{
+   const p=state.known.get(id);if(!p||(!discarding&&p.unavailable_reason))return;
+   const set=discarding?state.discards:state.selected;if(set.has(id))set.delete(id);else set.add(id);updateSelection();
+  },pin:id=>sideControls.reference(id),discarding};
   updateSelection();
   const explanation=el('details'),cal=page.training;
   explanation.append(el('summary','How suggestions are ranked'));
-  const wording=breadth==='partial'?'Suggestions come from a single post with photos already in the same Set. Each suggested photo has at least two visual matches in that Set.':cal.adapted?'Workbench tuned outfit and setting weights using confirmed Sets. On '+cal.held_out_sets+
+  const wording=breadth==='started'?'These additions share an upload, nearby post positions, or visual evidence with photos already in this Set. Check the photos you want to add.':breadth==='partial'?'Suggestions come from a single post with photos already in the same Set. Each suggested photo has at least two visual matches in that Set.':cal.adapted?'Workbench tuned outfit and setting weights using confirmed Sets. On '+cal.held_out_sets+
    ' separate Sets, the first cross-post reference matched the shoot '+Math.round(100*cal.baseline)+'% before tuning and '+
    Math.round(100*cal.candidate)+'% after tuning, averaged per Set.':'Workbench is using the standard outfit and setting weights. It checks possible adjustments using confirmed Sets from different posts.';
-  explanation.append(el('p',wording));suggestions.append(explanation);
+  explanation.append(el('p',wording));if(page.source_reason)explanation.append(el('p',page.source_reason));suggestions.append(explanation);
   async function mergePost(){
    const serial=request, payload={session,key:groupKey,source_post:postPicker.value,ids:[...state.selected],
     target:state.target,name:state.name,set_details:state.details.get(state.target)};
@@ -617,7 +769,7 @@ async function openLikelyGroups(){
     const hold=await confirmMatchingPostMerge(plan);
     if(hold===null)return;
     await mutate('merge_likely_post',{...payload,stamp:plan.stamp,hold_for_review:hold});
-    dirty=true;choices.delete(groupKey);
+    dirty=true;queueChanged=true;choices.delete(groupKey);
     for(const [key,saved] of choices){
      if(saved.target&&!data.sets.some(g=>g.id===saved.target&&!g.in_purgatory))choices.delete(key);
     }
@@ -646,7 +798,7 @@ async function openLikelyGroups(){
      destination_anchor:state.destinationAnchor,
      retain_ids:discarding?[...state.selected].filter(i=>!state.discards.has(i)):undefined});
     if(!result)return;
-    dirty=true;choices.delete(key);
+    dirty=true;queueChanged=true;choices.delete(key);
     const left=result.likely_result?.remaining_key;
     if(left){
      if(discarding){
@@ -656,7 +808,7 @@ async function openLikelyGroups(){
       if(currentPage){state.postOffset=currentPage.offset;state.postScroll=browser.scrollTop}
       choices.set(left,state);
      }else{
-      choices.set(left,{selected:null,target:'',details:new Map(),splitting:state.splitting,
+      choices.set(left,{selected:null,target:breadth==='started'?state.target:'',details:new Map(),splitting:state.splitting,
        post:state.post,postOrder:state.postOrder,browsing:state.browsing,postOffset:currentPage?.offset});
      }
     }
@@ -674,5 +826,5 @@ async function openLikelyGroups(){
    }finally{saving=false;body.inert=header.inert=false;for(const b of buttons)b.disabled=false}
   }
  }
- await load();
+ await load(index);
 }

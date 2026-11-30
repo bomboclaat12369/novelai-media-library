@@ -173,6 +173,26 @@ class ReviewTests(unittest.TestCase):
             if predicate(page):return page
         self.fail('Expected a reviewable group')
 
+    def test_related_visual_pick_from_another_post_requires_an_offered_photo(self):
+        outside = {'forum:outside': {'kind':'forum','label':'Another shoot','key':'forum:outside'}}
+        extra = add_post_extra(self.bulk, 'Independent photo', outside)
+        self.org.bind()
+        row = self.find(lambda r: not r['destination'])
+        selection = [row['photos'][0]['id'], extra]
+        args = dict(session=row['session'], key=row['key'])
+        with self.assertRaisesRegex(ValueError, 'matching posts'):
+            self.act('approve_likely', **args, ids=selection, name='Chosen')
+        self.org.scores = lambda refs: {extra:.95}
+        response = self.get(**args, related=True, ids=selection[:1], suggestion_reference=selection[0])
+        pick = next(i for i in response['images'] if i['id']==extra)
+        self.assertEqual((pick['source_key'], pick['reason'], pick['unavailable_reason']), ('forum:outside','Visually similar',''))
+        self.act('approve_likely', **args, ids=selection, name='Chosen')
+        self.assertEqual(self.org.sets()[self.org.state()['undo']['id']]['members'],selection)
+        with self.org.db() as db:
+            event=json.loads(db.execute("SELECT payload FROM tracking_events WHERE kind='decision.approved_likely_group' ORDER BY seq DESC LIMIT 1").fetchone()[0])
+        self.assertEqual(event['visual_suggestions_selected'][extra]['source'],'forum:outside')
+        self.assertEqual(event['manual_post_additions'][extra],['forum:outside'])
+
     def test_open_matching_post_locates_suggestions_in_a_large_original_sequence(self):
         group = self.find(lambda g: not g['destination'] and len(g['photos']) > len({p['source_key'] for p in g['photos']}))
         posts = [p['source_key'] for p in group['photos']]

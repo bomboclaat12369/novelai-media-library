@@ -1,10 +1,37 @@
 // Per-collection presentation state. No scans or changes to set membership.
-let sessionReady=false,sessionTimer,sessionFlight=Promise.resolve(),unassignedOnly=false;
+let sessionReady=false,sessionTimer,sessionFlight=Promise.resolve(),unassignedOnly=false,hideAssigned=false;
+function hideAssignedControl(afterChange){
+ const label=el('label',undefined,'hide-assigned'),input=el('input');input.type='checkbox';
+ input.checked=hideAssigned;input.dataset.hideAssigned='1';
+ input.onchange=()=>task(async()=>{
+  hideAssigned=input.checked;syncAssignedFilter();afterChange?.();await saveSession();
+  if(view){
+   const grid=$('grid'),top=grid.getBoundingClientRect().top;
+   const first=[...grid.querySelectorAll('.card')].find(c=>c.getBoundingClientRect().bottom>top);
+   await open(currentKind,currentId,offset,false,first?.dataset.id||view.images[0]?.id||'','position');
+  }
+  await related();
+ });
+ label.append(input,document.createTextNode('Hide photos already in Sets'));return label;
+}
+function syncAssignedFilter(){
+ for(const input of document.querySelectorAll('[data-hide-assigned]'))input.checked=hideAssigned;
+ $('unassignedOnly').checked=hideAssigned||unassignedOnly;
+}
+const galleryAssignedFilter=hideAssignedControl();
+$('order').after(galleryAssignedFilter);
+const galleryFilterControls=controls;
+controls=function(){
+ galleryFilterControls();
+ galleryAssignedFilter.hidden=!['post','all_images','unmatched','unsorted','up_next'].includes(currentKind);
+ galleryAssignedFilter.firstChild.disabled=busy;
+ $('unassignedOnly').disabled=busy||hideAssigned;
+};
 const sessionKey=()=>data?.scope?'organizer-session:'+data.scope:null;
 function captureSession(){
  const ui={savedAt:Date.now(),tab,limit,columns:Number($('columns').value),sidebarWidth:sidebarWidth||defaultSidebarWidth(),
   highlight:$('workspace').classList.contains('highlight-unassigned'),relatedVisible:$('workspace').classList.contains('show-related'),
-  sidebarSet:sidebarSet||'',sidebarOffset,relatedOffset,unassignedOnly,
+  sidebarSet:sidebarSet||'',sidebarOffset,relatedOffset,unassignedOnly,hideAssigned,
   gridScroll:$('grid').scrollTop,navScroll:document.querySelector('.workspace>nav').scrollTop,suggestionsScroll:$('suggestions').scrollTop};
  for(const id of ['search','sourceFilter','filter','postSort','setFilter','setSort','order'])ui[id]=$(id).value;
  if(view)ui.view={kind:currentKind,id:currentId,offset};
@@ -32,7 +59,7 @@ function restoreSession(){
  $('workspace').classList.toggle('show-related',!!ui.relatedVisible);
  sidebarSet=data.sets.some(g=>g.id===ui.sidebarSet)?ui.sidebarSet:null;
  sidebarOffset=Number(ui.sidebarOffset)||0;relatedOffset=Number(ui.relatedOffset)||0;
- unassignedOnly=ui.unassignedOnly===true;$('unassignedOnly').checked=unassignedOnly;
+ unassignedOnly=ui.unassignedOnly===true;hideAssigned=ui.hideAssigned===true;syncAssignedFilter();
  if(ui.view){currentKind=ui.view.kind;currentId=ui.view.id;offset=Number(ui.view.offset)||0}
  return ui;
 }

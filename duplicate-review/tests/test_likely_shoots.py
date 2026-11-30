@@ -37,6 +37,53 @@ def add_completion_photos(bulk, ids):
 
 
 class LikelyShootTests(unittest.TestCase):
+    def test_saved_set_additions_keep_the_destination_across_partial_approval_and_undo(self):
+        with tempfile.TemporaryDirectory() as folder:
+            _, bulk, org, ids = fixture(folder)
+            split_source_posts(bulk, ids)
+            extras, gap = add_completion_photos(bulk, ids)
+            org.bound=None
+            org.bind()
+            job=bulk.current['id']
+            org.mutate('save',dict(job=job,revision=0,name='Studio Run',ids=ids[12:15]))
+            target=next(g['id'] for g in org.sets().values() if g['name']=='Studio Run')
+            page=load_page(org,dict(job=job,breadth='started',include_queue=True))
+            self.assertEqual([(row['name'],row['key']) for row in page['queue']],[('Studio Run',page['key'])])
+            self.assertEqual(page['destination'],target)
+            offered={p['id']:p for p in page['photos']}
+            self.assertTrue(set(extras+[gap]).issubset(offered))
+            self.assertEqual(offered[gap]['reason'],'Between two group photos')
+            check=dict(job=job,session=page['session'],key=page['key'],target=target)
+            opened=load_page(org,dict(check,source_post='forum:repost',post_context=True,focus_id=gap,hide_assigned=True))
+            self.assertEqual([p['id'] for p in opened['photos']],[gap])
+            self.assertEqual(opened['photos'][0]['source_position'],2)
+            self.assertEqual(opened['hidden_assigned'],2)
+            before=org.sets()
+            result=org.mutate('approve_likely',dict(check,revision=org.state()['revision'],ids=[gap],keep_remaining=True))
+            self.assertEqual(org.sets()[target]['members'],ids[12:15]+[gap])
+            remaining=load_page(org,dict(job=job,session=page['session'],offset=result['likely_result']['offset']))
+            self.assertEqual(remaining['destination'],target)
+            self.assertNotIn(gap,[p['id'] for p in remaining['photos']])
+            self.assertNotIn(gap,[p['id'] for p in load_page(org,dict(job=job,breadth='started'))['photos']])
+            org.mutate('undo',dict(job=job,revision=org.state()['revision']))
+            self.assertEqual(org.sets(),before)
+
+    def test_saved_held_shoot_keeps_its_review_status_when_approving_an_addition(self):
+        with tempfile.TemporaryDirectory() as folder:
+            _,bulk,org,ids=fixture(folder)
+            split_source_posts(bulk,ids)
+            _,gap=add_completion_photos(bulk,ids)
+            org.bound=None
+            org.bind()
+            job=bulk.current['id']
+            org.mutate('save',dict(job=job,revision=0,name='Review Run',ids=ids[12:15],hold_for_review=True))
+            row=load_page(org,dict(job=job,breadth='started'))
+            org.mutate('approve_likely',dict(job=job,revision=org.state()['revision'],session=row['session'],
+                       key=row['key'],target=row['destination'],ids=[gap],keep_remaining=True))
+            group=org.sets()[row['destination']]
+            self.assertTrue(group['under_review'])
+            self.assertEqual(group['members'],ids[12:15]+[gap])
+
     def test_additions_respect_saved_copy_choices_and_queued_individuals(self):
         ids = ('member', 'keeper', 'elsewhere', 'intentional', 'queued', 'alias', 'unrelated')
         catalog = {i:{'sha':i} for i in ids}

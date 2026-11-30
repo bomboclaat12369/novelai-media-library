@@ -637,7 +637,21 @@ class Organizer:
             if ident and ident not in result:result.append(ident)
         return result
 
-    def page(self,kind,ident,offset=0,order='similar',remember=True,focus_id=None,expected_job=None):
+    def assigned_photos(self, groups):
+        self.refresh_library_placement()
+        placement = self.library_placement or {}
+        held = placement.get('held_set_hashes', ())
+        assigned = {i for i, photo in self.catalog.items()
+                    if photo['sha'] in held or organizer_auto_sets.live_memberships(self, i)}
+        for group in groups.values():
+            sid=group.get('library_id')
+            # Current Library memberships are already in assigned. Include local
+            # drafts and pending additions to linked Sets as well.
+            assigned.update(i for i in group['members'] if i in self.catalog
+                            and (not sid or sid not in self.catalog[i].get('existing_sets', ())))
+        return assigned
+
+    def page(self,kind,ident,offset=0,order='similar',remember=True,focus_id=None,expected_job=None,hide_assigned=False,reveal_focus=False):
         with self.lock,self.bulk.lock:
             self.bind()
             if expected_job is not None and expected_job!=self.bound[0]:
@@ -658,6 +672,24 @@ class Organizer:
             ids=[i for i in ids if i in self.catalog]
             source=ident if kind=='post' else None
             ids=self.ordered(ids,order,source)
+            sets=self.sets()
+            hidden=0
+            revealed_focus=False
+            positions={}
+            if hide_assigned and kind in ('post','all_images','unmatched','unsorted','up_next'):
+                assigned=self.assigned_photos(sets)
+                if source:
+                    positions={i:n for n,i in enumerate(self.ordered(self.posts[source]['ids'],'original',source),1)}
+                revealed_focus=bool(reveal_focus and source and focus_id in assigned and focus_id in ids)
+                if revealed_focus:
+                    assigned.remove(focus_id)
+                visible=[i for i in ids if i not in assigned]
+                hidden=len(ids)-len(visible)
+                if focus_id in ids and focus_id in assigned:
+                    at=ids.index(focus_id)
+                    focus_id=next((i for i in ids[at:] if i not in assigned),
+                                  next((i for i in reversed(ids[:at]) if i not in assigned),None))
+                ids=visible
             focus_id=focus_id if focus_id in ids else None
             if focus_id is not None:offset=ids.index(focus_id)
             offset=max(0,min(int(offset),max(0,len(ids)-1)))//60*60
@@ -666,11 +698,11 @@ class Organizer:
                     db.execute('BEGIN IMMEDIATE')
                     state=self.state(db);state.update(view={'kind':kind,'id':ident,'offset':offset,'order':order})
                     self.put_state(db,state)
-            sets=self.sets();labels={}
+            labels={}
             for g in sets.values():
                 for i in g['members']:labels.setdefault(i,[]).append(g['name'])
-            return {'label':group.get('label',group.get('name')),'total':len(ids),'offset':offset,'ids':ids,'focus_id':focus_id,
-                    'images':[self.image(i)|{'display_name':self.original_name(i,source),'sets':labels.get(i,[])} for i in ids[offset:offset+60]],'job':self.bound[0]}
+            return {'label':group.get('label',group.get('name')),'total':len(ids),'offset':offset,'ids':ids,'focus_id':focus_id,'hidden_assigned':hidden,'revealed_focus':revealed_focus,
+                    'images':[self.image(i)|{'display_name':self.original_name(i,source),'source_position':positions.get(i),'sets':labels.get(i,[])} for i in ids[offset:offset+60]],'job':self.bound[0]}
 
     def manual_search(self,body):
         with self.lock,self.bulk.lock:
@@ -820,7 +852,7 @@ class Organizer:
                 held=organizer_finish_shoot.blocked_hashes(allsets.get(str(body.get('target',''))),
                                                           organizer_finish_shoot.dispositions(db,self.scope))
             ranked=[]
-            assigned={i for g in allsets.values() for i in g['members']} if body.get('unassigned_only') is True else set()
+            assigned=self.assigned_photos(allsets) if body.get('unassigned_only') is True else set()
             for ident,item in self.catalog.items():
                 if ident in selected or ident in rejected or ident in self.discarded or ident in assigned or item.get('quarantine_only') or (held and self.hashes(ident)&held):continue
                 shared=sources & item['sources'].keys();v=visual.get(ident,0)
@@ -916,7 +948,7 @@ class Organizer:
             if value.get(key) in options:result[key]=value[key]
         for key in ('search','sidebarSet'):
             if isinstance(value.get(key),str):result[key]=value[key][:500]
-        for key in ('unassignedOnly','highlight','relatedVisible'):
+        for key in ('unassignedOnly','hideAssigned','highlight','relatedVisible'):
             if isinstance(value.get(key),bool):result[key]=value[key]
         for key,maximum in [('limit',1000000),('columns',8),('sidebarWidth',5000),('sidebarOffset',1000000),('relatedOffset',1000000),('gridScroll',100000000),('navScroll',100000000),('suggestionsScroll',100000000),('savedAt',10000000000000)]:
             n=value.get(key)

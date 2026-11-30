@@ -63,7 +63,7 @@ def make_server(engine, port=0, token=None):
     bulk_review_js = (Path(__file__).parent/'bulk'/'set-review.js').read_text(encoding='utf-8')
     bulk_html = bulk_html.replace('</body>','<script nonce="__TOKEN__">'+bulk_review_js+'</script>'+update_tag+'</body>')
     organizer_html = organizer_html.replace('__UPDATER__',update_js)
-    organizer_html = organizer_html.replace('__ORGANIZER_WORKFLOW__',(Path(__file__).parent/'missing-files.js').read_text(encoding='utf-8')+'\n'+(Path(__file__).parent/'organizer-workflow.js').read_text(encoding='utf-8')+'\n'+(Path(__file__).parent/'organizer-search.js').read_text(encoding='utf-8'))
+    organizer_html = organizer_html.replace('__ORGANIZER_WORKFLOW__',(Path(__file__).parent/'missing-files.js').read_text(encoding='utf-8')+'\n'+(Path(__file__).parent/'organizer-match-workspace.js').read_text(encoding='utf-8')+'\n'+(Path(__file__).parent/'organizer-workflow.js').read_text(encoding='utf-8')+'\n'+(Path(__file__).parent/'organizer-search.js').read_text(encoding='utf-8'))
     review_scripts = ('organizer-session.js', 'organizer-commit.js', 'organizer-selection.js',
                       'organizer-match-review.js', 'organizer-likely.js', 'organizer-splits.js',
                       'organizer-set-decisions.js', 'organizer-finish-shoot.js')
@@ -172,7 +172,7 @@ def make_server(engine, port=0, token=None):
                 if url.path == '/api/organizer/state':
                     return self.send(200, organizer.summary())
                 if url.path == '/api/organizer/page':
-                    return self.send(200, organizer.page(params.get('kind',['post'])[0],params['id'][0],int(params.get('offset',[0])[0]),params.get('order',['similar'])[0],params.get('peek',['0'])[0]!='1',params.get('focus',[''])[0],params.get('job',[None])[0]))
+                    return self.send(200, organizer.page(params.get('kind',['post'])[0],params['id'][0],int(params.get('offset',[0])[0]),params.get('order',['similar'])[0],params.get('peek',['0'])[0]!='1',params.get('focus',[''])[0],params.get('job',[None])[0], params.get('hide_assigned',['0'])[0]=='1', params.get('reveal_focus',['0'])[0]=='1'))
                 if url.path == '/api/organizer/progress':
                     with organizer.lock:progress=dict(organizer.job)
                     return self.send(200, progress)

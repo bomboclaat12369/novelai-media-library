@@ -1,14 +1,17 @@
 // Compare and resolve two shoots without leaving the post underneath.
 async function openSplitReview(start='',afterChange=null){
- const job=data.job,dialog=el('dialog'),title=el('h2','Review split Sets'),body=el('div'),status=el('p');
+ const inline=matchWorkspace.active;
+ const job=data.job,dialog=el(inline?'section':'dialog'),title=el('h2','Review split Sets'),body=el('div'),status=el('p');
  dialog.id='splitReview';dialog.setAttribute('aria-label','Review split Sets');
  dialog.style.cssText='width:min(1050px,94vw);max-height:90vh;overflow:auto;padding:18px';
  status.setAttribute('role','status');
- const header=el('div',undefined,'match-bar');header.append(title,button('Close',()=>dialog.close()));
- dialog.append(header,status,body);document.body.append(dialog);dialog.showModal();
+ const header=el('div',undefined,'match-bar');
+ const back=()=>inline?task(afterChange||(()=>openLikelyGroups())):dialog.close();
+ header.append(title,button(inline?'Back':'Close',back));
+ dialog.append(header,status,body);
  let offset=0,left='',right='',leftPage=0,rightPage=0,serial=0,dirty=false,saving=false,notice='';
  const position=captureSession();
- dialog.onclose=async()=>{
+ const leave=async()=>{
   ++serial;dialog.remove();if(!dirty||job!==data?.job)return;
   try{
    if(view){
@@ -18,16 +21,18 @@ async function openSplitReview(start='',afterChange=null){
     }
     await open(currentKind,currentId,view.offset||0,false);await related();await restoreScroll(position);
    }
-   if(afterChange)await afterChange();
+   if(!inline&&afterChange)await afterChange();
   }catch(e){toast(e.message)}
  };
+ if(inline){matchWorkspace.closeDrawer();matchWorkspace.mount(dialog,leave)}
+ else{document.body.append(dialog);dialog.onclose=leave;dialog.showModal()}
  function resetPages(){leftPage=0;rightPage=0}
  async function render(){
   const request=++serial;status.textContent='Comparing Sets…';
   let p;
   try{p=await api('split-review',{job,offset,left,right,focus:start,left_page:leftPage,right_page:rightPage})}
   catch(e){if(request===serial)status.textContent=e.message;return}
-  if(!dialog.open||request!==serial)return;
+  if(!dialog.isConnected||request!==serial)return;
   offset=p.offset;body.replaceChildren();status.textContent=notice;notice='';
   const list=el('div',undefined,'match-tools');
   const compare=el('details'),summary=el('summary','Choose two Sets');

@@ -16,8 +16,10 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/play
   await page.goto(info.url);await page.waitForFunction(()=>data?.job&&view?.images.length&&!busy);
   const post=await page.evaluate(()=>currentId);
   await page.getByRole('button',{name:'Auto-match Sets',exact:true}).click();
-  await page.getByRole('button',{name:'Review split Sets',exact:true}).click();
-  const dialog=page.getByRole('dialog',{name:'Review split Sets'});
+  const menu=page.locator('#matchingTools');
+  const tools=async()=>{if(!await menu.isVisible())await page.getByRole('button',{name:'Groups',exact:true}).click();if(!await menu.evaluate(e=>e.open))await menu.locator('summary').click()};
+  await tools();await page.getByRole('button',{name:'Review split Sets',exact:true}).click();
+  const dialog=page.getByRole('region',{name:'Review split Sets'});
   await dialog.getByText('Spring Studio · 3 photos',{exact:true}).waitFor();
   await dialog.getByText('Window Session · 3 photos',{exact:true}).waitFor();
   await dialog.locator('section button').first().click();await page.locator('#viewerClose').click();
@@ -32,7 +34,7 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/play
   await dialog.getByRole('checkbox',{name:/Hold resulting/}).check();
   await dialog.getByRole('button',{name:'Keep separate'}).click();await dialog.getByText('Saved as separate shoots.').waitFor();
   assert.equal(await page.evaluate(()=>data.sets.filter(s=>s.under_review).length),2);
-  await dialog.getByRole('button',{name:'Close',exact:true}).click();
+  await dialog.getByRole('button',{name:'Back',exact:true}).click();
   assert.equal(await page.evaluate(()=>currentId),post);
   await page.getByRole('button',{name:'Match history',exact:true}).click();
   const search=page.locator('#manualBrowser');
@@ -42,11 +44,12 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/play
   await search.getByRole('combobox',{name:'Match history'}).selectOption('approved');
   await search.getByText(/0 results/).waitFor();
   await search.getByRole('button',{name:'Close',exact:true}).click();
-  await page.getByRole('dialog',{name:'Auto-match Sets',exact:true}).getByRole('button',{name:'Close',exact:true}).click();
+  await page.locator('#postsTab').click();
   await page.reload();await page.waitForFunction(()=>data?.job&&view?.images.length&&!busy);
   await page.setViewportSize({width:430,height:760});
+  await page.getByRole('button',{name:'Browse posts & Sets',exact:true}).click();
   await page.getByRole('button',{name:'Auto-match Sets',exact:true}).click();
-  await page.getByRole('button',{name:'Review matched photos',exact:true}).click();
+  await tools();await page.getByRole('button',{name:'Review matched photos',exact:true}).click();
   await page.getByRole('button',{name:'Compare with another Set'}).click();
   await dialog.getByRole('combobox',{name:'First Set'}).selectOption('a');
   await dialog.getByRole('combobox',{name:'Second Set'}).selectOption('b');
@@ -55,8 +58,8 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/play
   assert(await dialog.evaluate(d=>d.scrollWidth<=d.clientWidth+2));
   await dialog.getByRole('button',{name:'Combine Sets',exact:true}).click();
   await dialog.getByText(/Combined in (Spring Studio|Window Session)/).waitFor();
-  await dialog.getByRole('button',{name:'Close',exact:true}).click();
-  await page.getByRole('dialog',{name:'Review matched photos'}).getByText(/6 matched photos across 1 Sets/).waitFor();
+  await dialog.getByRole('button',{name:'Back',exact:true}).click();
+  await page.getByRole('region',{name:'Review matched photos'}).getByText(/6 matched photos across 1 Sets/).waitFor();
   assert.deepEqual(errors,[]);console.log('Split review, undo, saved history filters, context and narrow layout passed.');
  }finally{if(browser)await browser.close();server.kill()}
 })().catch(error=>{console.error(error);process.exitCode=1});

@@ -10,6 +10,12 @@ viewerStar.id='viewerStar';$('viewerReference').before(viewerStar);
 
 function workflowControls(){
  if(!data)return;
+ for(const b of document.querySelectorAll('#matchingTools button:not([data-match-stop])')){
+  if(busy&&!b.disabled){b.disabled=true;b.dataset.matchBusy='1'}
+  else if(!busy&&b.dataset.matchBusy){b.disabled=false;delete b.dataset.matchBusy}
+ }
+ matchWorkspace.center.inert=busy;matchWorkspace.right.inert=busy;matchWorkspace.queue.inert=busy;
+ matchWorkspace.center.setAttribute('aria-busy',String(busy));
  upNextButton.textContent='★ Up next · '+(data.up_next||[]).length;
  laterButton.textContent='Later · '+(data.later_count||0);
  returnButton.classList.toggle('hidden',currentKind!=='post'||data.posts.find(p=>p.id===currentId)?.status!=='deferred');
@@ -237,82 +243,86 @@ async function openCheckpoints(){
 
 const missingFilesButton=button('Missing files',()=>window.naiOpenMissingFiles({host:document.body,request:(action,body)=>api('missing-'+action,body)}));$('export').before(missingFilesButton);
 
-const matchDialog=document.createElement('dialog');
-matchDialog.style.cssText='width:min(530px,92vw);height:auto;padding:20px';
-matchDialog.setAttribute('aria-label','Auto-match Sets');
-document.body.append(matchDialog);
+const matchOptions=el('section');
+matchOptions.setAttribute('aria-label','Matching tools');
+matchWorkspace.tools.append(matchOptions);
 const autoSetsButton=button('Auto-match Sets',()=>task(openAutoSets));
 autoSetsButton.id='autoSets';
-$('unsorted').before(autoSetsButton);
+autoSetsButton.setAttribute('aria-pressed','false');
+$('setsTab').after(autoSetsButton);
+const startedSetsButton=button('Additions for my Sets',()=>task(()=>openAutoSets('started')),'small quiet');
+startedSetsButton.id='startedSetAdditions';$('unsorted').before(startedSetsButton);
 
 async function reviewUnmatched(){
- matchDialog.close();
+ matchWorkspace.leave();
  await open('unmatched','unmatched');
 }
 
-async function openAutoSets(){
+async function openAutoSets(start='closest'){
  if(!data?.job){toast('Choose a collection first.');return}
- const sourceJob=data.job, revision=data.state.revision;
+ if(matchWorkspace.active&&start==='closest'){matchWorkspace.browse();return}
+ matchWorkspace.enter();
+ const sourceJob=data.job;
  const missing=data.match_stills-data.match_analyzed;
  const status=el('p');
  status.setAttribute('role','status');
  const actions=el('div',undefined,'row');actions.style.flexWrap='wrap';
- const likelyGroups=button('Review likely groups',()=>task(openLikelyGroups));
+ const likelyGroups=button('Review likely groups',()=>task(()=>openLikelyGroups('closest')));
  const splits=button('Review split Sets',()=>task(()=>openSplitReview()));
  const history=button('Match history',()=>task(()=>openManualBrowser(null,true)));
  const heldSets=button('Sets under review',()=>{
-  matchDialog.close();$('search').value='';$('setsTab').click();
+  matchWorkspace.leave();$('search').value='';$('setsTab').click();
   $('setFilter').value='under_review';$('setFilter').dispatchEvent(new Event('change',{bubbles:true}));
  });
  let token=null,closed=false;
- matchDialog.onclose=()=>{closed=true;if(token)api('cancel-matching',{match_token:token}).catch(()=>{})};
- const close=button('Close',()=>matchDialog.close());
+ matchWorkspace.onToolsClose(()=>{closed=true;if(token)api('cancel-matching',{match_token:token}).catch(()=>{})});
+ const close=button('Back to Workbench',()=>matchWorkspace.leave());
+ close.dataset.matchStop='1';
  const holdLabel=el('label'),holdNew=el('input');holdNew.type='checkbox';
  holdLabel.append(holdNew,document.createTextNode(' Keep new auto-matched Sets under review'));
- matchDialog.replaceChildren(el('h2','Auto-match Sets'),
-  el('p','Match photos by outfit, scene details, and original post order. Workbench creates draft Sets and fills existing Sets. You can review each match under its destination Set.'),
-  holdLabel,status,actions);
+ matchOptions.replaceChildren(holdLabel,status,actions);
  status.textContent=missing?data.match_analyzed+' photos have saved analysis. '+missing+' still need analysis.':'The saved visual analysis is ready.';
  async function run(analyze){
+  const revision=data.state.revision;
   holdNew.disabled=true;
   actions.replaceChildren(close);
   try{
    await saveDraft();
    if(analyze){
     let progress=await api('index',{job:sourceJob,revision,for_set_matching:true});
-    while(progress.running&&matchDialog.open&&!closed){
+    while(progress.running&&matchWorkspace.active&&!closed){
      status.textContent=progress.phase+' · '+progress.done+' / '+progress.total;
      await new Promise(resolve=>setTimeout(resolve,1000));
-     if(!matchDialog.open||closed)return;
+     if(!matchWorkspace.active||closed)return;
      progress=await api('progress');
     }
-    if(!matchDialog.open||closed)return;
+    if(!matchWorkspace.active||closed)return;
     if(progress.phase!=='Visual analysis saved'&&!progress.phase.startsWith('All saved images already indexed')){
      throw Error(progress.phase+' Reopen Auto-match Sets to use the finished analysis.');
     }
    }
-   if(!matchDialog.open||closed)return;
+   if(!matchWorkspace.active||closed)return;
    status.textContent='Comparing saved analysis…';
    let progress=await api('prepare-matches',{job:sourceJob,revision});
    token=progress.token;
-   if(!matchDialog.open||closed){await api('cancel-matching',{match_token:token});return}
+   if(!matchWorkspace.active||closed){await api('cancel-matching',{match_token:token});return}
    close.textContent='Stop';
-   while(progress.running&&matchDialog.open&&!closed){
+   while(progress.running&&matchWorkspace.active&&!closed){
     status.textContent=progress.phase+(progress.total?' · '+progress.done+' / '+progress.total+' groups':'…');
     await new Promise(resolve=>setTimeout(resolve,600));
-    if(!matchDialog.open||closed)return;
+    if(!matchWorkspace.active||closed)return;
     progress=await api('match-progress?token_id='+encodeURIComponent(token));
    }
-   if(!matchDialog.open||closed)return;
+   if(!matchWorkspace.active||closed)return;
    if(progress.error)throw Error(progress.error);
-   const matchToken=token;token=null;close.textContent='Close';
+   const matchToken=token;token=null;close.textContent='Back to Workbench';
    status.textContent='Saving draft matches…';
    const result=await api('auto_sets',{job:sourceJob,revision,match_token:matchToken,hold_for_review:holdNew.checked});
    const counts=result.auto_result;
    const position=captureSession();
    await refresh();
    if(view){await open(currentKind,currentId,offset,false);await related();await restoreScroll(position);scheduleSession()}
-   if(!matchDialog.open||closed)return;
+   if(!matchWorkspace.active||closed)return;
    status.textContent=counts.new_members+' photos in '+counts.created_sets+' new '+(counts.created_sets===1?'Set':'Sets')+' · '+
     counts.added_members+' added to '+counts.extended_sets+' existing '+(counts.extended_sets===1?'Set':'Sets')+' · '+counts.remaining+' unmatched.';
    const matches=button('Review matched photos',()=>task(()=>openMatchReview('latest')),'primary');
@@ -322,7 +332,8 @@ async function openAutoSets(){
    if(counts.held_fragments)status.textContent+=' '+counts.held_fragments+' possible split '+(counts.held_fragments===1?'group is':'groups are')+' waiting in Review split Sets.';
    actions.replaceChildren(matches,splits,likelyGroups,history,review,close);
    if(data.sets.some(g=>g.under_review))close.before(heldSets);
-  }catch(error){token=null;close.textContent='Close';status.textContent=error.message;actions.replaceChildren(close)}
+   await openLikelyGroups(start);
+  }catch(error){token=null;close.textContent='Back to Workbench';status.textContent=error.message;actions.replaceChildren(close)}
  }
  if(missing)actions.append(button('Analyze and match',()=>task(()=>run(true)),'primary'));
  if(data.match_analyzed)actions.append(button(missing?'Match analyzed photos':'Match photos',()=>task(()=>run(false)),missing?'small':'primary'));
@@ -332,7 +343,8 @@ async function openAutoSets(){
  actions.append(history);
  if(data.sets.some(g=>g.under_review))actions.append(heldSets);
  actions.append(button('Review unmatched photos',()=>task(reviewUnmatched)),close);
- matchDialog.showModal();
+ matchWorkspace.tools.open=!data.match_analyzed;workflowControls();
+ await openLikelyGroups(start);
 }
 
 const allImagesButton=button('All images',()=>task(()=>open('all_images','all_images')));
@@ -517,7 +529,7 @@ document.addEventListener('keydown',event=>{
  const target=event.target;
  if(target.closest?.('input,textarea,select,[contenteditable]:not([contenteditable="false"]),[role="textbox"]'))return;
  const viewer=$('viewer'),inViewer=viewer.open;
- if(inViewer?!viewer.contains(target):document.querySelector('dialog[open]'))return;
+ if(matchWorkspace.active|| (inViewer?!viewer.contains(target):document.querySelector('dialog[open]')))return;
  const action=inViewer?viewerMainPreset:applyMainPreset;
  if(!action.disabled){
   event.preventDefault();

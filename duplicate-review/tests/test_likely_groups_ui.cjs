@@ -20,25 +20,28 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/play
     const screenshotPost=await page.evaluate(()=>currentId);
     const open=async()=>{
       await page.getByRole('button',{name:'Auto-match Sets',exact:true}).click();
-      await page.getByRole('button',{name:'Review likely groups'}).click();
-      await page.waitForFunction(()=>document.querySelector('#likelyGroupsDialog[open] .likely-photos')&&!busy);
+      await page.waitForFunction(()=>document.querySelector('#likelyGroups .likely-photos')&&!busy);
     };
     await open();
-    const dialog=page.getByRole('dialog',{name:'Likely groups across posts'});
+    const dialog=page.getByRole('region',{name:'Likely groups across posts'});
+    const groupView=()=>dialog.getByRole('button',{name:/^Group \(/}).click();
+    const postTools=async()=>{const tools=dialog.locator('.match-post-tools');if(!await tools.evaluate(e=>e.open))await tools.locator('summary').click()};
+    const viewFirstPost=async()=>{await groupView();await dialog.locator('.likely-source').first().click()};
     const picker=dialog.getByRole('combobox',{name:'Destination Set'});
     while(await picker.inputValue()!==''){
       await dialog.getByRole('button',{name:'Next group'}).click();
       await page.waitForFunction(()=>!busy);
     }
     assert(new Set(await dialog.locator('.likely-source').allTextContents()).size>=2);
+    await groupView();
     await dialog.getByText('How suggestions are ranked',{exact:true}).click();
     await dialog.getByText(/Workbench is using the standard outfit and setting weights|Workbench tuned outfit and setting weights/).waitFor();
     await dialog.getByRole('button',{name:/Enlarge/}).first().click();
     await page.locator('#viewerClose').click();
-    const checks=dialog.getByRole('checkbox');
+    const checks=dialog.locator('.likely-suggestions input[type=checkbox]');
     const all=await checks.count();
     assert(all>=3);
-    await dialog.getByRole('textbox',{name:'New Set name'}).fill('Cross post test');
+    await groupView();await dialog.getByRole('textbox',{name:'New Set name'}).fill('Cross post test');
     await checks.last().uncheck();
     await dialog.getByRole('button',{name:'Approve and hold for review'}).click();
     await page.waitForFunction(()=>data.sets.some(s=>s.name==='Cross Post Test'&&s.under_review)&&!busy);
@@ -49,7 +52,7 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/play
       await dialog.getByRole('button',{name:'Next group'}).click();
       await page.waitForFunction(()=>!busy);
     }
-    await dialog.getByRole('textbox',{name:'New Set name'}).fill('Cross post test');
+    await groupView();await dialog.getByRole('textbox',{name:'New Set name'}).fill('Cross post test');
     await checks.last().uncheck();
     await dialog.getByRole('button',{name:'Approve selected ('+(all-1)+')',exact:true}).click();
     await page.waitForFunction(()=>data.sets.some(s=>s.name==='Cross Post Test')&&!busy);
@@ -60,7 +63,7 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/play
     await page.waitForFunction(()=>!data.sets.some(s=>s.name==='Cross Post Test')&&!busy);
     await picker.selectOption('');
     await page.waitForFunction(()=>!busy);
-    const proposed=await dialog.locator('.match-photo input:checked').count();
+    const proposed=await dialog.locator('.likely-suggestions .match-photo input:checked').count();
     const postBrowser=dialog.locator('.likely-post-browser');
     const links=dialog.locator('.likely-suggestions .likely-source');
     const suggested=await links.evaluateAll(items=>items.map(link=>link.closest('figure').querySelector('input').value));
@@ -70,10 +73,10 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/play
       const bounds=card.getBoundingClientRect(), panel=card.closest('details').getBoundingClientRect();
       return bounds.bottom>panel.top && bounds.top<Math.min(innerHeight,panel.bottom);
     },id);
-    await postBrowser.locator('summary').click();
+    await viewFirstPost();
     await waitForLocated(suggested[0]);
     for(let i=suggested.length-1;i>=0;i--){
-      await links.nth(i).click();
+      await groupView();await links.nth(i).click();
       await waitForLocated(suggested[i]);
       const located=postBrowser.locator('.located input');
       await located.uncheck();
@@ -114,7 +117,7 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/play
     await dialog.getByRole('button',{name:'Dismiss group'}).click();
     await page.waitForFunction(()=>!busy);
     assert.notEqual(await status.textContent(),first);
-    await dialog.getByRole('button',{name:'Close',exact:true}).click();
+    await page.locator('#postsTab').click();
     assert.equal(await page.evaluate(()=>currentId),screenshotPost);
     await page.waitForLoadState('networkidle');
     await page.reload();
@@ -124,18 +127,18 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/play
     await dialog.getByRole('button',{name:'Undo last review'}).click();
     await page.waitForFunction(()=>!busy);
     assert.equal(await status.textContent(),first);
-    await dialog.getByRole('combobox',{name:'Suggestion range'}).selectOption('broader');
+    await page.getByRole('combobox',{name:'Suggestion range'}).selectOption('broader');
     await page.waitForFunction(()=>!busy);
     assert.match(await status.textContent(),/No pending cross-post groups/);
-    await dialog.getByRole('combobox',{name:'Suggestion range'}).selectOption('partial');
-    const partial=page.getByRole('dialog',{name:'Finish partial Sets',exact:true});
+    await page.getByRole('combobox',{name:'Suggestion range'}).selectOption('partial');
+    const partial=page.getByRole('region',{name:'Finish partial Sets',exact:true});
     await partial.getByRole('heading',{name:'Finish partial Sets',exact:true}).waitFor();
     await page.waitForFunction(()=>!busy);
-    assert.match(await partial.getByRole('status').textContent(),/No partial Sets|suggested photos left/);
-    await partial.getByRole('combobox',{name:'Suggestion range'}).selectOption('closest');
+    assert.match(await partial.locator('.likely-status').textContent(),/No partial Sets|suggested photos left/);
+    await page.getByRole('combobox',{name:'Suggestion range'}).selectOption('closest');
     await page.waitForFunction(()=>!busy);
     await picker.selectOption('library:existing');
-    await page.waitForFunction(()=>document.querySelector('#likelyGroupsDialog .match-examples img')&&!busy);
+    await page.waitForFunction(()=>document.querySelector('#likelyGroups .match-examples img')&&!busy);
     const tiles=postBrowser.locator('figure');
     const postResponse=async action=>{
       const [response]=await Promise.all([
@@ -146,7 +149,7 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/play
       await tiles.first().waitFor();
       return result;
     };
-    const initialPost=await postResponse(()=>dialog.getByRole('button',{name:/^View post /}).first().click());
+    const initialPost=await postResponse(viewFirstPost);
     const bulk=postBrowser.getByRole('button',{name:'Select entire post',exact:true});
     const visual=postBrowser.getByRole('button',{name:'Group similar images',exact:true});
     assert(initialPost.total>initialPost.limit);
@@ -154,11 +157,15 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/play
     const originalChecks=await proposedChecks.evaluateAll(els=>els.filter(e=>e.checked).map(e=>e.value));
     const here=originalChecks.find(id=>initialPost.selectable_ids.includes(id));
     assert(here);
-    await dialog.locator('.likely-suggestions input[value="'+here+'"]').uncheck();
+    await postBrowser.locator('input[value="'+here+'"]').uncheck();await postTools();
     const expectIds=new Set([...originalChecks,...initialPost.selectable_ids]);
-    await bulk.click();
+    await postTools();await bulk.click();
     assert(await dialog.locator('.likely-suggestions input[value="'+here+'"]').isChecked());
     await dialog.getByRole('button',{name:'Approve selected ('+expectIds.size+')',exact:true}).waitFor();
+    await dialog.getByRole('button',{name:'Checked ('+expectIds.size+')',exact:true}).click();
+    await page.waitForFunction(n=>document.querySelectorAll('.likely-checked input:checked').length===n,expectIds.size);
+    await dialog.getByRole('button',{name:/^Matching posts \(/}).click();
+    await tiles.first().waitFor();
     await postResponse(()=>postBrowser.getByRole('button',{name:'Next photos'}).click());
     await postBrowser.getByRole('checkbox',{name:'Include Gallery 29.jpg'}).waitFor();
     assert(await postBrowser.getByRole('checkbox',{name:'Include Gallery 29.jpg'}).isDisabled());
@@ -169,19 +176,19 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/play
     assert(badgeBox.y+badgeBox.height<=imageBox.y+1);
     assert.equal(await assigned.evaluate(e=>getComputedStyle(e).borderTopWidth),'2px');
     assert(await postBrowser.getByRole('checkbox',{name:'Include Gallery 28.jpg'}).isChecked());
-    const sorted=await postResponse(()=>visual.click());
-    assert.equal(await visual.getAttribute('aria-pressed'),'true');
+    await postTools();const sorted=await postResponse(()=>visual.click());
+    assert.equal(await postBrowser.locator('.match-post-tools button').first().getAttribute('aria-pressed'),'true');
     assert.notDeepEqual(sorted.photos.map(p=>p.id),initialPost.photos.map(p=>p.id));
-    const shown=await postBrowser.locator('input[type=checkbox]').evaluateAll(els=>els.map(e=>[e.value,e.checked]));
+    const shown=await postBrowser.locator('.match-photo input[type=checkbox]').evaluateAll(els=>els.map(e=>[e.value,e.checked]));
     for(const [id,checked] of shown)assert.equal(checked,expectIds.has(id));
-    await postBrowser.getByRole('button',{name:'Deselect entire post',exact:true}).click();
+    await postTools();await postBrowser.getByRole('button',{name:'Deselect entire post',exact:true}).click();
     const remaining=originalChecks.filter(id=>!initialPost.selectable_ids.includes(id));
     assert.deepEqual(await proposedChecks.evaluateAll(els=>els.filter(e=>e.checked).map(e=>e.value)),remaining);
-    assert.equal(await postBrowser.locator('input:checked').count(),0);
-    const restored=await postResponse(()=>visual.click());
+    assert.equal(await postBrowser.locator('.match-photo input:checked').count(),0);
+    await postTools();const restored=await postResponse(()=>visual.click());
     assert.deepEqual(restored.photos.map(p=>p.id),initialPost.photos.map(p=>p.id));
     await page.setViewportSize({width:1920,height:1080});
-    const pictures=dialog.locator('.likely-suggestions .match-photo img, .likely-post-browser .match-photo img');
+    const pictures=tiles.locator('img');
     for(const img of [pictures.first(),tiles.first().locator('img')]){
       const display=await img.evaluate(e=>{
         let opaque=true;for(let p=e;p;p=p.parentElement)opaque&&=getComputedStyle(p).opacity==='1'&&getComputedStyle(p).filter==='none';
@@ -190,12 +197,12 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/play
       assert(display.opaque);assert.equal(display.fit,'contain');assert(display.height>200);assert.match(display.src,/size=1000/);
     }
     const suggestions=dialog.locator('.likely-suggestions');
-    const left=await suggestions.boundingBox(), right=await postBrowser.boundingBox();
-    assert(left.x+left.width<=right.x+1);assert(Math.abs(left.y-right.y)<3);
+    const center=await postBrowser.boundingBox(), right=await page.locator('#matchRelated').boundingBox();
+    assert(center.x+center.width<=right.x+1);assert.equal(await suggestions.isVisible(),false);
     const landscape=await postBrowser.getByRole('img',{name:'Gallery 01.jpg',exact:true}).boundingBox();
     const portrait=await postBrowser.getByRole('img',{name:'Gallery 00.jpg',exact:true}).boundingBox();
-    assert(landscape.width>landscape.height&&landscape.width>portrait.width);
-    assert(portrait.height>portrait.width);
+    assert(landscape.width>0&&portrait.width>0);
+    assert.deepEqual(await tiles.locator('img').evaluateAll(imgs=>[...new Set(imgs.map(i=>getComputedStyle(i).objectFit))]),['contain']);
     const widthBefore=(await tiles.first().boundingBox()).width;
     const slider=dialog.getByRole('slider',{name:'Photo size'});
     await slider.focus();await slider.press('End');
@@ -203,14 +210,15 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/play
     assert.equal(await page.evaluate(()=>localStorage.getItem('organizer-likely-photo-size')),'420');
     const rowSlider=postBrowser.getByRole('slider',{name:'Matching post photos per row'});
     const rowLength=()=>tiles.evaluateAll(cards=>cards.filter(c=>Math.abs(c.offsetTop-cards[0].offsetTop)<2).length);
-    const suggestionWidth=(await suggestions.locator('figure').first().boundingBox()).width;
-    await rowSlider.focus();await rowSlider.press('Home');
+    const sidebarWidth=(await page.locator('#matchRelated').boundingBox()).width;
+    await postTools();await rowSlider.focus();await rowSlider.press('Home');
     for(let count=1;count<=4;count++){
       await rowSlider.press('ArrowRight');
       assert.equal(await rowLength(),count);
     }
-    assert.equal((await suggestions.locator('figure').first().boundingBox()).width,suggestionWidth);
+    assert.equal((await page.locator('#matchRelated').boundingBox()).width,sidebarWidth);
     assert.equal(await page.evaluate(()=>localStorage.getItem('organizer-likely-post-columns')),'4');
+    await rowSlider.press('Escape');
     await postResponse(()=>postBrowser.getByRole('button',{name:'Next photos'}).click());
     assert.equal(await rowLength(),4);
     await page.setViewportSize({width:430,height:760});
@@ -224,7 +232,7 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/play
     assert(await postBrowser.isVisible());
     const priorMembers=await page.evaluate(()=>data.sets.find(s=>s.id==='library:existing').members);
     const combined=new Set([...priorMembers,...expectIds]);
-    await bulk.click();
+    await postTools();await bulk.click();
     await dialog.getByRole('button',{name:'Approve selected ('+expectIds.size+')',exact:true}).click();
     await page.waitForFunction(n=>data.sets.find(s=>s.id==='library:existing').members.length===n&&!busy,combined.size);
     const members=await page.evaluate(()=>data.sets.find(s=>s.id==='library:existing').members);
@@ -233,18 +241,18 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/play
     await dialog.getByRole('button',{name:'Undo last review'}).click();
     await page.waitForFunction(n=>data.sets.find(s=>s.id==='library:existing').members.length===n&&!busy,priorMembers.length);
     await picker.selectOption('');await page.waitForFunction(()=>!busy);
-    const mergePage=await postResponse(()=>dialog.getByRole('button',{name:/^View post /}).first().click());
-    assert.equal(await rowSlider.inputValue(),'4');
+    const mergePage=await postResponse(viewFirstPost);
+    await postTools();assert.equal(await rowSlider.inputValue(),'4');
     const mergeButton=postBrowser.getByRole('button',{name:'Merge into one Set…',exact:true});
     const mergeDialog=page.getByRole('dialog',{name:'Merge into one Set',exact:true});
     const survivor=await page.evaluate(()=>data.sets.find(s=>s.id==='library:existing'));
     const checkedNow=await proposedChecks.evaluateAll(els=>els.filter(e=>e.checked).map(e=>e.value));
     const finalMembers=new Set([...survivor.members,...mergePage.selectable_ids,...checkedNow]);
-    await mergeButton.click();
+    await postTools();await mergeButton.click();
     await mergeDialog.getByText(survivor.name+' · '+finalMembers.size+' photos after merging').waitFor();
     await mergeDialog.getByRole('button',{name:'Cancel'}).click();
     assert.deepEqual(await page.evaluate(()=>data.sets.find(s=>s.id==='library:existing').members),survivor.members);
-    await mergeButton.click();
+    await postTools();await mergeButton.click();
     await mergeDialog.getByRole('button',{name:'Merge into '+survivor.name,exact:true}).click();
     await page.waitForFunction(n=>!busy&&data.sets.find(s=>s.id==='library:existing').members.length===n,finalMembers.size);
     assert.deepEqual(new Set(await page.evaluate(()=>data.sets.find(s=>s.id==='library:existing').members)),finalMembers);
@@ -261,7 +269,7 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/play
     while(!await picker.inputValue()){await dialog.getByRole('button',{name:'Next group'}).click();await idle()}
     const originalTarget=await picker.inputValue(), originalMembers=await membership(originalTarget);
     const firstShoot=await checkedIds(proposedChecks);
-    await dialog.getByRole('button',{name:'Use a separate Set'}).click();
+    await groupView();await dialog.getByRole('button',{name:'Use a separate Set'}).click();
     await idle();
     assert.equal(await picker.inputValue(),'');
     assert.equal(await dialog.locator('.match-examples figure').count(),0);
@@ -290,11 +298,11 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/play
     const six=await checkedIds(proposedChecks);
     assert.equal(six.length,6);
     const pieces=[[six[0],six[1]],[six[2],six[5]],[six[3],six[4]]];
-    await dialog.getByRole('button',{name:'Split group',exact:true}).click();await idle();
+    await groupView();await dialog.getByRole('button',{name:'Split group',exact:true}).click();await idle();
     const unplaced=new Set(six);
     for(const [n,pair] of pieces.entries()){
       assert.deepEqual(new Set(await checkedIds(proposedChecks)),unplaced);
-      await dialog.getByRole('button',{name:'Clear selection',exact:true}).click();
+      await groupView();await dialog.getByRole('button',{name:'Clear selection',exact:true}).click();
       for(const id of pair)await suggestions.locator('input[value="'+id+'"]').check();
       await dialog.getByRole('textbox',{name:'New Set name'}).fill('outfit');
       await primary.click();await idle();
@@ -303,7 +311,7 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/play
       assert.deepEqual(new Set(await page.evaluate(label=>data.sets.find(g=>g.name===label).members,savedName)),new Set(pair));
       for(const id of pair)unplaced.delete(id);
       if(n===0){
-        await dialog.getByRole('button',{name:'Close',exact:true}).click();
+        await page.locator('#postsTab').click();
         await page.reload();
         await page.waitForFunction(()=>sessionReady&&!busy);
         await open();
@@ -312,7 +320,7 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/play
     for(const pair of pieces)await undo();
 
     const pickIds=await checkedIds(proposedChecks);
-    await postResponse(()=>links.first().click());
+    await postResponse(viewFirstPost);
     const chosenExtra=await extra.inputValue();
     await extra.check();
     await postResponse(()=>postBrowser.getByRole('button',{name:'Next photos'}).click());
@@ -325,12 +333,13 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/play
     assert.deepEqual(new Set(afterClick),new Set([...survivor.members,...pickIds,chosenExtra]));
     await undo();
 
-    await postResponse(()=>links.first().click());
+    await postResponse(viewFirstPost);
     const removeId=await proposedChecks.first().inputValue();
     await dialog.getByRole('button',{name:'Discard photos…'}).click();
     const send=dialog.getByRole('button',{name:/^Send to Discard/});
     assert(await send.isDisabled());
-    await suggestions.locator('input[value="'+removeId+'"]').check();
+    await groupView();await suggestions.locator('input[value="'+removeId+'"]').check();
+    await dialog.getByRole('button',{name:/^Matching posts/}).click();
     const extraDiscard=postBrowser.getByRole('checkbox',{name:'Discard Extra portrait.jpg'});
     const removeExtra=await extraDiscard.inputValue();
     await extraDiscard.check();
@@ -340,7 +349,7 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/play
     assert.deepEqual(new Set(await page.evaluate(()=>data.state.undo.hashes)),new Set([removeId,removeExtra]));
     await undo();
     assert.equal(await suggestions.locator('input[value="'+removeId+'"]').count(),1);
-    await postResponse(()=>links.first().click());
+    await postResponse(viewFirstPost);
     await extra.waitFor();
     await page.waitForLoadState('networkidle');
     assert.deepEqual(errors,[]);

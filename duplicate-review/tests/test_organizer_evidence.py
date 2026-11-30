@@ -19,6 +19,28 @@ def add_large_post(bulk,ids,count=1001):
 
 
 class EvidenceTests(unittest.TestCase):
+    def test_hide_assigned_precedes_paging_and_preserves_source_positions(self):
+        with tempfile.TemporaryDirectory() as temp:
+            _,bulk,org,ids=fixture(temp)
+            add_large_post(bulk,ids,count=65)
+            org.bound=None
+            org.bind()
+            ordered=org.page('post','post:dump',order='original',remember=False)['ids']
+            org.mutate('save',dict(job='fixture-job',revision=0,name='Already reviewed',ids=ordered[:4],
+                                   hold_for_review=True))
+            filtered=org.page('post','post:dump',60,'original',False,hide_assigned=True)
+            self.assertEqual((filtered['ids'],filtered['hidden_assigned']),(ordered[4:],4))
+            self.assertEqual([i['source_position'] for i in filtered['images']],[65])
+            linked=org.page('post','post:dump',0,'original',False,ordered[1],hide_assigned=True,reveal_focus=True)
+            self.assertEqual((linked['focus_id'],linked['hidden_assigned']),(ordered[1],3))
+            self.assertTrue(linked['revealed_focus'])
+            with patch.object(org,'refresh_library_placement'),patch.object(org,'library_placement',{
+                    'set_ids_by_sha':{org.catalog[ids[5]]['sha']:{'live'}},
+                    'held_set_hashes':{org.catalog[ids[4]]['sha']}}):
+                hidden=org.assigned_photos(org.sets())
+                self.assertTrue(set(ordered[:4]+[ids[4],ids[5]])<=hidden)
+                self.assertNotIn(ids[0],hidden)  # Inventory membership was removed in Library.
+
     def test_ignored_post_excludes_all_shared_evidence_but_preserves_visuals_and_provenance(self):
         with tempfile.TemporaryDirectory() as temp:
             engine,bulk,org,ids=fixture(temp)

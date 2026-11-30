@@ -24,13 +24,12 @@ async function review(browser, width) {
     await idle();
     if(width<600)await page.getByRole('button',{name:'Browse posts & Sets',exact:true}).click();
     await page.getByRole('button',{name:'Auto-match Sets',exact:true}).click();
-    await page.getByRole('button',{name:'Review likely groups'}).click();
-    const dialog = page.locator('#likelyGroupsDialog'), nav = dialog.getByRole('navigation');
+    const dialog = page.locator('#likelyGroups'), nav = dialog.getByRole('navigation');
     const side = dialog.getByRole('region',{name:'Possible additions',includeHidden:true});
     const core = dialog.locator('.likely-suggestions input[type=checkbox]');
     const extra = i=>side.locator('input[value="'+i+'"]');
     const primary = dialog.locator('.likely-footer .primary');
-    await core.first().waitFor();
+    await core.first().waitFor({state:'attached'});
     while (!await extra(extras[0]).count()) {
       assert(await dialog.getByRole('button',{name:'Next group'}).isEnabled());
       await dialog.getByRole('button',{name:'Next group'}).click();await idle();
@@ -39,7 +38,7 @@ async function review(browser, width) {
     const name = dialog.getByRole('textbox',{name:'New Set name'});
     await name.fill('Studio selection');
     assert.equal(await extra(extras[0]).isChecked(),false);
-    if(width<600)await nav.getByRole('button',{name:/Possible additions/}).click();
+    await nav.getByRole('button',{name:/Possible additions/}).click();
     assert(await side.isVisible());
     assert.equal(await primary.textContent(),'Approve group ('+initial.length+')');
     assert(await dialog.evaluate(d=>d.scrollWidth<=d.clientWidth+1));

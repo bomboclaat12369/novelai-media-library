@@ -123,6 +123,32 @@ class ShootFinder:
                 claimed.update(members)
         return found
 
+    def started_sets(self, groups, excluded, dismissed, holds):
+        """One review entry per saved Workbench Set, using its confirmed members."""
+        rows = []
+        for gid, group in sorted(groups.items(), key=lambda item: -float(item[1].get('updated') or 0)):
+            if not group.get('saved') or group.get('in_purgatory'):
+                continue
+            pending = set(group.get('auto_members', ())) - set(group.get('auto_reviewed', ()))
+            seeds = [i for i in group['members'] if i in self.items and i not in excluded and i not in pending]
+            if not seeds:
+                continue
+            hits = {i: hit for i, hit in self.additions({'members': seeds}).items()
+                    if not identities(self.items[i]) & holds.get(gid, set())}
+            if not hits:
+                continue
+            members = list(hits)
+            key = proposal_key(self.items, members, gid)
+            if key in dismissed:
+                continue
+            evidence = {i: [dict(id=r, reason=h['reason']) for r in h['references']] for i, h in hits.items()}
+            references = list(dict.fromkeys(w['id'] for ws in evidence.values() for w in ws))
+            rows.append(dict(key=key, members=members, target=gid, references=references[:4],
+                             posts={i:h['post'] for i,h in hits.items()}, positions={i:h['position'] for i,h in hits.items()},
+                             alternatives=[], source_links=[], reference_evidence=evidence,
+                             seeded_hits=hits, rule_version='started-set-additions-v1'))
+        return rows
+
     def additions(self, row, references=()):
         """Find optional photos from an upload, shared post positions, or two visual matches."""
         src = self.sources

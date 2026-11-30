@@ -48,7 +48,11 @@ def plan(organizer, db, state, body):
     post = body.get('source_post')
     if post not in likely.matching_posts(organizer, offer) or post in mixed:
         raise ValueError('Choose a current matching post.')
-    checked = likely.checked_photos(organizer, offer, body, mixed, available)
+    visual = review.visual.get(offer['key'], {})
+    checked = likely.checked_photos(organizer, offer, body, mixed, available, visual)
+    visual_extras = set(checked).intersection(visual) - set(offer['members'])
+    if visual_extras and likely.eligible_additions(organizer, state, visual_extras, groups) != visual_extras:
+        raise ValueError('A visual suggestion is already queued or assigned. Refresh the group.')
     _, _, post_ids = likely.post_photos(organizer, post)
     visible = set(post_ids)
     placement = organizer.library_placement or {}

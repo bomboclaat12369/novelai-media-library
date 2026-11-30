@@ -18,7 +18,7 @@
   restoreSession();
   tab = 'posts';
   $('order').value = 'original';
-  await open('post', located.post, 0, false, located.focus);
+  await open('post', located.post, 0, false, located.focus, 'linked');
   for (const key of ['sourceCollection', 'sourcePost', 'sourcePhoto']) params.delete(key);
   history.replaceState(null, '', address);
   sessionReady = true;

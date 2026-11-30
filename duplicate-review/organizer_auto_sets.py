@@ -33,10 +33,10 @@ def remaining(organizer, groups=None):
                   if not organizer.catalog[i].get('existing_sets') and organizer.catalog[i]['sha'] not in live)
 
 
-def exclusions(organizer, groups, state, db):
+def exclusions(organizer, groups, state, db, held_references=()):
     ignored = set(state.get('selection', [])) | organizer.discarded
     ignored.update(i for g in groups.values() for i in g.get('removed_members', []))
-    ignored.update(i for g in groups.values() if g.get('under_review') for i in g['members'])
+    ignored.update(i for g in groups.values() if g.get('under_review') for i in g['members'] if i not in held_references)
     rejected = {row[0] for row in db.execute('SELECT id FROM rejected WHERE scope=? AND context NOT LIKE ?',
                 (organizer.scope, organizer_finish_shoot.PREFIX + '%'))}
     parked = set().union(*organizer.parked.values()) if organizer.parked else set()
@@ -52,9 +52,11 @@ def exclusions(organizer, groups, state, db):
     return ignored
 
 
-def matching_inputs(organizer, state, db, *, reviewing_remainders=False):
+def matching_inputs(organizer, state, db, *, reviewing_remainders=False, use_saved_held_sets=False):
     groups = organizer.sets(include_discarded=True)
-    excluded = exclusions(organizer, groups, state, db)
+    held_refs = {i for g in groups.values() if use_saved_held_sets and g.get('under_review')
+                 and g.get('saved') and not g.get('in_purgatory') for i in g['members']}
+    excluded = exclusions(organizer, groups, state, db, held_refs)
     placement = organizer.library_placement or {}
     live_sets = placement.get('set_ids_by_sha')
     local = {}
@@ -65,7 +67,8 @@ def matching_inputs(organizer, state, db, *, reviewing_remainders=False):
         excluded.update(i for row in state.get('likely_remainders', {}).values() for i in row['members'] if i not in local)
     for ident, item in organizer.catalog.items():
         digest = item.get('sha')
-        if digest in (placement.get('held_hashes') or set()):
+        if digest in (placement.get('held_hashes') or ()) and not (
+                ident in held_refs and digest in placement.get('held_set_hashes', ())):
             excluded.add(ident)
         if live_sets is not None:
             active = live_sets.get(digest,set())

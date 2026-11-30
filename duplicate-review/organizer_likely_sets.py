@@ -80,6 +80,8 @@ class Review:
         self.rows = []
         self.training = {}
         self.seen_additions = {}
+        self.visual = {}
+        self.connected = {}
 
     def current(self, organizer, state):
         return (self.job == organizer.bound and self.scope == organizer.scope
@@ -103,14 +105,16 @@ def load_page(organizer, body):
             review = session(organizer, body, state)
             if 'source_post' in body:
                 return source_page(organizer, review, body, state)
+            if body.get('related'):
+                return related_page(organizer, review, body, state)
             return page(organizer, review, body, state)
         organizer.refresh_library_placement(force=True, include_set_names=True)
         breadth = body.get('breadth','closest')
-        if breadth not in ('closest','broader','partial'):
+        if breadth not in ('closest','broader','partial','started'):
             raise ValueError('Choose a group review list.')
         review = Review(organizer, state, breadth)
         with organizer.db() as db:
-            groups, excluded, mixed, available = reviewable_photos(organizer, state, db)
+            groups, excluded, mixed, available = reviewable_photos(organizer, state, db, started=breadth=='started')
             dismissed = {r[0] for r in db.execute('SELECT id FROM rejected WHERE scope=? AND context=?',
                                                    (organizer.scope, DISMISSED))}
             unfinished = []
@@ -127,13 +131,16 @@ def load_page(organizer, body):
         sources = organizer.finish_shoots.source
         matrix, vector_ids = organizer.matrix, organizer.vector_ids
     # All expensive comparisons run on a read-only snapshot outside the writer lock.
-    review.rows, review.training = review_queue(review.items, review.vectors, groups, excluded, mixed,
-                                               dismissed, review.breadth)
+    if breadth != 'started':
+        review.rows, review.training = review_queue(review.items, review.vectors, groups, excluded, mixed,
+                                                   dismissed, review.breadth)
     try:
         source_index = sources.result()
     except CancelledError:
         raise ValueError('The collection changed while finding groups. Refresh to use the current photos.') from None
     review.finder = ShootFinder(review.items, review.vectors, matrix, vector_ids, source_index, mixed, free)
+    if breadth == 'started':
+        review.rows = review.finder.started_sets(groups, excluded, dismissed, holds)
     if breadth in ('closest','partial'):
         review.rows.extend(review.finder.missed_groups(review.rows, groups, excluded, dismissed, holds,
                                                        partial=breadth == 'partial'))
@@ -191,6 +198,22 @@ def advance(organizer, review, offer, consumed, state, unavailable_targets, keep
         if current:
             remaining = list(dict.fromkeys([*remaining, *retained]))
         if remaining:
+            if review.breadth == 'started':
+                if row['target'] in unavailable_targets:
+                    continue
+                # These candidates can be rebuilt from their saved Set. Leave candidates
+                # for other Sets available and keep this destination on a partial save.
+                key = proposal_key(organizer.catalog, remaining, row['target'])
+                remaining_ids=set(remaining)
+                evidence={i:hit for i,hit in row['reference_evidence'].items() if i in remaining_ids}
+                posts={i:row['posts'].get(i) or next((p for p in matching_posts(organizer,row)
+                       if p in organizer.catalog[i]['sources']),None) for i in remaining}
+                pending_rows.append(dict(row, key=key, members=remaining, posts=posts,
+                                    seeded_hits={i:h for i,h in row['seeded_hits'].items() if i in remaining_ids},
+                                    reference_evidence=evidence))
+                if current:
+                    current_key = key
+                continue
             next_row = remainder(organizer, row, remaining, review.breadth, placed if current else ())
             pending_rows.append(next_row)
             saved[original] = next_row
@@ -217,8 +240,8 @@ def mark_separate(organizer, db, state, other_sets, target):
                                  {'set': target, 'other_sets': list(other_sets), 'pairs': added})
 
 
-def reviewable_photos(organizer, state, db):
-    groups, excluded, mixed = matching_inputs(organizer, state, db, reviewing_remainders=True)
+def reviewable_photos(organizer, state, db, *, started=False):
+    groups, excluded, mixed = matching_inputs(organizer, state, db, reviewing_remainders=True, use_saved_held_sets=started)
     excluded.update(i for g in pending(organizer, db, groups, excluded).values() for i in g['members'])
     return groups, excluded, mixed, set(remaining(organizer, groups)) - excluded
 
@@ -244,15 +267,49 @@ def owns_photo(organizer, group, ident):
     return ident in group['members']
 
 
+def related_page(organizer, review, body, state):
+    """Use the Posts ranker, keeping manual picks scoped to this review offer."""
+    row = next((r for r in review.rows if r['key'] == body.get('key')), None)
+    if not row:
+        raise ValueError('Choose a pending group.')
+    with organizer.db() as db:
+        groups, _, mixed, free = reviewable_photos(organizer, state, db)
+        destination = destination_group(organizer, groups, body.get('target'))
+        result = organizer.related(body)
+        ids = {photo['id'] for photo in result['images']}
+        available = eligible_additions(organizer, state, ids & free, groups)
+        blocked = blocked_for_destination(organizer, db, destination, ids)
+    seen = review.visual.setdefault(row['key'], {})
+    connected = review.connected.setdefault(row['key'], set())
+    connected.update((p['id'], p['anchor_id']) for p in result['posts'])
+    for photo in result['images']:
+        ident = photo['id']
+        sources = [p for p in organizer.catalog[ident]['sources'] if p in organizer.posts and p not in mixed]
+        source = sources[0] if sources else ''
+        photo.update(source_key=source, source_label=organizer.posts[source]['label'] if source else '',
+                     unavailable_reason=SHOOT_DECISION if ident in blocked else
+                     'Already assigned or unavailable' if ident not in available or photo.get('media_type') == 'video' else '')
+        seen[ident] = dict(source=source, reason=photo['reason'], context=result.get('context'))
+    return result
+
+
 def source_page(organizer, review, body, state):
     row = next((r for r in review.rows if r['key'] == body.get('key')), None)
     source = body['source_post']
-    if row is None or source not in matching_posts(organizer, row):
+    if row is None or source not in organizer.posts:
         raise ValueError('Choose a matching post for this group.')
     with organizer.db() as db:
         groups, _, mixed, available = reviewable_photos(organizer, state, db)
     if source in mixed:
         raise ValueError('This post changed. Refresh the likely groups.')
+    focus_id = body.get('focus_id')
+    visual = review.visual.get(row['key'], {})
+    if source not in matching_posts(organizer, row):
+        known = set(visual) | set(row['members']) | set(row['references'])
+        if (source, focus_id) not in review.connected.get(row['key'], ()) and (
+                focus_id not in known or source not in organizer.catalog[focus_id]['sources']):
+            raise ValueError('Choose a matching post for this group.')
+        row.setdefault('matching_sources', []).append(source)
     assigned = {}
     linked = {g['library_id']: g for g in groups.values() if g.get('library_id')}
     placement = organizer.library_placement or {}
@@ -266,6 +323,7 @@ def source_page(organizer, review, body, state):
     if order not in ('original', 'similar'):
         raise ValueError('Choose original post order or visual grouping.')
     original, post_ids, visible_photos = post_photos(organizer, source)
+    available = eligible_additions(organizer, state, available & set(visible_photos), groups)
     chosen = body.get('destination', row['target']) or ''
     with organizer.db() as db:
         blocked = blocked_for_destination(organizer, db, destination_group(organizer, groups, chosen), visible_photos)
@@ -275,13 +333,20 @@ def source_page(organizer, review, body, state):
     included = set(visible_photos)
     if not context:
         included.difference_update(suggested)
+    before_filter = len(included)
+    if body.get('hide_assigned') is True:
+        included.difference_update(organizer.assigned_photos(groups))
     ordered = original if order == 'original' else organizer.ordered(post_ids, 'similar', source)
     page_ids = [i for i in ordered if i in included]
     focus = None
     if context and 'post_offset' not in body:
         requested = body.get('focus_id')
         additions = [i for i, hit in row.get('addition_evidence', {}).items() if hit['post'] == source]
-        if requested in included and (requested in suggested or requested in additions):
+        if body.get('preserve_position') is True and requested in ordered:
+            at = ordered.index(requested)
+            focus = next((i for i in ordered[at:] if i in included), None) or next((i for i in reversed(ordered[:at]) if i in included), None)
+        elif requested in included and (requested in suggested or requested in additions or requested in visual
+                                      or requested in row['references'] or (source, requested) in review.connected.get(row['key'], ())):
             focus = requested
         else:
             candidates = [i for i in row['members'] if row['posts'].get(i) == source]
@@ -309,10 +374,13 @@ def source_page(organizer, review, body, state):
         reason = SHOOT_DECISION if ident in blocked else '' if ident in available else ('In ' + ', '.join(names) if names else 'Unavailable for this group')
         photos.append(dict(organizer.image(ident), source_position=positions[ident], suggested=ident in suggested,
                            set_names=names, destination_sets=targets, unavailable_reason=reason,
+                           reason=row.get('seeded_hits', {}).get(ident, {}).get('reason', ''),
                            display_name=organizer.original_name(ident, source)))
-    result = {'photos': photos, 'offset': offset, 'total': len(page_ids), 'limit': limit, 'focus_id': focus}
+    result = {'photos': photos, 'offset': offset, 'total': len(page_ids), 'limit': limit, 'focus_id': focus,
+              'hidden_assigned': before_filter - len(included)}
     if body.get('include_selectable'):
-        result['selectable_ids'] = [i for i in visible_photos if i in available and i not in blocked]
+        result['selectable_ids'] = [i for i in visible_photos if i in available and i not in blocked
+                                    and (not body.get('hide_assigned') or i in included)]
     return result
 
 
@@ -348,6 +416,12 @@ def page(organizer, review, body, state):
     offset = max(0, min(int(body.get('offset',0)), len(rows)-1))
     answer = {'session': review.token, 'total': len(rows), 'offset': offset,
               'photos_left': sum(len(r['members']) for r in rows), 'training': review.training}
+    if body.get('include_queue'):
+        sets = organizer.sets()
+        answer['queue'] = [dict(key=r['key'], cover=r['members'][0], count=len(r['members']),
+                                name=sets.get(r['target'], {}).get('name', ''),
+                                post=organizer.posts.get(r['posts'].get(r['members'][0]), {}).get('label', ''))
+                           for r in rows]
     if not rows:
         return answer
     row = rows[offset]
@@ -359,7 +433,7 @@ def page(organizer, review, body, state):
         raise ValueError('Choose valid checked photos.')
     refs = row['references'] if chosen == row['target'] else destination.get('members', ())[:4]
     confirmed = [i for i in row['references'] if destination and chosen == row['target'] and i in destination['members']]
-    hits = {} if row.get('parent_group') else review.finder.additions(row, confirmed)
+    hits = {} if row.get('parent_group') or review.breadth == 'started' else review.finder.additions(row, confirmed)
     seen = review.seen_additions.setdefault(row['key'], {})
     for ident in checked:
         if ident in seen and ident not in hits:
@@ -383,7 +457,8 @@ def page(organizer, review, body, state):
         item = organizer.image(ident)
         key = row['posts'].get(ident)
         return dict(item, source_key=key, source_label=organizer.posts.get(key,{}).get('label',key),
-                    source_position=row['positions'].get(ident), unavailable_reason=SHOOT_DECISION if ident in blocked else '')
+                    source_position=row['positions'].get(ident), reason=row.get('seeded_hits', {}).get(ident, {}).get('reason', ''),
+                    unavailable_reason=SHOOT_DECISION if ident in blocked else '')
     reason = row.get('run_reason', '')
     if row.get('partial_post') and chosen == row['target']:
         post = row['partial_post']
@@ -418,7 +493,7 @@ def current_offer(organizer, body, state, db):
     row = next((r for r in review.rows if r['key'] == body.get('key')), None)
     if row is None:
         raise ValueError('This suggestion is no longer pending.')
-    groups, excluded, mixed, available = reviewable_photos(organizer, state, db)
+    groups, excluded, mixed, available = reviewable_photos(organizer, state, db, started=review.breadth=='started')
     if not set(row['members']) <= available or mixed.intersection(row['posts'].values()):
         raise ValueError('A photo or source changed. Refresh the likely groups.')
     old_target = row['target']
@@ -432,32 +507,35 @@ def current_offer(organizer, body, state, db):
     return review, row, groups, mixed, available
 
 
-def checked_photos(organizer, row, body, mixed, available):
+def checked_photos(organizer, row, body, mixed, available, visual=()):
     ids = organizer.valid_ids(body.get('ids',[]))
     extras = set(ids) - set(row['members'])
     if extras:
         visible = {i for post in matching_posts(organizer, row) if post not in mixed for i in organizer.post_ids(post)}
-        if not extras <= visible & available:
+        if not extras <= (visible | set(visual)) & available:
             raise ValueError('Select available photos from this group or its matching posts.')
     return ids
 
 
 def validate(organizer, action, body, state, db):
     review, row, groups, mixed, available = current_offer(organizer, body, state, db)
+    visual = review.visual.get(row['key'], {})
     if action == 'dismiss_likely':
         return review, row, {}
     if action == 'discard_likely':
         ids = organizer.valid_ids(body.get('ids', []))
         visible = set(row['members'])
+        visible.update(i for i in visual if organizer.catalog[i].get('media_type', 'image') == 'image')
         for post in matching_posts(organizer, row):
             if post not in mixed:
                 visible.update(i for i in organizer.post_ids(post) if organizer.catalog[i].get('media_type', 'image') == 'image')
         if not ids or not set(ids) <= visible:
             raise ValueError('Choose photos to discard from this group or its matching posts.')
-        retained = checked_photos(organizer, row, {'ids': body.get('retain_ids', [])}, mixed, available)
+        retained = checked_photos(organizer, row, {'ids': body.get('retain_ids', [])}, mixed, available, visual)
         return review, row, {'ids': ids, 'retained': retained}
-    ids = checked_photos(organizer, row, body, mixed, available)
-    completion = set(ids) if row.get('run_reason') else set(ids).intersection(row.get('addition_evidence', {}))
+    ids = checked_photos(organizer, row, body, mixed, available, visual)
+    completion = set(ids) if row.get('run_reason') or review.breadth == 'started' else set(ids).intersection(row.get('addition_evidence', {}))
+    completion.update(set(ids) - set(row['members']))
     if completion and eligible_additions(organizer, state, completion, groups) != completion:
         raise ValueError('A suggested photo is already queued or assigned. Refresh the group to check the available photos.')
     target = str(body.get('target') or '')
@@ -513,7 +591,9 @@ def set_details(organizer, groups, target, body):
 
 def record(organizer, db, review, row, action, selected, target=None, *, name_resolution=None):
     identities = set(row['posts']) | {w['id'] for values in row['reference_evidence'].values() for w in values}
-    additions = {i: [p for p in matching_posts(organizer, row) if p in organizer.catalog[i].get('sources', {})]
+    visual = review.visual.get(row['key'], {})
+    sources = list(dict.fromkeys([*matching_posts(organizer, row), *(v['source'] for v in visual.values() if v['source'])]))
+    additions = {i: [p for p in sources if p in organizer.catalog[i].get('sources', {})]
                  for i in selected if i not in row['members']}
     identities.update(additions)
     offered = row.get('addition_evidence', {})
@@ -523,6 +603,9 @@ def record(organizer, db, review, row, action, selected, target=None, *, name_re
                 'inventory': organizer.bound[0], 'collection': organizer.collection_id,
                 'source_hashes': {i: organizer.catalog[i]['sha'] for i in identities},
                 'selected': list(selected), 'destination': target}
+    manual = {i: visual[i] for i in additions if i in visual}
+    if manual:
+        evidence['visual_suggestions_selected'] = manual
     if offered:
         evidence['addition_rule'] = COMPLETION_RULE
     if name_resolution:
