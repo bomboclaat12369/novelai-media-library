@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "id": "workbench-post-first-auto-match-2.0.59",
+  "id": "workbench-set-reference-photos-2.0.60",
   "components": ["workbench"],
   "publish": true,
-  "workbench_notes": "Review Auto-match Sets inside Workbench with matching posts in original order and Find the rest alongside. Open Additions for my Sets after saving a shoot in Posts. Turn on Hide photos already in Sets to focus on the unassigned photos."
+  "workbench_notes": "Additions for my Sets shows photos from the current Set above the matching post, including when Hide photos already in Sets is on. Click a thumbnail for a closer look."
 }

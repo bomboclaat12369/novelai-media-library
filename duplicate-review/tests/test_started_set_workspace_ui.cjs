@@ -40,6 +40,12 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES + '/pl
   assert.equal(await post.locator('figure').count(),3);
   await filter.check();
   await post.getByText(/2 hidden in Sets/).waitFor();await idle();
+  const members=review.locator('.set-members-strip');
+  assert.deepEqual(new Set(await members.locator('[data-member-id]').evaluateAll(a=>a.map(e=>e.dataset.memberId))),new Set(seeds));
+  assert((await members.boundingBox()).y<(await post.boundingBox()).y);
+  await members.getByRole('button').first().click();await idle();
+  assert(await page.locator('#viewerSelect').isDisabled());
+  await page.locator('#viewerClose').click();
   assert.equal(await post.locator('figure').count(),1);
   assert.match(await post.locator('figure label').textContent(),/#2 /);
   const gapTile=post.locator('figure').first();
@@ -70,6 +76,23 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES + '/pl
   assert(await page.locator('main .hide-assigned input:visible').isChecked());
   await page.locator('main .hide-assigned input:visible').uncheck();await idle();
   await tile(ids[12]).waitFor();
+  // Enlarge the disposable Set so the second reference page contains real members.
+  await page.evaluate(async({ids,set})=>{
+   const assigned=new Set(data.sets.flatMap(g=>g.members));
+   const more=ids.filter(id=>!assigned.has(id)).slice(0,10);
+   await mutate('save',{target:set,name:'Studio Run',ids:more});
+  },{ids,set});
+  await page.locator('#startedSetAdditions').click();await idle();
+  const strip=review.locator('.set-members-strip');
+  await strip.getByRole('button',{name:'Next photos',exact:true}).click();
+  assert.equal(await strip.locator('[data-member-id]').count(),2);
+  const picker=review.getByRole('combobox',{name:'Destination Set'});
+  await picker.selectOption('library:existing');await idle();
+  await strip.getByText(/Already in Existing shoot/i).waitFor();
+  assert.deepEqual(new Set(await strip.locator('[data-member-id]').evaluateAll(a=>a.map(e=>e.dataset.memberId))),
+   new Set(await page.evaluate(()=>data.sets.find(g=>g.id==='library:existing').members)));
+  await picker.selectOption('');await idle();
+  assert.equal(await strip.count(),0);
   assert.deepEqual(errors,[]);
   console.log('Posts run, cross-post gap, original #2, Set filter, pinned visual reference, independent checks, approval and reload passed.');
  } finally {if(browser)await browser.close();server.kill()}

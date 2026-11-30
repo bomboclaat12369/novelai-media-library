@@ -474,6 +474,11 @@ def page(organizer, review, body, state):
         else:
             labels = [organizer.posts.get(p,{}).get('label',p) for p in link['sources']]
             reason = f'The same surviving photo links nearby images in {labels[0]} and {labels[1]}.'
+    if review.breadth == 'started' and destination:
+        answer['destination_members'] = [i for i in destination['members'] if i in organizer.catalog
+                                        and i not in organizer.discarded and not organizer.catalog[i].get('quarantine_only')
+                                        and organizer.catalog[i].get('media_type', 'image') == 'image'
+                                        and owns_photo(organizer, destination, i)]
     answer.update(key=row['key'], proposed_target=row['target'], destination=chosen, new_name=new_name(used),
                   remaining_group=bool(row.get('parent_group')), separate_name=separate_name,
                   blocked_checked=sorted(blocked),

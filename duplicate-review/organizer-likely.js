@@ -11,6 +11,7 @@ const ordinaryToggle=toggle;
 toggle=function(photo){
  const group=groupViewer();
  if(!group)return ordinaryToggle(photo);
+ if($('viewer').dataset.memberPreview==='1')return;
  if(!busy&&photo){group.choose(photo.id);updateViewerSelection()}
 };
 const ordinaryViewerSelection=updateViewerSelection;
@@ -20,8 +21,8 @@ updateViewerSelection=function(){
  if(!group)return;
  const id=viewerIds[viewerAt], photo=group.state.known.get(id);
  const selected=group.discarding?group.state.discards:group.state.selected;
- $('viewerSelect').disabled=busy||!photo||(!group.discarding&&!!photo.unavailable_reason);
- $('viewerSelect').textContent=selected.has(id)?'✓ Checked':'Check photo';
+ $('viewerSelect').disabled=$('viewer').dataset.memberPreview==='1'||busy||!photo||(!group.discarding&&!!photo.unavailable_reason);
+ $('viewerSelect').textContent=$('viewer').dataset.memberPreview==='1'?'Already in Set':selected.has(id)?'✓ Checked':'Check photo';
  $('viewerReference').textContent=group.state.reference===id?'Clear reference':'Use for suggestions';
 };
 $('viewerReference').addEventListener('click',event=>{
@@ -33,6 +34,12 @@ const likelyStyle = el('style');
 likelyStyle.textContent = `
  #likelyGroups{--photo-size:230px}
  #viewer[data-match-review] :is(#viewerMainPreset,#viewerEdit,#viewerStar,#viewerDiscard){display:none}
+ .set-members-strip{flex:none;min-width:0;margin:3px 0}
+ .set-members-strip summary{cursor:pointer;font-weight:600;padding:4px 0}
+ .set-member-photos{display:flex;gap:5px;overflow-x:auto;max-width:100%;padding:2px 0}
+ .set-member-photos button{flex:none;padding:0;background:var(--panel);overflow:hidden}
+ .set-member-photos img{display:block;width:68px;height:clamp(42px,9vh,84px);object-fit:contain}
+ .set-members-strip .row{gap:6px;margin-top:3px}
  #likelyGroups h2,#likelyGroups h3{margin:0}
  #likelyGroups .match-body{flex:1;max-height:none;min-height:0;padding:8px 12px}
  #likelyGroups .match-body>p{margin:4px 0 8px}
@@ -221,7 +228,8 @@ async function openLikelyGroups(breadth='closest',at){
  likelyPanel.addEventListener('match-leave',()=>window.removeEventListener('beforeunload',protectSave),{once:true});
  await saveDraft();
 
- function preview(photo,list,source,shootTarget,shootName){
+ function preview(photo,list,source,shootTarget,shootName,memberPreview=false){
+  $('viewer').dataset.memberPreview=memberPreview?'1':'0';
   for(const p of list)images.set(p.id,p);
   $('viewer').finishShootLink={
    target:shootTarget,name:shootName,sources:new Map(list.map(item=>[item.id,source]))
@@ -371,6 +379,38 @@ async function openLikelyGroups(breadth='closest',at){
   size.onchange=()=>localStorage.setItem('organizer-likely-photo-size',size.value);
   applySize();sizeLabel.append(size);destination.append(sizeLabel);
   body.append(destination);
+  if(breadth==='started'&&state.target&&page.destination_members?.length){
+   const members=page.destination_members, target=state.target;
+   const strip=el('details',undefined,'set-members-strip'), grid=el('div',undefined,'set-member-photos');
+   const setName=data.sets.find(g=>g.id===target)?.name||'this Set';
+   const summary=el('summary','Already in '+setName+' ('+members.length+')');
+   if(state.memberTarget!==target){state.memberTarget=target;state.memberOffset=0;state.membersCollapsed=false}
+   strip.open=!state.membersCollapsed;strip.ontoggle=()=>{if(strip.isConnected)state.membersCollapsed=!strip.open};
+   const paging=el('div',undefined,'row'), size=12;
+   function showMembers(offset){
+    state.memberOffset=offset;grid.replaceChildren();paging.replaceChildren();grid.scrollLeft=0;
+    const slice=members.slice(offset,offset+size);
+    for(const [index,id] of slice.entries()){
+     const btn=button('',()=>task(async()=>{
+      const loaded=await api('selection-images',{job,scope,ids:slice});
+      if(!strip.isConnected)return;
+      const photo=loaded.images.find(p=>p.id===id);
+      if(!photo){toast('This Set photo is no longer available.');return}
+      preview(photo,loaded.images,'',target,setName,true);
+     }));
+     btn.setAttribute('aria-label','Enlarge photo '+(offset+index+1)+' in '+setName);
+     const img=el('img');img.alt='';img.src=imageURL(id,240);img.loading='lazy';
+     btn.dataset.memberId=id;btn.append(img);grid.append(btn);
+    }
+    if(members.length>size){
+     const prev=button('Previous photos',()=>showMembers(offset-size),'small'),next=button('Next photos',()=>showMembers(offset+size),'small');
+     prev.disabled=offset===0;next.disabled=offset+size>=members.length;
+     paging.append(prev,el('small',(offset+1)+'–'+(offset+slice.length)+' of '+members.length),next);
+    }
+   }
+   strip.append(summary,grid,paging);body.append(strip);
+   showMembers(Math.min(state.memberOffset||0,Math.floor((members.length-1)/size)*size));
+  }
   const hint=discarding?'Check photos in either pane to send to Discard. You can restore them from Discarded.':
    state.splitting||page.remaining_group?'Check one shoot at a time. After saving, the remaining photos stay here.':
    'Check the photos that belong to this shoot. Your selection is saved when you approve.';
@@ -404,7 +444,7 @@ async function openLikelyGroups(breadth='closest',at){
   }
   if(state.target){
    const refTools=el('div',undefined,'likely-tools');
-   refTools.append(el('h3','Already in the destination Set'));
+   if(breadth!=='started')refTools.append(el('h3','Already in the destination Set'));
    if(!discarding)refTools.append(button('Use a separate Set',()=>task(async()=>{
     state.separateFrom=state.target;
     if(!state.named&&page.separate_name){state.name=page.separate_name;state.named=true}
@@ -413,7 +453,7 @@ async function openLikelyGroups(breadth='closest',at){
    })));
    suggestions.append(refTools);
    const refs=el('div',undefined,'match-examples likely-photos');
-   if(!hideAssigned)for(const photo of page.references)refs.append(photoFigure(photo,page.references,'',state.target,state.name));
+   if(breadth!=='started'&&!hideAssigned)for(const photo of page.references)refs.append(photoFigure(photo,page.references,'',state.target,state.name));
    suggestions.append(refs);
   }
   function photoChoice(photo,list,source=''){
