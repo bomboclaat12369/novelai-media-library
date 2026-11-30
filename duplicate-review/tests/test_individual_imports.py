@@ -250,6 +250,47 @@ class IndividualHTTPTests(unittest.TestCase):
         self.assertTrue(original.is_file())
         self.assertEqual({r['character_id'] for r in self.store.data['rapid_queue']},{owner,other})
 
+    def test_likely_group_numbering_survives_import_with_live_library_and_review_names(self):
+        from test_likely_sets import split_source_posts
+        org = self.server.organizer
+        split_source_posts(org.bulk, self.ids)
+        org.bound = None
+        owner = self.owner['id']
+        base = self.store.create_set(owner, 'Silver', [])
+        self.store.create_set(owner, 'Silver 5', [])
+        other = self.store.add_character('Another')
+        self.store.create_set(other['id'], 'Silver 99', [])
+        self.store.save()
+        state = self.request('state')
+        job = state['job']
+        page = self.request('likely-groups', {'job':job})
+        for offset in range(page['total']):
+            page = self.request('likely-groups', {'job':job, 'session':page['session'], 'offset':offset})
+            if not page['destination']:
+                break
+        self.assertFalse(page['destination'])
+        held = self.store.create_set(owner, 'Silver 7', [], under_review=True)
+        self.store.save()
+        photos = [p['id'] for p in page['photos']]
+        saved = self.request('approve_likely', {'job':job, 'revision':state['state']['revision'],
+            'session':page['session'], 'key':page['key'], 'ids':photos, 'target':'',
+            'name':'Temporary', 'set_details':{'name':' silver '}})
+        self.assertEqual(saved['likely_result']['saved_name'], 'Silver 8')
+        draft = next(s for s in saved['sets'] if s['name']=='Silver 8')
+        self.assertIsNone(draft['library_id'])
+        for _ in range(2):
+            plan = self.request('transfer-preview', {'job':job})
+            self.assertEqual(plan['issues'], [])
+            self.assertEqual([(s['id'],s['name']) for s in plan['sets']], [(draft['id'],'Silver 8')])
+        for row in plan['imports']:
+            self.request('transfer-import', {'job':job, 'token':plan['token'], 'id':row['id']})
+        applied = self.request('transfer-apply', {'job':job, 'token':plan['token']})
+        self.assertEqual(applied['sets'], 1)
+        imported = next(g for g in self.store.data['sets'] if g['name']=='Silver 8')
+        self.assertEqual({self.store.media_item(i)['sha256'] for i in imported['media_ids']}, set(photos))
+        self.assertEqual(self.store.set_item(base['id'])['media_ids'], [])
+        self.assertEqual(self.store.review_set_item(held['id'])['media_ids'], [])
+
     def test_saved_drafts_with_name_collisions_import_separately_and_retry(self):
         org = self.server.organizer
         job = self.request('state')['job']

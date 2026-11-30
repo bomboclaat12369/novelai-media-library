@@ -338,19 +338,65 @@ class ReviewTests(unittest.TestCase):
         post = group['photos'][0]['source_key']
         checked = [p['id'] for p in group['photos'] if p['source_key'] != post]
         signed = dict(job=self.job, session=group['session'], key=group['key'], source_post=post,
-                      ids=checked, name='Under Review Post')
+                      ids=checked, name='existing shoot')
         before = self.org.sets()
         preview = organizer_post_merge.preview(self.org,signed)
         self.assertFalse(preview['sets'])
+        self.assertEqual(preview['name'],'Existing Shoot 1')
         with self.assertRaisesRegex(ValueError,'preview'):
             self.act('merge_likely_post',**dict(signed,ids=checked[:-1]),stamp=preview['stamp'])
         self.assertEqual(self.org.sets(),before)
         self.act('merge_likely_post',**signed,stamp=preview['stamp'],hold_for_review=True)
-        created = next(g for g in self.org.sets().values() if g['name']=='Under Review Post')
+        created = next(g for g in self.org.sets().values() if g['name']==preview['name'])
         self.assertTrue(created['under_review'])
         self.assertEqual(len(created['members']),preview['count'])
         self.act('undo')
         self.assertEqual(self.org.sets(),before)
+
+    def test_matching_name_numbers_new_shoot_and_preserves_explicit_destination(self):
+        original = self.org.sets()['library:existing']
+        self.act('save', name='Existing Shoot 3', ids=[self.ids[-1]], hold_for_review=True)
+        before = self.org.sets()
+        page = self.find(lambda p: not p['destination'] and len(p['photos']) >= 4)
+        signed = dict(session=page['session'], key=page['key'])
+        ids = [p['id'] for p in page['photos']]
+        saved = self.act('approve_likely', **signed, ids=ids[:2], name=' existing shoot ',
+                         hold_for_review=True, keep_remaining=True, separate=True)
+        numbered = self.org.sets()[saved['state']['undo']['id']]
+        self.assertEqual((numbered['name'], saved['likely_result']['saved_name']), ('Existing Shoot 4',)*2)
+        self.assertEqual(numbered['members'], ids[:2])
+        self.assertTrue(numbered['under_review'])
+        self.assertIsNone(numbered['library_id'])
+        with self.org.db() as db:
+            evidence = json.loads(db.execute("SELECT payload FROM tracking_events WHERE kind='decision.approved_likely_group'").fetchone()[0])
+        self.assertEqual(evidence['destination'], numbered['id'])
+        self.assertEqual(evidence['name_resolution'], {'requested':'existing shoot', 'assigned':'Existing Shoot 4'})
+        self.assertEqual(self.org.sets()[original['id']], original)
+        with self.assertRaises(ValueError):
+            self.act('approve_likely', **signed, ids=ids[:2], name='existing shoot')
+        self.assertEqual(len(self.org.sets()), len(before)+1)
+        left = self.get(session=page['session'], offset=saved['likely_result']['offset'])
+        added = self.act('approve_likely', session=left['session'], key=left['key'], ids=ids[2:],
+                         target=original['id'], name='A name left in the new Set field')
+        self.assertEqual(added['likely_result']['saved_name'], original['name'])
+        self.assertEqual(self.org.sets()[original['id']]['members'], original['members']+ids[2:])
+        self.act('undo')
+        self.act('undo')
+        self.assertEqual(self.org.sets(), before)
+
+    def test_numbered_names_fit_the_draft_limit_and_exclude_the_target_when_renaming(self):
+        from organizer_likely_sets import set_details
+        long_name = 'X'*250
+        groups = {'other':{'name':long_name}, 'suffix':{'name':'X'*248+' 9'},
+                  'target':{'name':'Old Name','library_id':'linked','library_review_id':'held'}}
+        placement = {'set_names':{'linked':'New Name','other':'Taken'}, 'reserved_set_names':{'held':'Held Name'}}
+        with patch.object(self.org,'library_placement',placement):
+            resolved = set_details(self.org,groups,'',{'name':long_name})['name']
+            self.assertEqual(resolved, 'X'*247+' 10')
+            rename = lambda name: set_details(self.org,groups,'target',{'set_details':{'name':name}})['name']
+            self.assertEqual(rename('new name'),'New Name')
+            self.assertEqual(rename('held name'),'Held Name')
+            self.assertEqual(rename('taken'),'Taken 1')
 
     def test_partial_approval_is_manual_transaction_and_keeps_original_review_context(self):
         self.act('draft',ids=[self.ids[2]],new_name='Work in progress')

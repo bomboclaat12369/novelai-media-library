@@ -265,7 +265,9 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/play
     await idle();
     assert.equal(await picker.inputValue(),'');
     assert.equal(await dialog.locator('.match-examples figure').count(),0);
-    await dialog.getByRole('textbox',{name:'New Set name'}).fill('Separate outfit');
+    const separateName=dialog.getByRole('textbox',{name:'New Set name'});
+    assert.equal((await separateName.inputValue()).toLowerCase(),'existing shoot 1');
+    await separateName.fill(' existing shoot ');
     const shell=await browser.newPage();
     await shell.setContent('<button id="mode-toggle">Mode</button>');
     await shell.addStyleTag({path:'media-suite/browser/suite.css'});
@@ -278,10 +280,10 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/play
     await shell.close();
     const bounds=await primary.boundingBox();
     await primary.click({position:{x:bounds.width-5,y:bounds.height/2}});await idle();
-    await status.filter({hasText:'Saved '+firstShoot.length+' to Separate outfit'}).waitFor();
+    await status.filter({hasText:'Saved '+firstShoot.length+' to Existing Shoot 1'}).waitFor();
     await page.reload();await page.waitForFunction(()=>sessionReady&&!busy);
     assert.deepEqual(await membership(originalTarget),originalMembers);
-    assert.deepEqual(new Set(await page.evaluate(()=>data.sets.find(s=>s.name==='Separate Outfit').members)),new Set(firstShoot));
+    assert.deepEqual(new Set(await page.evaluate(()=>data.sets.find(s=>s.name==='Existing Shoot 1').members)),new Set(firstShoot));
     await open();
     await undo();
 
@@ -294,9 +296,11 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/play
       assert.deepEqual(new Set(await checkedIds(proposedChecks)),unplaced);
       await dialog.getByRole('button',{name:'Clear selection',exact:true}).click();
       for(const id of pair)await suggestions.locator('input[value="'+id+'"]').check();
-      await dialog.getByRole('textbox',{name:'New Set name'}).fill('Outfit '+(n+1));
+      await dialog.getByRole('textbox',{name:'New Set name'}).fill('outfit');
       await primary.click();await idle();
-      assert.deepEqual(new Set(await page.evaluate(n=>data.sets.find(g=>g.name==='Outfit '+n).members,n+1)),new Set(pair));
+      const savedName=n?'Outfit '+n:'Outfit';
+      await status.filter({hasText:'Saved 2 to '+savedName}).waitFor();
+      assert.deepEqual(new Set(await page.evaluate(label=>data.sets.find(g=>g.name===label).members,savedName)),new Set(pair));
       for(const id of pair)unplaced.delete(id);
       if(n===0){
         await dialog.getByRole('button',{name:'Close',exact:true}).click();

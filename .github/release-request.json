@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "id": "workbench-likely-group-additions-2.0.57",
+  "id": "workbench-likely-set-numbering-2.0.58",
   "components": ["workbench"],
   "publish": true,
-  "workbench_notes": "Review possible additions beside each likely group, check original posts, and approve the selected photos together. Likely groups also finds consecutive shoots inside large posts and can offer missing photos for an existing Set."
+  "workbench_notes": "Likely groups automatically numbers a new Set when its name is already in use. Approve the group once and see the saved name in the confirmation. Choosing an existing destination still adds the photos to that Set."
 }

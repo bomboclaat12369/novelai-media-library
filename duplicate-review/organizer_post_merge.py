@@ -42,7 +42,7 @@ def post_memberships(organizer, groups, post_ids):
 
 
 def plan(organizer, db, state, body):
-    from organizer import set_name_colors, title_case_label
+    from organizer import set_name_colors
 
     review, offer, groups, mixed, available = likely.current_offer(organizer, body, state, db)
     post = body.get('source_post')
@@ -82,8 +82,7 @@ def plan(organizer, db, state, body):
 
     # A name typed for a proposed new draft must never rename a discovered Set.
     details = likely.set_details(organizer, groups, keep, body if keep == requested else {})
-    name = target['name'] if target.get('name') == details['name'] else title_case_label(details['name'])
-    edited = dict(target, name=name,
+    edited = dict(target, name=details['name'],
                   colors=organizer.colors(details['colors']),
                   categories=organizer.categories(details['categories'],target.get('categories', [])),
                   favorite=organizer.favorite(details['favorite']))
@@ -106,6 +105,8 @@ def plan(organizer, db, state, body):
                'other_members':len(members - visible - set(checked)), 'skipped':len(visible - members),
                'sets':[{'id':k,'name':g['name'],'count':len(g['members'])} for k,g in participating.items()],
                'under_review':keep_held}
+    if 'name_resolution' in details:
+        summary['name_resolution'] = details['name_resolution']
     summary['stamp'] = splits.digest([RULE,review.scope,review.job,review.revision,offer['key'],post,checked,
                                       post_ids,additions,participating,live,group,summary,
                                       placement.get('set_ids_by_sha') is not None])
@@ -116,7 +117,7 @@ def preview(organizer, body):
     with organizer.lock, organizer.bulk.lock:
         organizer.bind()
         organizer.check_collection_idle(body)
-        organizer.refresh_library_placement(force=True)
+        organizer.refresh_library_placement(force=True, include_set_names=True)
         with organizer.db() as db:
             return plan(organizer, db, organizer.state(db), body)[0]
 
@@ -147,7 +148,8 @@ def apply(organizer, db, state, body):
     db.executemany('DELETE FROM sets WHERE scope=? AND id=?',((organizer.scope,sid) for sid in moved))
     db.execute('INSERT OR REPLACE INTO sets VALUES (?,?,?)',(organizer.scope,gid,json.dumps(group)))
     state['undo'] = undo
-    likely.record(organizer, db, review, offer, 'approved_likely', additions, gid)
+    likely.record(organizer, db, review, offer, 'approved_likely', additions, gid,
+                  name_resolution=summary.get('name_resolution'))
     tracking.journal().event(db,'decision.merge_matching_post',organizer.scope,{
         'rule':RULE,'inventory':review.job[0],'collection':organizer.collection_id,'group':offer['key'],
         'post':body['source_post'],'checked':body.get('ids',[]),'preview':summary,'destination':gid,

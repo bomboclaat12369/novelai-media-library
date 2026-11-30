@@ -1,6 +1,7 @@
 """Review-only group sessions. All decisions use the Organizer's normal transaction."""
 import uuid
 from concurrent.futures import CancelledError
+from urllib.parse import urlencode
 
 import tracking
 from likely_sets import RULE, proposal_key, review_queue
@@ -23,8 +24,43 @@ def blocked_for_destination(organizer, db, destination, ids):
     return {i for i in ids if i not in members and i in organizer.catalog and organizer.hashes(i) & blocked}
 
 
-def new_name(groups):
-    names = {g['name'].casefold() for g in groups.values()}
+def extra_library_names(library, owner, catalog, known):
+    # The duplicate catalog labels regular Sets with images. Empty or video-only
+    # Sets and Library review Sets also reserve their names for this character.
+    names = {}
+    if set(catalog.get('set_dates', {})) - known.keys():
+        names.update({g['id']: g['name'] for g in library.request('/api/library').get('sets', [])
+                      if g.get('character_id') == owner and g.get('kind', 'set') == 'set'})
+    held = library.request('/api/review-sets?' + urlencode({'character_id': owner}))
+    names.update({g['id']: g['name'] for g in held.get('sets', [])
+                  if g.get('character_id') == owner and g.get('kind', 'set') == 'set'})
+    return names
+
+
+def occupied_names(organizer, groups, except_target=None):
+    target = groups.get(except_target, {})
+    linked = {target.get('library_id'), target.get('library_review_id')}
+    names = [g['name'] for gid, g in groups.items() if gid != except_target]
+    placement = organizer.library_placement or {}
+    for source in ('set_names', 'reserved_set_names'):
+        names.extend(name for sid, name in placement.get(source, {}).items() if sid not in linked)
+    return {name.strip().casefold() for name in names if name}
+
+
+def numbered_name(name, names):
+    from organizer import runtime_helpers
+    numbered = runtime_helpers()['LibraryStore']._numbered_set_name
+    candidate = numbered(name, names)
+    # Leave room for the suffix within Workbench's 250-character draft limit.
+    while len(candidate) > 250:
+        stem, suffix = candidate.rsplit(' ', 1)
+        stem = stem[:249-len(suffix)].rstrip()
+        next_suffix = numbered(stem, names).rsplit(' ', 1)[1]
+        candidate = f'{stem} {max(int(suffix), int(next_suffix))}'
+    return candidate
+
+
+def new_name(names):
     ordinal = 1
     while ('Shoot %03d' % ordinal).casefold() in names:
         ordinal += 1
@@ -68,7 +104,7 @@ def load_page(organizer, body):
             if 'source_post' in body:
                 return source_page(organizer, review, body, state)
             return page(organizer, review, body, state)
-        organizer.refresh_library_placement(force=True)
+        organizer.refresh_library_placement(force=True, include_set_names=True)
         breadth = body.get('breadth','closest')
         if breadth not in ('closest','broader','partial'):
             raise ValueError('Choose a group review list.')
@@ -341,12 +377,8 @@ def page(organizer, review, body, state):
         source = hit['post']
         additions.setdefault(source, []).append(dict(organizer.image(ident, refresh_placement=False),
                 source_position=hit['position'], display_name=organizer.original_name(ident, source), reason=hit['reason']))
-    separate_name = ''
-    if destination:
-        from organizer import runtime_helpers
-        used = {g['name'].casefold() for g in groups.values()}
-        used.update(name.casefold() for name in (organizer.library_placement or {}).get('set_names', {}).values() if name)
-        separate_name = runtime_helpers()['LibraryStore']._numbered_set_name(destination['name'], used)
+    used = occupied_names(organizer, groups)
+    separate_name = numbered_name(destination['name'], used) if destination else ''
     def photo(ident):
         item = organizer.image(ident)
         key = row['posts'].get(ident)
@@ -367,7 +399,7 @@ def page(organizer, review, body, state):
         else:
             labels = [organizer.posts.get(p,{}).get('label',p) for p in link['sources']]
             reason = f'The same surviving photo links nearby images in {labels[0]} and {labels[1]}.'
-    answer.update(key=row['key'], proposed_target=row['target'], destination=chosen, new_name=new_name(groups),
+    answer.update(key=row['key'], proposed_target=row['target'], destination=chosen, new_name=new_name(used),
                   remaining_group=bool(row.get('parent_group')), separate_name=separate_name,
                   blocked_checked=sorted(blocked),
                   destination_set=destination if chosen and chosen not in groups else None,
@@ -455,25 +487,31 @@ def validate(organizer, action, body, state, db):
 
 
 def set_details(organizer, groups, target, body):
+    from organizer import title_case_label
     previous = groups.get(target,{})
     details = body.get('set_details', {})
     if not isinstance(details, dict):
         raise ValueError('Choose valid Set details.')
-    name = str(details.get('name', previous.get('name') or body.get('name') or new_name(groups))).strip()
-    if not name or len(name) > 250:
+    used = occupied_names(organizer, groups, target)
+    prior_name = previous.get('name')
+    requested = str(details.get('name', prior_name or body.get('name') or new_name(used))).strip()
+    name = requested if requested == prior_name else title_case_label(requested)
+    if not name or (name != prior_name and max(len(requested), len(name)) > 250):
         raise ValueError('Give the Set a name (up to 250 characters).')
-    if name.casefold() != str(previous.get('name', '')).casefold() and any(
-            g['name'].casefold() == name.casefold() for g in groups.values() if g['id'] != target):
-        raise ValueError('That Set name is in use. Choose it as the destination or use another name.')
-    choices = {'name': name, 'colors': details.get('colors', previous.get('colors', [])),
+    choices = {'colors': details.get('colors', previous.get('colors', [])),
                'categories': details.get('categories', previous.get('categories', [])),
                'favorite': details.get('favorite', previous.get('favorite', False))}
+    if name != prior_name and name.casefold() in used:
+        assigned = numbered_name(name, used)
+        choices['name_resolution'] = {'requested': requested, 'assigned': assigned}
+        name = assigned
+    choices['name'] = name
     if target and 'in_purgatory' in details:
         choices['in_purgatory'] = organizer.favorite(details['in_purgatory'])
     return choices
 
 
-def record(organizer, db, review, row, action, selected, target=None):
+def record(organizer, db, review, row, action, selected, target=None, *, name_resolution=None):
     identities = set(row['posts']) | {w['id'] for values in row['reference_evidence'].values() for w in values}
     additions = {i: [p for p in matching_posts(organizer, row) if p in organizer.catalog[i].get('sources', {})]
                  for i in selected if i not in row['members']}
@@ -487,4 +525,6 @@ def record(organizer, db, review, row, action, selected, target=None):
                 'selected': list(selected), 'destination': target}
     if offered:
         evidence['addition_rule'] = COMPLETION_RULE
+    if name_resolution:
+        evidence['name_resolution'] = name_resolution
     tracking.journal().event(db, 'decision.'+action+'_group', organizer.scope, evidence)

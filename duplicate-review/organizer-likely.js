@@ -662,7 +662,7 @@ async function openLikelyGroups(){
     }
     if(closed){await refreshPost();return}
     await load(result.likely_result?.offset??index);
-    const message=discarding?'Sent '+ids.length+' to Discard':action==='dismiss_likely'?'Group dismissed':'Saved '+ids.length+' to '+name;
+    const message=discarding?'Sent '+ids.length+' to Discard':action==='dismiss_likely'?'Group dismissed':'Saved '+ids.length+' to '+(result.likely_result?.saved_name||name);
     status.prepend(document.createTextNode(message+' · '));
    }catch(e){
     if(closed)return;

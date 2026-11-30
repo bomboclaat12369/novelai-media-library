@@ -205,9 +205,9 @@ def apply(organizer,db,state,body,action):
         if fragment:
             for i in source_ids:organizer.original_path(i)
         if fragment and action=='separate_split':
-            from organizer_likely_sets import new_name
+            from organizer_likely_sets import new_name, occupied_names
             gid = uuid.uuid4().hex
-            group = {'id':gid,'name':new_name(groups),'members':list(source_ids),'created':time.time(),
+            group = {'id':gid,'name':new_name(occupied_names(organizer, groups)),'members':list(source_ids),'created':time.time(),
                      'favorite':False,'colors':[],'categories':[],'library_id':None}
             raw = None
             separate_id = pair_key(keep,gid)

@@ -519,7 +519,7 @@ class Organizer:
         if len(self.order_cache)>100:self.order_cache.pop(next(iter(self.order_cache)))
         return result
 
-    def refresh_library_placement(self,force=False,*,snapshot=None,include_rapid=False):
+    def refresh_library_placement(self,force=False,*,snapshot=None,include_rapid=False,include_set_names=False):
         # Live metadata also covers inventories saved before placement badges existed.
         # Cache across the many image() calls in one page/suggestions response.
         config=(self.bulk.current or {}).get('config',{})
@@ -528,7 +528,8 @@ class Organizer:
         prior=cached if cached and cached['key']==key else {}
         now=time.monotonic()
         if (not force and prior and now-prior['at']<5
-                and (not include_rapid or now-prior.get('rapid_checked_at',0)<5)):return
+                and (not include_rapid or now-prior.get('rapid_checked_at',0)<5)
+                and (not include_set_names or 'reserved_name_version' in prior)):return
         owner=config.get('character_id') or self.category_catalog().get('character_id')
         if prior.get('owner')!=owner:prior={}
         rapid=prior.get('rapid_held_hashes',set())
@@ -579,6 +580,12 @@ class Organizer:
                           held_set_hashes=held_sets,set_names=set_names,digests_by_id=digests_by_id,
                           library_id=catalog.get('library_id'),instance=instance)
             if 'set_dates' in catalog:result['set_dates']=catalog['set_dates']
+            name_version=(owner,catalog.get('library_id'),catalog.get('revision'))
+            if prior.get('reserved_name_version')==name_version and name_version[2] is not None:
+                result.update(reserved_set_names=prior['reserved_set_names'],reserved_name_version=name_version)
+            elif include_set_names:
+                reserved=organizer_likely_sets.extra_library_names(self.engine.library,owner,catalog,set_names)
+                result.update(reserved_set_names=reserved,reserved_name_version=name_version)
         except (ValueError,OSError,KeyError,TypeError):
             # Disconnected or changed library is unknown, never "not in Main".
             pass
@@ -1014,7 +1021,7 @@ class Organizer:
                 self.refresh_library_placement(force=True,include_rapid=True)
             if likely_action or split_action or action=='merge_likely_post' or (action=='undo' and (state.get('undo') or {}).get('split_review')):
                 self.check_collection_idle(body)
-                self.refresh_library_placement(force=True)
+                self.refresh_library_placement(force=True,include_set_names=action in ('approve_likely','merge_likely_post'))
             if action=='auto_sets':
                 self.check_collection_idle(body)
                 self.refresh_library_placement(force=True)
@@ -1120,8 +1127,11 @@ class Organizer:
                     if likely_action and target and not previous:
                         previous=choices['destination_set']
                     if target and not previous:raise ValueError('Set no longer available.')
-                    name=previous['name'] if finish_save and previous else title_case_label(body.get('name') or (previous or {}).get('name',''))
-                    if not name or len(name)>250:raise ValueError('Give the set a name (up to 250 characters).')
+                    if likely_action:
+                        name=choices['name']
+                    else:
+                        name=previous['name'] if finish_save and previous else title_case_label(body.get('name') or (previous or {}).get('name',''))
+                        if not name or len(name)>250:raise ValueError('Give the set a name (up to 250 characters).')
                     # Adding the same keeper from another source post must not
                     # silently place it in a second set. Re-check on every save.
                     already=set((previous or {}).get('members',[]))
@@ -1181,7 +1191,8 @@ class Organizer:
                     db.execute('INSERT OR REPLACE INTO sets VALUES (?,?,?)',(self.scope,ident,json.dumps(group)))
                     if likely_action:
                         state['undo'].update(selection=state.get('selection',[]),likely_review=offer['key'])
-                        organizer_likely_sets.record(self,db,review,offer,'approved_likely',ids,ident)
+                        organizer_likely_sets.record(self,db,review,offer,'approved_likely',ids,ident,
+                                                     name_resolution=choices.get('name_resolution'))
                         if separate or offer.get('placed_sets'):
                             other=separate_from if separate_from in allsets else offer['target']
                             organizer_likely_sets.mark_separate(self,db,state,[other,*offer.get('placed_sets',())],ident)
@@ -1437,6 +1448,8 @@ class Organizer:
             if likely_action:
                 summary['likely_result']={'remaining_key':remaining_key,'retained_ids':retained,
                     'offset':next((n for n,r in enumerate(rows) if r['key']==remaining_key),None)}
+                if action=='approve_likely':
+                    summary['likely_result']['saved_name']=name
             if match_result is not None:summary['auto_result']=match_result
             if main_preset_result is not None:summary['main_preset_result']=main_preset_result
             return summary
