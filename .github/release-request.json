@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "id": "workbench-set-reference-photos-2.0.60",
+  "id": "workbench-photo-first-suggestions-2.0.61",
   "components": ["workbench"],
   "publish": true,
-  "workbench_notes": "Additions for my Sets shows photos from the current Set above the matching post, including when Hide photos already in Sets is on. Click a thumbnail for a closer look."
+  "workbench_notes": "Find the rest gives suggestion thumbnails more room. Filenames and repeated match explanations are hidden. Select, View post and the reference control share one row in Auto-match Sets."
 }

@@ -456,13 +456,18 @@ async function openLikelyGroups(breadth='closest',at){
    if(breadth!=='started'&&!hideAssigned)for(const photo of page.references)refs.append(photoFigure(photo,page.references,'',state.target,state.name));
    suggestions.append(refs);
   }
-  function photoChoice(photo,list,source=''){
+  function photoChoice(photo,list,source='',compact=false){
    state.known.set(photo.id,{...state.known.get(photo.id),...photo});
    const figure=photoFigure(photo,list,source,state.target,state.name), check=el('input');
    const selected=discarding?state.discards:state.selected;
    check.type='checkbox';check.value=photo.id;check.checked=selected.has(photo.id);check.disabled=!discarding&&!!photo.unavailable_reason;
-   const caption=el('label'), text=el('span',(photo.suggested?'Suggested · ':'')+(photo.source_position?'#'+photo.source_position+' · ':'')+(photo.display_name||photo.name));
-   text.title=photo.display_name||photo.name;caption.append(check,text);
+   const caption=el('label');caption.append(check);
+   if(compact){
+    caption.title=photo.unavailable_reason||(discarding?'Mark for discard':'Include photo');
+   }else{
+    const text=el('span',(photo.suggested?'Suggested · ':'')+(photo.source_position?'#'+photo.source_position+' · ':'')+(photo.display_name||photo.name));
+    text.title=photo.display_name||photo.name;caption.append(text);
+   }
    check.setAttribute('aria-label',(discarding?'Discard ':'Include ')+photo.name);
    let rangeClick=false;
    check.onclick=event=>{rangeClick=event.shiftKey};
@@ -477,6 +482,10 @@ async function openLikelyGroups(breadth='closest',at){
    const pin=button('◎',()=>sideControls?.reference(photo.id),'small quiet match-reference');pin.dataset.photo=photo.id;
    pin.setAttribute('aria-label','Use '+photo.name+' for suggestions');pin.title='Use this photo for suggestions';
    pin.setAttribute('aria-pressed',String(state.reference===photo.id));foot.append(caption,pin);figure.append(foot);
+   if(compact){
+    if(source)foot.insertBefore(button('View post',()=>openPost(source,photo.id,photo.source_label),'small likely-source'),pin);
+    return figure;
+   }
    if(photo.reason)figure.append(el('small',photo.reason,'muted'));
    if(photo.set_names?.length){
     figure.classList.add('assigned');
@@ -779,11 +788,7 @@ async function openLikelyGroups(breadth='closest',at){
    sendDiscard.disabled=!state.discards?.size;
   }
   sideControls=groupRelatedPanel({request:{job,scope,session,key:groupKey},state,current:()=>!closed&&comparison.isConnected,
-   tile:(photo,list)=>{
-    const tile=photoChoice(photo,list,photo.source_key);
-    if(photo.source_key)tile.append(button('View post',()=>openPost(photo.source_key,photo.id,photo.source_label),'small likely-source'));
-    return tile;
-   },preview:(p,list)=>photoFigure(p,list,'',state.target,state.name),useSet:chooseTarget,openPost});
+   tile:(photo,list)=>photoChoice(photo,list,photo.source_key,true),preview:(p,list)=>photoFigure(p,list,'',state.target,state.name),useSet:chooseTarget,openPost});
   invalidateSide=sideControls.dispose;
   likelyViewerActions={state,choose:id=>{
    const p=state.known.get(id);if(!p||(!discarding&&p.unavailable_reason))return;

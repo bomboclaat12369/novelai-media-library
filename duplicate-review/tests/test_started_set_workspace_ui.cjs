@@ -57,6 +57,11 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES + '/pl
   const related=page.locator('#matchRelated');
   await related.getByRole('button',{name:'Clear reference'}).click();
   const visualPick=related.locator('input[value="'+extras[1]+'"]');
+  await visualPick.waitFor();
+  const suggestion=related.locator('figure').filter({has:page.locator('input[value="'+extras[1]+'"]')});
+  assert.equal((await suggestion.innerText()).replace(/\s+/g,''),'Viewpost◎');
+  assert((await suggestion.locator('img').boundingBox()).height>160);
+  assert(await suggestion.locator('img').getAttribute('alt'));
   await visualPick.check();
   await related.getByRole('button',{name:'Back to group'}).click();
   assert(await gapTile.locator('input').isChecked());
