@@ -636,7 +636,7 @@
  }
  let saveQueue=Promise.resolve();
  cards.debugPanel=function(entry,owner,kind,onSaved,rows){
-  const panel=el('section','naiCardDebugPanel'),mid=entry.preview_id||entry.captain_id||entry.images[0],names=new Map(cards.editionNames),owned=new Set(entry.edition_settings?.traits||[]),automatic=new Set(entry.automatic_editions||[]),frame=frameFor(owner,mid);
+  const panel=el('section','naiCardDebugPanel'),mid=entry.preview_id||entry.captain_id||entry.images[0],names=new Map(cards.editionNamesFor(owner)),owned=new Set(entry.edition_settings?.traits||[]),automatic=new Set(entry.automatic_editions||[]),frame=frameFor(owner,mid);
   panel.setAttribute('aria-label','Debug tools for '+entry.name);
   const filename=el('strong','naiDebugFilename',entry.name);filename.title=entry.name;
   const metadata=metaFor(owner,mid),automaticFrame=metadata?.mode==='auto',positioning=cards.framingStatus(owner,mid);
@@ -669,7 +669,7 @@
   for(const title of entry.titles||[])if(title.id==='team_captain')traits.append(el('span','naiDebugTrait','Captain · Auto'));
   if(!traits.childElementCount)traits.append(el('span','','No traits'));
   const field=(label,values,value)=>{const l=el('label','',label),select=el('select');select.setAttribute('aria-label',label+' for '+entry.name);for(const [id,name]of values){const o=el('option','',name);o.value=id;select.append(o)}select.value=value;l.append(select);return [l,select];};
-  const [displayLabel,display]=field('Frame',[['auto','Automatic'],['none','Base card'],...cards.editionNames.filter(([id])=>entry.owned_editions?.includes(id))],entry.edition_settings?.choice||'auto');display.onchange=()=>saveEdition({choice:display.value});
+  const [displayLabel,display]=field('Frame',[['auto','Automatic'],['none','Base card'],...cards.editionNamesFor(owner).filter(([id])=>entry.owned_editions?.includes(id))],entry.edition_settings?.choice||'auto');display.onchange=()=>saveEdition({choice:display.value});
   const additions=cards.editionNamesFor(owner).filter(([id])=>entry.available_editions?.includes(id)&&!entry.owned_editions?.includes(id));const [addLabel,add]=field('Add trait',[['','Choose trait…'],...additions],'');add.disabled=!additions.length;add.onchange=()=>{if(add.value)saveEdition({add_traits:[add.value]});};
   panel.append(filename,actions);if(automaticFrame)panel.append(reviewActions);panel.append(traits,displayLabel,addLabel,message);return panel;
  };

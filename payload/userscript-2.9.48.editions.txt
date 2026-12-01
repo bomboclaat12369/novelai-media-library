@@ -319,8 +319,8 @@ for(const method of ['battle','lightCard']){
 const oldFit=cards.fitBattle;
 cards.fitBattle=(stage,isSet)=>oldFit(stage,isSet&&!stage.firstElementChild?.classList.contains('naiEdition'));
 const standardNames=Object.entries(pack.editions).map(([id,e])=>[id,e.name]);
-cards.editionNames=[...standardNames,[jerseyId,jerseyName]];
-cards.editionNamesFor=owner=>hasJersey(owner)?cards.editionNames:standardNames;
+cards.editionNames=standardNames;
+cards.editionNamesFor=owner=>hasJersey(owner)?[...standardNames,[jerseyId,jerseyName]]:standardNames;
 const availableNames=(owner,entries)=>cards.editionNamesFor(owner).filter(([id])=>id!==jerseyId||entries.every(entry=>entry.available_editions?.includes(id)));
 cards.openEditionGallery=function(){
  const m=cards.modal('Special edition frames');m.inner.classList.add('naiEditionGallery');
@@ -344,8 +344,8 @@ cards.editEdition=async function(entry,owner,kind,onSaved){
   tools.append(el('h3','','Owned traits'),chips,displayLabel,el('hr'),addLabel,addButton,el('p','naiCollectionMuted','Automatic uses the sole owned trait when there is no automatic title. Save changes to keep your additions and selection. Captain is assigned automatically from set membership.'));
   layout.append(preview,tools);m.body.replaceChildren(layout);
   function redraw(){const effective=draft.choice==='auto'?(entry.automatic_editions?.[0]||([...new Set([...owned,...automatic])].length===1?[...new Set([...owned,...automatic])][0]:null)):draft.choice==='none'?null:draft.choice;preview.replaceChildren(cards.lightCard({...entry,edition_id:effective,edition_settings:draft},board.entries,owner,im,true,mid));}
-  function choices(){const all=new Set([...owned,...automatic]);chips.replaceChildren();for(const [id,name] of cards.editionNames.filter(([id])=>all.has(id))){const chip=el('div','naiOwnedTrait'),use=el('button','',name);use.type='button';use.setAttribute('aria-pressed',String(draft.choice===id));use.onclick=()=>{draft.choice=id;choices();redraw()};chip.append(use);if(automatic.has(id))chip.append(el('small','','Automatic'));if(owned.has(id)){const remove=el('button','','×');remove.type='button';remove.setAttribute('aria-label','Remove '+name+' trait');remove.onclick=()=>{owned.delete(id);if(draft.choice===id&&!automatic.has(id))draft.choice='auto';choices();redraw()};chip.append(remove)}chips.append(chip)}if(!all.size)chips.append(el('p','naiCollectionMuted','No edition traits yet.'));
-   display.replaceChildren();for(const [id,name] of [['auto','Automatic'],['none','Base card'],...cards.editionNames.filter(([id])=>all.has(id))]){const o=el('option','',name);o.value=id;display.append(o)}display.value=draft.choice||'auto';
+  function choices(){const all=new Set([...owned,...automatic]);chips.replaceChildren();for(const [id,name] of cards.editionNamesFor(owner).filter(([id])=>all.has(id))){const chip=el('div','naiOwnedTrait'),use=el('button','',name);use.type='button';use.setAttribute('aria-pressed',String(draft.choice===id));use.onclick=()=>{draft.choice=id;choices();redraw()};chip.append(use);if(automatic.has(id))chip.append(el('small','','Automatic'));if(owned.has(id)){const remove=el('button','','×');remove.type='button';remove.setAttribute('aria-label','Remove '+name+' trait');remove.onclick=()=>{owned.delete(id);if(draft.choice===id&&!automatic.has(id))draft.choice='auto';choices();redraw()};chip.append(remove)}chips.append(chip)}if(!all.size)chips.append(el('p','naiCollectionMuted','No edition traits yet.'));
+   display.replaceChildren();for(const [id,name] of [['auto','Automatic'],['none','Base card'],...cards.editionNamesFor(owner).filter(([id])=>all.has(id))]){const o=el('option','',name);o.value=id;display.append(o)}display.value=draft.choice||'auto';
    add.replaceChildren();for(const [id,name] of availableNames(owner,[entry]).filter(([id])=>!all.has(id))){const o=el('option','',name);o.value=id;add.append(o)}add.disabled=addButton.disabled=!add.options.length;
   }
   display.onchange=()=>{draft.choice=display.value;choices();redraw()};addButton.onclick=()=>{if(add.value)owned.add(add.value);choices();redraw()};
@@ -355,7 +355,7 @@ cards.editEdition=async function(entry,owner,kind,onSaved){
 cards.bulkEdition=function(entries,owner,kind,onSaved){
  const m=cards.modal('Edition traits · '+entries.length+' cards'),addLabel=el('label','','Add a trait to selected cards'),add=el('select'),displayLabel=el('label','','Display an owned frame'),display=el('select');add.setAttribute('aria-label','Bulk add trait');display.setAttribute('aria-label','Bulk displayed frame');
  for(const [id,name] of availableNames(owner,entries)){const count=entries.filter(e=>e.owned_editions?.includes(id)).length,o=el('option','',name+' · '+count+'/'+entries.length+' already own');o.value=id;add.append(o)}
- for(const [id,name] of [['auto','Automatic'],['none','Base card'],...cards.editionNames.filter(([id])=>entries.every(e=>e.owned_editions?.includes(id)))]){const o=el('option','',name);o.value=id;display.append(o)}addLabel.append(add);displayLabel.append(display);
+ for(const [id,name] of [['auto','Automatic'],['none','Base card'],...cards.editionNamesFor(owner).filter(([id])=>entries.every(e=>e.owned_editions?.includes(id)))]){const o=el('option','',name);o.value=id;display.append(o)}addLabel.append(add);displayLabel.append(display);
  const save=(text,payload)=>{const b=el('button','',text);b.type='button';b.onclick=()=>m.run(async()=>{const current=await cards.load(owner),saved=await root.naiOutfitRequest('/api/collection/edition',{character_id:owner,revision:current.collection.revision,kind,entry_ids:entries.map(e=>e.id),...payload()});cards.cache.set(owner,saved);m.wrap.remove();onSaved?.();});return b;};m.body.append(el('p','naiCollectionMuted','Traits stay owned when you switch frames. Photo framing is preserved.'),addLabel,save('Add trait to selected cards',()=>({add_traits:[add.value]})),el('hr'),displayLabel,save('Display frame on selected cards',()=>({choice:display.value})));
 };
 })();
