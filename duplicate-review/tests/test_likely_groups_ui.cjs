@@ -138,7 +138,7 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/play
     await page.getByRole('combobox',{name:'Suggestion range'}).selectOption('closest');
     await page.waitForFunction(()=>!busy);
     await picker.selectOption('library:existing');
-    await page.waitForFunction(()=>document.querySelector('#likelyGroups .match-examples img')&&!busy);
+    await page.waitForFunction(()=>document.querySelector('#likelyGroups .set-member-photos button:not(.pending-member) img')&&!busy);
     const tiles=postBrowser.locator('figure');
     const postResponse=async action=>{
       const [response]=await Promise.all([
@@ -272,7 +272,8 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/play
     await groupView();await dialog.getByRole('button',{name:'Use a separate Set'}).click();
     await idle();
     assert.equal(await picker.inputValue(),'');
-    assert.equal(await dialog.locator('.match-examples figure').count(),0);
+    assert.equal(await dialog.locator('.set-member-photos button:not(.pending-member)').count(),0);
+    assert(await dialog.locator('.set-member-photos .pending-member').count()>0);
     const separateName=dialog.getByRole('textbox',{name:'New Set name'});
     assert.equal((await separateName.inputValue()).toLowerCase(),'existing shoot 1');
     await separateName.fill(' existing shoot ');

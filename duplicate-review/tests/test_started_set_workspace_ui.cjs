@@ -63,11 +63,26 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES + '/pl
   assert((await suggestion.locator('img').boundingBox()).height>160);
   assert(await suggestion.locator('img').getAttribute('alt'));
   await visualPick.check();
+  const pending=members.locator('.pending-member');
+  assert.deepEqual(new Set(await pending.evaluateAll(a=>a.map(b=>b.dataset.memberId))),new Set([gap,extras[1]]));
+  assert.deepEqual(await page.evaluate(id=>data.sets.find(g=>g.id===id).members,set),seeds);
   await related.getByRole('button',{name:'Back to group'}).click();
   assert(await gapTile.locator('input').isChecked());
   await page.setViewportSize({width:1440,height:900});
+  const matching=post.locator('select[aria-label="Matching post"]');
+  await matching.locator('option[value="forum:pending-repost"]').waitFor({state:'attached'});
+  // Pinning a visual reference must not narrow the shoot's post list.
+  const pinnedUpdate=page.waitForResponse(r=>r.url().endsWith('/likely-groups')&&r.request().postDataJSON()?.related&&r.request().postDataJSON().suggestion_reference===gap);
+  await gapTile.locator('.match-reference').click();
+  const pinnedResults=await (await pinnedUpdate).json();
+  assert(pinnedResults.shoot_posts.some(p=>p.id==='forum:pending-repost'&&p.anchor_id===extras[1]));
+  await matching.selectOption('forum:pending-repost');
+  await post.locator('figure.located input[value="'+extras[1]+'"]').waitFor();
+  await matching.selectOption('forum:repost');
   await review.getByRole('button',{name:'Checked (2)',exact:true}).click();
   await review.locator('.likely-checked input[value="'+extras[1]+'"]').click();
+  await matching.locator('option[value="forum:pending-repost"]').waitFor({state:'detached'});
+  assert.deepEqual(await pending.evaluateAll(a=>a.map(b=>b.dataset.memberId)),[gap]);
   assert.deepEqual(await review.locator('.likely-checked input:checked').evaluateAll(a=>a.map(e=>e.value)),[gap]);
   await page.locator('#postsTab').click();await idle();
   assert.deepEqual(await page.evaluate(()=>[...selection]),[extras[0]]);
@@ -105,7 +120,7 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES + '/pl
   assert.deepEqual(new Set(await strip.locator('[data-member-id]').evaluateAll(a=>a.map(e=>e.dataset.memberId))),
    new Set(await page.evaluate(()=>data.sets.find(g=>g.id==='library:existing').members)));
   await picker.selectOption('');await idle();
-  assert.equal(await strip.count(),0);
+  assert(await strip.isHidden());
   assert.deepEqual(errors,[]);
   console.log('Posts run, cross-post gap, original #2, Set filter, pinned visual reference, independent checks, approval and reload passed.');
  } finally {if(browser)await browser.close();server.kill()}

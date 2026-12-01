@@ -51,6 +51,12 @@ with tempfile.TemporaryDirectory() as temp:
         if '--likely-additions' in sys.argv:
             from test_likely_shoots import add_completion_photos
             extras,gap=add_completion_photos(bulk,ids)
+            photo=bulk.current['source_catalog'][extras[1]]
+            source='forum:pending-repost'
+            origin=dict(key=source,kind='forum',label='Pending photo repost',path=photo['path'])
+            photo['sources'][source]=origin
+            photo['origins'].append(origin)
+            bulk.persist()
             selection_info.update(extras=extras,gap=gap)
         if '--likely-post-details' in sys.argv:
             from test_likely_sets import add_post_extra, add_review_gallery

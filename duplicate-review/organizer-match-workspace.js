@@ -205,6 +205,7 @@ function groupRelatedPanel(context){
   if(photo){ref.append(el('small','Using '+(photo.display_name||photo.name)),button('Clear reference',()=>reference(photo.id),'small quiet'))}
   for(const b of document.querySelectorAll('.match-reference'))b.setAttribute('aria-pressed',String(b.dataset.photo===params.suggestion_reference));
   if(!params.ids.length&&!params.suggestion_reference&&!params.target){
+   context.updatePosts([]);
    status.textContent='';list.replaceChildren(el('p','Check a photo or use its ◎ button to find similar images.','muted'));return;
   }
   status.textContent='Finding related photos…';
@@ -212,6 +213,7 @@ function groupRelatedPanel(context){
    try{
     const r=await api('likely-groups',{...context.request,...params,offset,related:true});
     if(!current(n))return;
+    context.updatePosts(r.shoot_posts||[]);
     offset=r.offset||0;status.textContent='';
     paintRelatedResults(list,r,{inline:true,only:only.checked,disableUse:g=>g.in_purgatory||g.id===context.state.target,
      tile:(item,items)=>context.tile(item,items),goPage:at=>{offset=at;schedule(true);list.scrollTop=0},

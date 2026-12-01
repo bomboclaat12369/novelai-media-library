@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "id": "workbench-finish-additions-2.0.62",
+  "id": "workbench-pending-shoot-photos-2.0.63",
   "components": ["workbench"],
   "publish": true,
-  "workbench_notes": "Finish a saved Set's additions review in one action. Unchecked suggestions stay available for other Sets. In matching posts, click a photo's In Set label to choose the destination."
+  "workbench_notes": "Auto-match shows checked photos with a pending outline alongside saved shoot members. Matching posts follow the checked photos before approval."
 }

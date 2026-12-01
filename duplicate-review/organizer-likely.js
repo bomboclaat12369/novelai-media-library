@@ -40,6 +40,8 @@ likelyStyle.textContent = `
  .set-member-photos button{flex:none;padding:0;background:var(--panel);overflow:hidden}
  .set-member-photos img{display:block;width:68px;height:clamp(42px,9vh,84px);object-fit:contain}
  .set-members-strip .row{gap:6px;margin-top:3px}
+ .set-member-photos button.pending-member{border:2px dashed var(--accent)}
+ .set-members-strip .pending-count{color:var(--accent)}
  #likelyGroups h2,#likelyGroups h3{margin:0}
  #likelyGroups .match-body{flex:1;max-height:none;min-height:0;padding:8px 12px}
  #likelyGroups .match-body>p{margin:4px 0 8px}
@@ -382,11 +384,13 @@ async function openLikelyGroups(breadth='closest',at){
   size.onchange=()=>localStorage.setItem('organizer-likely-photo-size',size.value);
   applySize();sizeLabel.append(size);destination.append(sizeLabel);
   body.append(destination);
-  if(breadth==='started'&&state.target&&page.destination_members?.length){
-   const members=page.destination_members, target=state.target;
+  const savedMembers=page.destination_members||[], savedIds=new Set(savedMembers), target=state.target;
+  const updateMemberStrip=makeMemberStrip();
+  function makeMemberStrip(){
+   let members=[],previousChecks;
    const strip=el('details',undefined,'set-members-strip'), grid=el('div',undefined,'set-member-photos');
-   const setName=data.sets.find(g=>g.id===target)?.name||'this Set';
-   const summary=el('summary','Already in '+setName+' ('+members.length+')');
+   const setName=data.sets.find(g=>g.id===target)?.name||'this shoot';
+   const summary=el('summary');
    if(state.memberTarget!==target){state.memberTarget=target;state.memberOffset=0;state.membersCollapsed=false}
    strip.open=!state.membersCollapsed;strip.ontoggle=()=>{if(strip.isConnected)state.membersCollapsed=!strip.open};
    const paging=el('div',undefined,'row'), size=12;
@@ -401,7 +405,10 @@ async function openLikelyGroups(breadth='closest',at){
       if(!photo){toast('This Set photo is no longer available.');return}
       preview(photo,loaded.images,'',target,setName,true);
      }));
-     btn.setAttribute('aria-label','Enlarge photo '+(offset+index+1)+' in '+setName);
+     const pending=!savedIds.has(id);
+     btn.classList.toggle('pending-member',pending);
+     btn.setAttribute('aria-label','Enlarge '+(pending?'pending ':'')+'photo '+(offset+index+1)+' in '+setName);
+     if(pending)btn.title='Pending approval';
      const img=el('img');img.alt='';img.src=imageURL(id,240);img.loading='lazy';
      btn.dataset.memberId=id;btn.append(img);grid.append(btn);
     }
@@ -412,7 +419,17 @@ async function openLikelyGroups(breadth='closest',at){
     }
    }
    strip.append(summary,grid,paging);body.append(strip);
-   showMembers(Math.min(state.memberOffset||0,Math.floor((members.length-1)/size)*size));
+   return ()=>{
+    const pending=[...state.selected].filter(id=>!savedIds.has(id)).reverse();
+    const signature=JSON.stringify(pending);
+    if(signature===previousChecks)return;
+    if(previousChecks!==undefined)state.memberOffset=0;
+    previousChecks=signature;members=[...pending,...savedMembers];
+    strip.hidden=!members.length;
+    summary.textContent=(target?'Already in '+setName:'This shoot')+' ('+savedMembers.length+' saved)';
+    if(pending.length)summary.append(el('span',' · '+pending.length+' pending','pending-count'));
+    showMembers(Math.max(0,Math.min(state.memberOffset||0,Math.floor((members.length-1)/size)*size)));
+   };
   }
   const hint=discarding?'Check photos in either pane to send to Discard. You can restore them from Discarded.':
    state.splitting||page.remaining_group?'Check one shoot at a time. After saving, the remaining photos stay here.':
@@ -447,7 +464,6 @@ async function openLikelyGroups(breadth='closest',at){
   }
   if(state.target){
    const refTools=el('div',undefined,'likely-tools');
-   if(breadth!=='started')refTools.append(el('h3','Already in the destination Set'));
    if(!discarding)refTools.append(button('Use a separate Set',()=>task(async()=>{
     state.separateFrom=state.target;
     if(!state.named&&page.separate_name){state.name=page.separate_name;state.named=true}
@@ -455,9 +471,6 @@ async function openLikelyGroups(breadth='closest',at){
     const field=body.querySelector('[aria-label="New Set name"]');field?.focus();field?.select();
    })));
    suggestions.append(refTools);
-   const refs=el('div',undefined,'match-examples likely-photos');
-   if(breadth!=='started'&&!hideAssigned)for(const photo of page.references)refs.append(photoFigure(photo,page.references,'',state.target,state.name));
-   suggestions.append(refs);
   }
   function photoChoice(photo,list,source='',compact=false){
    state.known.set(photo.id,{...state.known.get(photo.id),...photo});
@@ -548,8 +561,13 @@ async function openLikelyGroups(breadth='closest',at){
   }
   const browser=el('details',undefined,'likely-post-browser'), postPicker=el('select');
   const controls=el('div',undefined,'likely-post-controls'), postStatus=el('span'), extraGrid=el('div',undefined,'likely-photos');
-  const posts=[...(page.source_posts||[])], groupKey=page.key;
-  for(const p of state.extraPosts||[])if(!posts.some(v=>v.id===p.id))posts.push(p);
+  const groupKey=page.key, basePosts=page.source_posts||[];
+  function matchingOptions(related){
+   const options=new Map();
+   for(const p of [...basePosts,...(state.extraPosts||[]),...related])options.set(p.id,{...options.get(p.id),...p});
+   return [...options.values()];
+  }
+  let posts=matchingOptions(state.shootPosts||[]);
   let request=0, displayed='', currentPage=null, selectableIds=null;
   postPicker.setAttribute('aria-label','Matching post');
   for(const post of posts)postPicker.add(new Option(post.label,post.id));
@@ -616,7 +634,7 @@ async function openLikelyGroups(breadth='closest',at){
   postStatus.setAttribute('role','status');controls.append(postPicker,nextPost,postTools,postStatus,back,more);
   if(discarding){bulkSelect.hidden=true;merge.hidden=true}
   browser.append(el('summary','Browse matching posts'),controls,extraGrid);
-  if(posts.length)comparison.append(browser);
+  comparison.append(browser);
   async function showPost(at,focusId){
    const source=postPicker.value, serial=++request;
    if(source!==displayed)selectableIds=null;
@@ -634,7 +652,7 @@ async function openLikelyGroups(breadth='closest',at){
     state.visited??=new Set();state.visited.add(source);
     for(const option of postPicker.options){
      const post=posts.find(p=>p.id===option.value);
-     option.textContent=(state.visited.has(option.value)?'✓ ':'')+post.label;
+     option.textContent=postLabel(post);
     }
     back.hidden=more.hidden=result.total<=result.limit;
     postStatus.textContent=result.total?'Page '+(1+Math.floor(result.offset/result.limit))+' of '+Math.ceil(result.total/result.limit)+' · '+(result.offset+1)+'–'+(result.offset+result.photos.length)+' of '+result.total+' photos':'No photos in this post.';
@@ -680,13 +698,37 @@ async function openLikelyGroups(breadth='closest',at){
    if(browser.open&&!displayed)showPost(state.postOffset,state.anchor);
    if(!browser.open){request++;displayed=''}
   };
-  postPicker.onchange=()=>{state.postOrder='original';showPost()};
+  postPicker.onchange=()=>{
+   state.postOrder='original';
+   const source=postPicker.value;
+   showPost(undefined,posts.find(p=>p.id===source)?.anchor_id);
+   updatePosts(state.shootPosts||[]);
+  };
+  function postLabel(post){
+   return (state.visited?.has(post.id)?'✓ ':'')+post.label+(post.viewing?' · currently open':'');
+  }
+  function updatePosts(related){
+   state.shootPosts=related;
+   const current=postPicker.value, next=matchingOptions(related);
+   // Keep the post being inspected open until the reviewer navigates away.
+   if(current&&browser.open&&!next.some(p=>p.id===current)){
+    const viewing=posts.find(p=>p.id===current);
+    if(viewing)next.push({...viewing,viewing:true});
+   }
+   posts=next;
+   postPicker.replaceChildren(...posts.map(p=>new Option(postLabel(p),p.id)));
+   if(posts.some(p=>p.id===current))postPicker.value=current;
+   nextPost.hidden=posts.length<2;
+   const tab=viewButtons.get('posts');
+   tab.hidden=!posts.length;tab.textContent='Matching posts ('+posts.length+')';
+  }
   const viewButtons=new Map();
   function viewButton(key,label){
    const control=button(label,()=>{setPane(key);body.scrollTop=0},'small');
    viewButtons.set(key,control);nav.append(control);
   }
-  if(posts.length)viewButton('posts','Matching posts ('+posts.length+')');
+  viewButton('posts','Matching posts ('+posts.length+')');
+  viewButtons.get('posts').hidden=!posts.length;
   viewButton('group','Group ('+page.photos.length+')');
   if(additionCount)viewButton('additions','Possible additions ('+additionCount+')');
   const checkedPane=el('section',undefined,'likely-checked'), checkedGrid=el('div',undefined,'likely-photos');
@@ -774,6 +816,7 @@ async function openLikelyGroups(breadth='closest',at){
    }
   };
   function updateSelection(){
+   updateMemberStrip();
    for(const check of [...comparison.querySelectorAll('input[type=checkbox]'),...matchWorkspace.right.querySelectorAll('.match-photo input[type=checkbox]')])check.checked=!check.disabled&&(discarding?state.discards:state.selected).has(check.value);
    bulkSelect.disabled=!currentPage||!selectableIds?.length;
    merge.disabled=!currentPage||hideAssigned;
@@ -804,7 +847,7 @@ async function openLikelyGroups(breadth='closest',at){
    sendDiscard.textContent='Send to Discard ('+(state.discards?.size||0)+')';
    sendDiscard.disabled=!state.discards?.size;
   }
-  sideControls=groupRelatedPanel({request:{job,scope,session,key:groupKey},state,current:()=>!closed&&comparison.isConnected,
+  sideControls=groupRelatedPanel({request:{job,scope,session,key:groupKey},state,updatePosts,current:()=>!closed&&comparison.isConnected,
    tile:(photo,list)=>photoChoice(photo,list,photo.source_key,true),preview:(p,list)=>photoFigure(p,list,'',state.target,state.name),useSet:chooseTarget,openPost});
   invalidateSide=sideControls.dispose;
   likelyViewerActions={state,choose:id=>{

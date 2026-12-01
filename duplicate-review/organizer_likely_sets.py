@@ -159,9 +159,11 @@ def load_page(organizer, body):
         return page(organizer, review, body, state)
 
 
-def matching_posts(organizer, row):
+def matching_posts(organizer, row, *, include_browsed=True):
     keys = list(row['posts'].values())
     keys.extend(row.get('matching_sources', ()))
+    if include_browsed:
+        keys.extend(row.get('browsed_sources', ()))
     keys.extend(hit['post'] for hit in row.get('addition_evidence', {}).values())
     for link in row['source_links']:
         keys.extend([link['source']] if 'source' in link else link.get('sources', []))
@@ -285,6 +287,14 @@ def owns_photo(organizer, group, ident):
     return ident in group['members']
 
 
+def destination_photos(organizer, destination):
+    members = destination.get('members', ())
+    ownership = dict(destination, members=set(members), removed_members=set(destination.get('removed_members', ())))
+    return [i for i in members if i in organizer.catalog
+            and i not in organizer.discarded and not organizer.catalog[i].get('quarantine_only')
+            and organizer.catalog[i].get('media_type', 'image') == 'image' and owns_photo(organizer, ownership, i)]
+
+
 def related_page(organizer, review, body, state):
     """Use the Posts ranker, keeping manual picks scoped to this review offer."""
     row = next((r for r in review.rows if r['key'] == body.get('key')), None)
@@ -299,7 +309,17 @@ def related_page(organizer, review, body, state):
         blocked = blocked_for_destination(organizer, db, destination, ids)
     seen = review.visual.setdefault(row['key'], {})
     connected = review.connected.setdefault(row['key'], set())
-    connected.update((p['id'], p['anchor_id']) for p in result['posts'])
+    # A pinned visual reference narrows the sidebar, while the post browser
+    # follows all photos in the shoot, including its pending checks.
+    shoot = dict.fromkeys([*destination_photos(organizer, destination), *body.get('ids', ())])
+    posts = {}
+    for ident in shoot:
+        for key in organizer.catalog[ident]['sources']:
+            if key in organizer.posts and key not in mixed:
+                post = posts.setdefault(key, dict(id=key, label=organizer.posts[key]['label'], shared=0))
+                post.update(shared=post['shared'] + 1, anchor_id=ident)
+    result['shoot_posts'] = sorted(posts.values(), key=lambda p: (-p['shared'], p['label'], p['id']))
+    connected.update((p['id'], p['anchor_id']) for p in [*result['posts'], *result['shoot_posts']])
     for photo in result['images']:
         ident = photo['id']
         sources = [p for p in organizer.catalog[ident]['sources'] if p in organizer.posts and p not in mixed]
@@ -327,7 +347,7 @@ def source_page(organizer, review, body, state):
         if (source, focus_id) not in review.connected.get(row['key'], ()) and (
                 focus_id not in known or source not in organizer.catalog[focus_id]['sources']):
             raise ValueError('Choose a matching post for this group.')
-        row.setdefault('matching_sources', []).append(source)
+        row.setdefault('browsed_sources', []).append(source)
     assigned = {}
     linked = {g['library_id']: g for g in groups.values() if g.get('library_id')}
     placement = organizer.library_placement or {}
@@ -492,11 +512,8 @@ def page(organizer, review, body, state):
         else:
             labels = [organizer.posts.get(p,{}).get('label',p) for p in link['sources']]
             reason = f'The same surviving photo links nearby images in {labels[0]} and {labels[1]}.'
-    if review.breadth == 'started' and destination:
-        answer['destination_members'] = [i for i in destination['members'] if i in organizer.catalog
-                                        and i not in organizer.discarded and not organizer.catalog[i].get('quarantine_only')
-                                        and organizer.catalog[i].get('media_type', 'image') == 'image'
-                                        and owns_photo(organizer, destination, i)]
+    if destination:
+        answer['destination_members'] = destination_photos(organizer, destination)
     answer.update(key=row['key'], proposed_target=row['target'], destination=chosen, new_name=new_name(used),
                   remaining_group=bool(row.get('parent_group')), separate_name=separate_name,
                   blocked_checked=sorted(blocked),
@@ -506,7 +523,7 @@ def page(organizer, review, body, state):
                              for p, photos in additions.items()],
                   alternatives=row['alternatives'], source_reason=reason,
                   source_posts=[{'id': key, 'label': organizer.posts[key].get('label') or key}
-                                for key in matching_posts(organizer, row)],
+                                for key in matching_posts(organizer, row, include_browsed=False)],
                   photos=[photo(i) for i in row['members']], references=[photo(i) for i in refs])
     return answer
 
