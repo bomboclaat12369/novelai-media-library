@@ -1,6 +1,11 @@
 {
   "schema": 1,
-  "id": "mikayla-profile-jersey-2.9.47",
-  "components": ["standalone"],
-  "publish": true
+  "id": "demaiter-jersey-manual-edition-2.9.48",
+  "components": [
+    "standalone",
+    "runtime",
+    "workbench"
+  ],
+  "publish": true,
+  "workbench_notes": "Includes companion support for selecting Demaiter Jersey on individual Mikayla cards."
 }

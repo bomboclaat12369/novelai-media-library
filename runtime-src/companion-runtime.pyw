@@ -1245,7 +1245,9 @@ class BattleRankings:
         return cards
 
     def _card_metadata(self, board, rows, owner, kind):
-        cards=board.get('cards') or {};collection=self.store.character(owner).get('collection') or {};prefs=collection.get('titles',{})
+        person=self.store.character(owner)
+        cards=board.get('cards') or {};collection=person.get('collection') or {};prefs=collection.get('titles',{})
+        jersey_eligible=person['name'].strip().casefold() in ('mikayla','mikayla demaiter')
         edition_pool_qualified=sum(not r['provisional'] for r in rows)>=10
         for row in rows:
             row['arrival']=copy.deepcopy(cards.get('arrivals',{}).get(row['id']))
@@ -1279,6 +1281,8 @@ class BattleRankings:
             # Honor an existing explicit title opt-out until an edition is selected.
             if not settings and row['title_choice']=='none':choice='none'
             available=['number-one','former-one']+list(MANUAL_CARD_EDITIONS)
+            if jersey_eligible and not row.get('duo_side'):
+                available.append('demaiter-jersey')
             traits=[t for t in settings.get('traits',([choice] if choice in available else [])) if t in available]
             owned=list(dict.fromkeys(traits+automatic))
             row['owned_editions']=owned

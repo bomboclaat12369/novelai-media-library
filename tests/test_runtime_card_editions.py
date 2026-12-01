@@ -11,6 +11,23 @@ class CardEditions(unittest.TestCase):
         return self.store.collection_request(action, {'character_id':self.character['id'], **kw})
     def board(self, kind='images'):
         return self.store.battles.request('summary', {'character_id':self.character['id'], 'kind':kind})
+    def test_jersey_is_personal_and_opt_in(self):
+        photo=self.import_image(0)
+        key='demaiter-jersey'
+        def select(choice, **changes):
+            return self.collection('edition',revision=self.collection()['collection']['revision'],
+                                   entry_id=photo['id'],choice=choice,**changes)
+        with self.assertRaises(ValueError):
+            select(key,add_traits=[key])
+        self.character['name']='Mikayla'
+        original=self.board()['entries'][0]
+        self.assertIn(key,original['available_editions'])
+        self.assertNotIn(key,original['automatic_editions'])
+        self.assertNotEqual(key,original['edition_id'])
+        select(key,add_traits=[key])
+        self.assertEqual(self.board()['entries'][0]['edition_id'],key)
+        select('auto',remove_traits=[key])
+        self.assertEqual(self.board()['entries'][0]['edition_id'],original['edition_id'])
     def test_manual_editions_persist_without_changing_ratings_or_originals(self):
         a,b=[self.import_image(i) for i in range(2)]
         group=self.store.create_set(self.character['id'],'Shoot',[a['id'],b['id']],preserve_placement=True)

@@ -46,7 +46,7 @@
    if(photoId!==selected.id){const blob=await new Promise((resolve,reject)=>GM_xmlhttpRequest({method:'GET',url:'http://127.0.0.1:8765/api/media/'+encodeURIComponent(selected.id)+'/original',responseType:'blob',timeout:120000,onload:r=>r.status===200?resolve(r.response):reject(Error('Original image unavailable')),onerror:()=>reject(Error('Original image unavailable')),ontimeout:()=>reject(Error('Original image timed out'))}));if(seq!==serial||!panel.isConnected)return;if(photoUrl)URL.revokeObjectURL(photoUrl);photoUrl=URL.createObjectURL(blob);photoId=selected.id;}
    if(seq!==serial||!panel.isConnected)return;const started=performance.now();
    grid.replaceChildren();grid.style.gridTemplateColumns='repeat(auto-fit,minmax(min(100%,'+size.value+'px),'+size.value+'px))';
-   for(const [id,label] of [['none','Base card'],...cards.editionNames]){
+   for(const [id,label] of [['none','Base card'],...cards.editionNamesFor(owner)]){
     const preview={...(entry||{}),id:selected.id,images:[selected.id],name:selected.original_name,count:1,tier:tier.value,rating:entry?.rating||1200,played:entry?.played||3,provisional:false,rating_status:'Developing',position:Math.max(1,Number(number.value)||1),preview_name:name.value,preview_ovr:Math.max(0,Math.min(99,Number(overall.value)||0)),edition_id:id==='none'?null:id,edition_settings:{...(entry?.edition_settings||{}),choice:id},titles:[]};
     const im=make('img');im.className='naiFramedSource';im.alt=selected.original_name;im.src=photoUrl;
     const tile=make('article'),card=cards.lightCard(preview,rows||[preview],owner,im,true,selected.id);card.style.width='100%';card.style.aspectRatio='3 / 4';

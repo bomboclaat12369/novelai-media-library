@@ -331,7 +331,7 @@
       const select=(label,values,value)=>{const e=make('select');e.setAttribute('aria-label',label);for(const [val,text] of values){const o=make('option','',text);o.value=val;e.append(o)}e.value=value;toolbar.append(e);return e};
       const tierFilter=select('Rank filter',[['all','All ranks'],...['Grandmaster','Master','Diamond','Platinum','Gold','Silver','Bronze','Provisional','Unranked','Placement'].map(x=>[x,x])],galleryTier);
       const statusFilter=select('Confidence filter',[['all','All confidence levels'],['Unrated','Unrated'],['Provisional','Provisional'],['Developing','Developing'],['Established','Established']],galleryStatus);
-      const editionFilter=select('Edition filter',[['all','All editions'],['special','Special editions only'],['base','Base cards only'],...(kind.value==='images'?[['duo','Duo']]:[]),...root.naiCards.editionNames],galleryEdition);
+      const editionFilter=select('Edition filter',[['all','All editions'],['special','Special editions only'],['base','Base cards only'],...(kind.value==='images'?[['duo','Duo']]:[]),...root.naiCards.editionNamesFor(owner)],galleryEdition);
       const order=select('Leaderboard order',[['rank','MMR ranking'],['movement','Recent movement'],['risers','Biggest risers'],['fallers','Biggest falls']],galleryOrder);
       const columns=select('Cards per row',[4,5,6,7,8,9,10].map(n=>[String(n),n+' cards per row']),String(galleryColumns));board.append(toolbar);
       const cropFilter=galleryDebug?select('Crop filter',[['all','All crops'],['auto-unchecked','Auto-positioned · Unchecked'],['auto-checked','Auto-positioned · Checked'],['auto','All auto-positioned'],['custom','Manual custom crops'],['default','Default crops']],galleryCrop):null;

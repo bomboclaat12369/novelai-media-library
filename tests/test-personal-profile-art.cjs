@@ -140,6 +140,38 @@ async function run() {
       await page.locator('.naiProfileCard.naiCardShell > .naiCardRail').waitFor();
       assert.equal(await page.locator('.naiProfileCard > .naiCardAttributes > div').count(), 4);
     });
+    await withFixture(browser, 'Mikayla', async page => {
+      for (const kind of ['images','sets']) {
+        const before = await page.evaluate(async kind => {
+          const root = document.querySelector('#nai-media-host').shadowRoot;
+          const owner = root.querySelector('#characterSelect').value;
+          const board = await root.naiOutfitRequest('/api/battles/summary',{character_id:owner,kind});
+          const entry = board.entries.find(row => !row.leader && !row.duo_side);
+          await root.naiCards.editEdition(entry,owner,kind);
+          return {id:entry.id, leader:board.entries.find(row=>row.leader)?.edition_id};
+        }, kind);
+        await page.getByLabel('Add an edition trait').selectOption('demaiter-jersey');
+        await page.getByRole('button',{name:'Add trait',exact:true}).click();
+        await page.getByLabel('Displayed frame').selectOption('demaiter-jersey');
+        const preview=page.locator('.naiEditionLivePreview [data-edition="demaiter-jersey"]');
+        const result=await preview.evaluate(async card=>{
+          const img=card.querySelector('.naiEditionFrame'),photo=card.querySelector('.naiFramedSource');
+          await Promise.all([img.decode(),photo.decode()]);
+          const box=photo.parentElement.getBoundingClientRect(), outer=card.getBoundingClientRect();
+          return [img.naturalWidth,img.naturalHeight,(box.left-outer.left)/outer.width,box.height/outer.height];
+        });
+        assert.deepEqual(result.slice(0,2),art.canvas);
+        assert.ok(Math.abs(result[2]-144/1049)<.002 && Math.abs(result[3]-1000/1500)<.002);
+        await page.getByRole('button',{name:'Save changes',exact:true}).click();
+        await preview.waitFor({state:'detached'});
+        const after=await page.evaluate(async kind=>{
+          const root=document.querySelector('#nai-media-host').shadowRoot;
+          return (await root.naiOutfitRequest('/api/battles/summary',{character_id:root.querySelector('#characterSelect').value,kind})).entries;
+        },kind);
+        assert.equal(after.find(row=>row.id===before.id).edition_id,'demaiter-jersey');
+        assert.equal(after.find(row=>row.leader)?.edition_id,before.leader);
+      }
+    });
   } finally { await browser.close(); }
   console.log('Passed profile artwork, photo swap, full image, crop persistence, mobile and other-owner checks.');
 }

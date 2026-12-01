@@ -670,7 +670,7 @@
   if(!traits.childElementCount)traits.append(el('span','','No traits'));
   const field=(label,values,value)=>{const l=el('label','',label),select=el('select');select.setAttribute('aria-label',label+' for '+entry.name);for(const [id,name]of values){const o=el('option','',name);o.value=id;select.append(o)}select.value=value;l.append(select);return [l,select];};
   const [displayLabel,display]=field('Frame',[['auto','Automatic'],['none','Base card'],...cards.editionNames.filter(([id])=>entry.owned_editions?.includes(id))],entry.edition_settings?.choice||'auto');display.onchange=()=>saveEdition({choice:display.value});
-  const additions=cards.editionNames.filter(([id])=>!entry.owned_editions?.includes(id));const [addLabel,add]=field('Add trait',[['','Choose trait…'],...additions],'');add.disabled=!additions.length;add.onchange=()=>{if(add.value)saveEdition({add_traits:[add.value]});};
+  const additions=cards.editionNamesFor(owner).filter(([id])=>entry.available_editions?.includes(id)&&!entry.owned_editions?.includes(id));const [addLabel,add]=field('Add trait',[['','Choose trait…'],...additions],'');add.disabled=!additions.length;add.onchange=()=>{if(add.value)saveEdition({add_traits:[add.value]});};
   panel.append(filename,actions);if(automaticFrame)panel.append(reviewActions);panel.append(traits,displayLabel,addLabel,message);return panel;
  };
 })();
