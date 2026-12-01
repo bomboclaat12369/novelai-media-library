@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "id": "workbench-suggestion-outline-2.0.64",
+  "id": "workbench-group-only-suggestion-outline-2.0.65",
   "components": ["workbench"],
   "publish": true,
-  "workbench_notes": "Auto-match opens on Additions for my Sets and uses a teal outline around suggested thumbnails and a gold border around selected cards. Both remain visible when a suggested photo is checked."
+  "workbench_notes": "Teal suggestion outlines appear only inside the Auto-match group review. Suggested additions in the sidebar use the standard card border and show gold when selected."
 }

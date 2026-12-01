@@ -69,8 +69,8 @@ likelyStyle.textContent = `
  .likely-photos .match-photo:has(input:checked){border-color:var(--accent)}
  .likely-photos .likely-enlarge{display:block;width:100%;padding:0;border:0;background:#0c1015}
  .likely-post-browser .match-photo.assigned{border:2px solid #78bbd7}
- .match-photo.shoot-suggestion .likely-enlarge,.likely-post-browser .located .likely-enlarge{position:relative}
- .match-photo.shoot-suggestion .likely-enlarge::after,.likely-post-browser .located .likely-enlarge::after{
+ .likely-comparison .shoot-suggestion .likely-enlarge,.likely-post-browser .located .likely-enlarge{position:relative}
+ .likely-comparison .shoot-suggestion .likely-enlarge::after,.likely-post-browser .located .likely-enlarge::after{
   content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;border:2px solid #48cec2}
  .likely-post-browser .located.shoot-suggestion .likely-enlarge::after{border-width:3px}
  .likely-post-browser .located:not(.shoot-suggestion) .likely-enlarge::after{border:2px dashed #c5cbd2}

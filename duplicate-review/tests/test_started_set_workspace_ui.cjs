@@ -62,6 +62,7 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES + '/pl
   assert.equal((await suggestion.innerText()).replace(/\s+/g,''),'Viewpost◎');
   assert((await suggestion.locator('img').boundingBox()).height>160);
   assert(await suggestion.locator('img').getAttribute('alt'));
+  assert.equal(await suggestion.locator('.likely-enlarge').evaluate(el=>getComputedStyle(el,'::after').borderTopStyle),'none');
   await visualPick.check();
   const pending=members.locator('.pending-member');
   assert.deepEqual(new Set(await pending.evaluateAll(a=>a.map(b=>b.dataset.memberId))),new Set([gap,extras[1]]));
