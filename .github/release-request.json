@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "id": "workbench-group-only-suggestion-outline-2.0.65",
+  "id": "workbench-compact-thumbnail-controls-2.0.66",
   "components": ["workbench"],
   "publish": true,
-  "workbench_notes": "Teal suggestion outlines appear only inside the Auto-match group review. Suggested additions in the sidebar use the standard card border and show gold when selected."
+  "workbench_notes": "Removed teal suggestion outlines. In the Suggested additions sidebar, an eye button opens the post and the checkbox area fills the rest of the footer beside the two buttons."
 }

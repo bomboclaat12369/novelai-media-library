@@ -149,10 +149,12 @@ matchLayout.textContent=`
  .related-photo-grid .card .caption{display:none}
  #matchRelated .related-photo-grid{grid-template-columns:repeat(auto-fill,minmax(min(100%,140px),1fr))}
  #matchRelated .related-photo-grid .match-photo img{height:auto;aspect-ratio:3/4;max-height:290px;object-fit:contain}
- #matchRelated .related-photo-grid .match-card-tools{justify-content:space-between;gap:3px;padding-top:3px}
- #matchRelated .related-photo-grid .match-card-tools label{flex:0 0 auto;justify-content:center;min-width:26px;min-height:28px}
+ #matchRelated .related-photo-grid .match-card-tools{display:flex;align-items:stretch;gap:3px;padding-top:3px}
+ #matchRelated .related-photo-grid .match-card-tools label{flex:1;min-width:20px;min-height:28px;padding:0 5px;justify-content:flex-start;border:1px solid var(--line);border-radius:5px;cursor:pointer}
+ #matchRelated .related-photo-grid label:has(input:enabled):hover{background:var(--panel)}
+ #matchRelated .related-photo-grid label:has(input:disabled){cursor:default}
+ #matchRelated .related-photo-grid .match-card-tools button{display:grid;place-items:center;flex:0 0 28px;padding:0;margin:0}
  #matchRelated .related-photo-grid input[type=checkbox]{width:16px;height:16px;margin:0;accent-color:var(--accent)}
- #matchRelated .related-photo-grid .match-reference{margin-inline-start:auto}
  #matchRelated .match-photo:has(input:checked){border-color:var(--accent)}
  #matchRelated .likely-source{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
  .match-mobile-nav,.match-mobile-related{display:none}

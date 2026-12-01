@@ -69,11 +69,9 @@ likelyStyle.textContent = `
  .likely-photos .match-photo:has(input:checked){border-color:var(--accent)}
  .likely-photos .likely-enlarge{display:block;width:100%;padding:0;border:0;background:#0c1015}
  .likely-post-browser .match-photo.assigned{border:2px solid #78bbd7}
- .likely-comparison .shoot-suggestion .likely-enlarge,.likely-post-browser .located .likely-enlarge{position:relative}
- .likely-comparison .shoot-suggestion .likely-enlarge::after,.likely-post-browser .located .likely-enlarge::after{
-  content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;border:2px solid #48cec2}
- .likely-post-browser .located.shoot-suggestion .likely-enlarge::after{border-width:3px}
- .likely-post-browser .located:not(.shoot-suggestion) .likely-enlarge::after{border:2px dashed #c5cbd2}
+ .likely-post-browser .located:not(.shoot-suggestion) .likely-enlarge{position:relative}
+ .likely-post-browser .located:not(.shoot-suggestion) .likely-enlarge::after{
+  content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;border:2px dashed #c5cbd2}
  .likely-membership{display:flex;flex-wrap:wrap;margin:-2px -2px 3px;border-radius:3px 3px 0 0;background:#294759;color:#eef9ff;font-size:.92em;font-weight:700;line-height:1.2;overflow-wrap:anywhere}
  .likely-photos .match-photo img{width:100%;height:auto;aspect-ratio:var(--ratio);max-height:min(70dvh,calc(var(--photo-size) * 1.8));object-fit:contain}
  .likely-photos label{display:flex;gap:6px;align-items:center;padding:4px 3px;cursor:pointer}
@@ -510,7 +508,12 @@ async function openLikelyGroups(breadth='started',at){
    pin.setAttribute('aria-label','Use '+photo.name+' for suggestions');pin.title='Use this photo for suggestions';
    pin.setAttribute('aria-pressed',String(state.reference===photo.id));foot.append(caption,pin);figure.append(foot);
    if(compact){
-    if(source)foot.insertBefore(button('View post',()=>openPost(source,photo.id,photo.source_label),'small likely-source'),pin);
+    if(source){
+     const viewPost=button('',()=>openPost(source,photo.id,photo.source_label),'small quiet likely-source');
+     viewPost.title='View post';viewPost.setAttribute('aria-label','View post');
+     viewPost.innerHTML='<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>';
+     foot.insertBefore(viewPost,pin);
+    }
     return figure;
    }
    if(photo.reason)figure.append(el('small',photo.reason,'muted'));

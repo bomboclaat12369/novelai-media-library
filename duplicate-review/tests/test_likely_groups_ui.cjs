@@ -79,17 +79,15 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/play
     await waitForLocated(suggested[0]);
     const outlines=check=>check.evaluate(input=>{
       const card=input.closest('figure'),ring=getComputedStyle(card.querySelector('.likely-enlarge'),'::after');
-      return {outer:getComputedStyle(card).borderTopColor,inner:ring.borderTopColor,style:ring.borderTopStyle};
+      return {outer:getComputedStyle(card).borderTopColor,style:ring.borderTopStyle};
     });
     const locatedCheck=postBrowser.locator('.located input');
     const both=await outlines(locatedCheck);
-    assert.equal(both.inner,'rgb(72, 206, 194)');
-    assert.equal(both.style,'solid');
-    assert.notEqual(both.outer,both.inner);
+    assert.equal(both.style,'none');
     await locatedCheck.uncheck();
     const suggestedOnly=await outlines(locatedCheck);
     assert.notEqual(suggestedOnly.outer,both.outer);
-    assert.equal(suggestedOnly.inner,both.inner);
+    assert.equal(suggestedOnly.style,'none');
     await locatedCheck.check();
     for(let i=suggested.length-1;i>=0;i--){
       await groupView();await links.nth(i).click();
