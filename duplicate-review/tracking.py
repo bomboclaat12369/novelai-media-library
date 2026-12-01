@@ -91,11 +91,21 @@ def inventory(db, job, legacy=False, previous=None):
     return cache
 
 
+def history_databases(owners):
+    for owner in owners:
+        yield owner.db()
+    state = getattr(owners[0], 'state_dir', None) if owners else None
+    if state:
+        from download_queue import DownloadQueue
+        for path in sorted((Path(state)/'download-intake').glob('*/downloads.sqlite3')):
+            yield DownloadQueue.history_db(path)
+
+
 def transfer(engine, bulk, organizer):
     """Bounded, resumable, idempotent pages; no growing history in UI responses."""
     destination=engine.library.request('/api/tracking/status')['instance']
-    for owner in (engine,bulk,organizer):
-        with owner.db() as db:
+    for connection in history_databases((engine,bulk,organizer)):
+        with connection as db:
             log=journal();cursor_key='transfer:'+destination
             cursor=db.execute('SELECT value FROM tracking_meta WHERE key=?',(cursor_key,)).fetchone()
             after=int(cursor[0]) if cursor else 0
@@ -123,6 +133,6 @@ def transfer(engine, bulk, organizer):
 
 def export_history(*owners):
     records=[]
-    for owner in owners:
-        with owner.db() as db:records.extend(journal().rows(db))
+    for connection in history_databases(owners):
+        with connection as db:records.extend(journal().rows(db))
     return {'schema':1,'events':records}

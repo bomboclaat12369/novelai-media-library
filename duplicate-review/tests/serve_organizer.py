@@ -88,12 +88,24 @@ with tempfile.TemporaryDirectory() as temp:
         org.mutate('save',{'job':'alice-job','revision':0,'name':'Alice Shoot','ids':[ids[3]]})
         bulk.activate('fixture-job')
     info=selection_info
+    if '--download-preview' in sys.argv:
+        import sqlite3
+        archive = Path(temp) / 'test archive.sqlite3'
+        db = sqlite3.connect(archive)
+        db.execute('CREATE TABLE archive(entry TEXT PRIMARY KEY)')
+        db.executemany('INSERT INTO archive VALUES(?)',[('goonboxMissing',),('goonboxLocal',),('imagepondUnmapped',)])
+        db.commit();db.close()
+        root = Path(temp) / 'images'
+        (root / 'Post 1' / 'scene (Local).jpg').write_bytes(b'sample')
+        bulk.current['config']['roots'] = [str(root)]
+        bulk.persist()
+        info = {'archive':str(archive)}
     if '--source-post' in sys.argv:
         from test_source_navigation import browser_inventory
         info=browser_inventory(bulk,org,ids)
     server=make_server(engine)
     print(json.dumps({'url':f'http://127.0.0.1:{server.server_port}/organizer','ids':ids,**info}),flush=True)
-    if '--source-post' in sys.argv or '--selection-review' in sys.argv:
+    if any(flag in sys.argv for flag in ('--source-post','--selection-review','--download-preview')):
         import threading
         worker=threading.Thread(target=server.serve_forever)
         worker.start()

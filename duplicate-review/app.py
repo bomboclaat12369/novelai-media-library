@@ -13,18 +13,22 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-if __name__ == '__main__' and '--pick-folder' not in sys.argv:
+if __name__ == '__main__' and not {'--pick-folder', '--pick-archive'}.intersection(sys.argv):
     from updater import launch_active
     launch_active()
 
 # Avoid loading NumPy for the native folder dialog subprocess.
-if '--pick-folder' in sys.argv:
+if {'--pick-folder', '--pick-archive'}.intersection(sys.argv):
     import tkinter as tk
     from tkinter import filedialog
     root = tk.Tk()
     root.withdraw()
     root.attributes('-topmost', True)
-    selected = filedialog.askdirectory(parent=root, title='Choose an image folder')
+    if '--pick-archive' in sys.argv:
+        selected = filedialog.askopenfilename(parent=root, title='Choose a gallery-dl archive',
+                                              filetypes=[('SQLite archives', '*.sqlite3 *.sqlite *.db')])
+    else:
+        selected = filedialog.askdirectory(parent=root, title='Choose an image folder')
     root.destroy()
     print(selected)
     raise SystemExit()
@@ -55,6 +59,9 @@ def make_server(engine, port=0, token=None):
     checkpoints.recover()
     updater = Updater(engine.state_dir, VERSION)
     operation_lock = threading.RLock()
+    download_preview_lock = threading.Lock()
+    from download_pilot import DownloadPilot
+    downloads = DownloadPilot(engine.state_dir)
     bulk_html = (Path(__file__).parent / 'bulk' / 'ui.html').read_text(encoding='utf-8')
     organizer_html = (Path(__file__).parent / 'organizer.html').read_text(encoding='utf-8')
     update_js = (Path(__file__).parent / 'update-ui.js').read_text(encoding='utf-8')
@@ -64,7 +71,7 @@ def make_server(engine, port=0, token=None):
     bulk_html = bulk_html.replace('</body>','<script nonce="__TOKEN__">'+bulk_review_js+'</script>'+update_tag+'</body>')
     organizer_html = organizer_html.replace('__UPDATER__',update_js)
     organizer_html = organizer_html.replace('__ORGANIZER_WORKFLOW__',(Path(__file__).parent/'missing-files.js').read_text(encoding='utf-8')+'\n'+(Path(__file__).parent/'organizer-match-workspace.js').read_text(encoding='utf-8')+'\n'+(Path(__file__).parent/'organizer-workflow.js').read_text(encoding='utf-8')+'\n'+(Path(__file__).parent/'organizer-search.js').read_text(encoding='utf-8'))
-    review_scripts = ('organizer-session.js', 'organizer-commit.js', 'organizer-selection.js',
+    review_scripts = ('organizer-session.js', 'organizer-commit.js', 'organizer-selection.js', 'organizer-downloads.js',
                       'organizer-match-review.js', 'organizer-likely.js', 'organizer-splits.js',
                       'organizer-set-decisions.js', 'organizer-finish-shoot.js')
     review_js = '\n'.join((Path(__file__).parent/name).read_text(encoding='utf-8') for name in review_scripts)
@@ -229,6 +236,9 @@ def make_server(engine, port=0, token=None):
                 return self.send(400, {'error': str(e)})
 
         def do_POST(self):
+            if urlparse(self.path).path == '/api/organizer/download-preview':
+                # A read-only inventory can run alongside ordinary organizer review.
+                return self.handle_post()
             with operation_lock:
                 self.handle_post()
 
@@ -243,6 +253,35 @@ def make_server(engine, port=0, token=None):
                 path = urlparse(self.path).path
                 if updater.restart:
                     raise ValueError('The app is restarting to apply an update.')
+                if path == '/api/organizer/download-preview':
+                    from download_intake import archive_preview
+                    with bulk.lock:
+                        current = bulk.current or {}
+                        if not current.get('id') or body.get('job') != current['id']:
+                            raise ValueError('Choose a collection and reopen Downloads.')
+                        roots = tuple(current['config']['roots'])
+                    if not download_preview_lock.acquire(blocking=False):
+                        raise ValueError('Another archive preview is running.')
+                    try:
+                        archives = body.get('archives')
+                        if not isinstance(archives, list) or not 1 <= len(archives) <= 32:
+                            raise ValueError('Choose between one and 32 archives for this collection.')
+                        result = archive_preview(roots, archives)
+                        if not result['issues']:
+                            downloads.remember(body['job'], roots, archives, result)
+                        return self.send(200, result)
+                    finally:
+                        download_preview_lock.release()
+                if path in ('/api/organizer/download-test', '/api/organizer/download-status'):
+                    with bulk.lock:
+                        current = bulk.current or {}
+                        if not current.get('id') or current['id'] != body.get('job'):
+                            raise ValueError('Reopen Downloads for the current collection.')
+                        roots = tuple(current['config']['roots'])
+                        collection = str(current.get('collection_id') or current['id'])
+                    if path.endswith('-status'):
+                        return self.send(200, downloads.status(collection))
+                    return self.send(200, downloads.start(current['id'], roots, collection, body.get('url'), body.get('archives', [])))
                 if path == '/api/organizer/selection-images':
                     return self.send(200,organizer.selection_images(body))
                 if organizer.job['running'] and not (path.startswith('/api/organizer/') or path in ('/api/ui-preferences','/api/quit','/api/history/open','/api/history/reveal','/api/update/check','/api/update/install')):
@@ -387,8 +426,8 @@ def make_server(engine, port=0, token=None):
                     result = engine.undo()
                 elif path == '/api/reset':
                     result = engine.reset_dismissed()
-                elif path == '/api/pick':
-                    args = [sys.executable, str(Path(__file__).resolve()), '--pick-folder']
+                elif path in ('/api/pick', '/api/organizer/pick-archive'):
+                    args = [sys.executable, str(Path(__file__).resolve()), '--pick-archive' if path.endswith('pick-archive') else '--pick-folder']
                     flags = subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
                     child = subprocess.run(args, capture_output=True, text=True, encoding='utf-8',
                                            timeout=300, creationflags=flags,

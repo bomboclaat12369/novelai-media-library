@@ -1,0 +1,37 @@
+const assert = require('node:assert/strict');
+const {spawn} = require('node:child_process');
+const {createInterface} = require('node:readline');
+const {once} = require('node:events');
+const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES + '/playwright');
+
+(async () => {
+  const fixture = spawn(process.env.WORKBENCH_PYTHON || 'python3',
+    ['-B','duplicate-review/tests/serve_organizer.py','--download-preview'], {stdio:['pipe','pipe','inherit']});
+  let browser;
+  try {
+    const lines = createInterface({input:fixture.stdout});
+    const info = JSON.parse((await Promise.race([once(lines,'line'), once(fixture,'exit').then(() => {throw Error('Fixture stopped');})]))[0]);
+    browser = await chromium.launch({executablePath:process.env.NAI_CHROMIUM,headless:true,args:['--disable-gpu']});
+    const page = await browser.newPage({viewport:{width:1500,height:950}});
+    const errors = [];
+    page.on('pageerror',error => errors.push(error.message));
+    await page.goto(info.url);
+    await page.waitForFunction(() => typeof data !== 'undefined' && data?.job);
+    await page.getByRole('button',{name:'Downloads…',exact:true}).click();
+    await page.getByLabel('Gallery-dl archives').fill(info.archive);
+    await page.getByRole('button',{name:'Preview archive',exact:true}).click();
+    await page.getByText('goonboxMissing',{exact:true}).waitFor();
+    await page.getByLabel('Archive evidence').selectOption('located');
+    await page.getByText('goonboxLocal',{exact:true}).waitFor();
+    await page.getByText('Test a source',{exact:true}).click();
+    await page.getByLabel('Forum post or thread URL').fill('https://example.invalid/');
+    await page.getByRole('button',{name:'Test one post'}).click();
+    await page.getByText('Paste an https://forums.socialmediagirls.com post or thread link.').waitFor();
+    await page.getByRole('dialog').getByRole('button',{name:'Close',exact:true}).click();
+    assert.deepEqual(errors,[]);
+    console.log('Workbench browser preview, filters, source validation and return to collection passed.');
+  } finally {
+    if(browser) await browser.close();
+    fixture.stdin.end('\n');
+  }
+})().catch(e => {console.error(e);process.exitCode=1;});

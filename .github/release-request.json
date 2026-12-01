@@ -1,11 +1,9 @@
 {
   "schema": 1,
-  "id": "demaiter-jersey-personal-edition-2.9.48",
+  "id": "workbench-download-intake-pilot-2.0.68",
   "components": [
-    "standalone",
-    "runtime",
     "workbench"
   ],
   "publish": true,
-  "workbench_notes": "Includes companion support for selecting Demaiter Jersey on individual Mikayla cards."
+  "workbench_notes": "Downloads previews existing gallery-dl archives against the collection and quarantine. Test one SocialMediaGirls post or the first post of a thread in a separate intake. Track source positions, reuse verified intake files, and review missing or unsupported items."
 }
