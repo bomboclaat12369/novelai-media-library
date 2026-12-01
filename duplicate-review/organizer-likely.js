@@ -69,7 +69,11 @@ likelyStyle.textContent = `
  .likely-photos .match-photo:has(input:checked){border-color:var(--accent)}
  .likely-photos .likely-enlarge{display:block;width:100%;padding:0;border:0;background:#0c1015}
  .likely-post-browser .match-photo.assigned{border:2px solid #78bbd7}
- .likely-post-browser .match-photo.located{outline:3px solid var(--accent);outline-offset:-3px}
+ .match-photo.shoot-suggestion .likely-enlarge,.likely-post-browser .located .likely-enlarge{position:relative}
+ .match-photo.shoot-suggestion .likely-enlarge::after,.likely-post-browser .located .likely-enlarge::after{
+  content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;border:2px solid #48cec2}
+ .likely-post-browser .located.shoot-suggestion .likely-enlarge::after{border-width:3px}
+ .likely-post-browser .located:not(.shoot-suggestion) .likely-enlarge::after{border:2px dashed #c5cbd2}
  .likely-membership{display:flex;flex-wrap:wrap;margin:-2px -2px 3px;border-radius:3px 3px 0 0;background:#294759;color:#eef9ff;font-size:.92em;font-weight:700;line-height:1.2;overflow-wrap:anywhere}
  .likely-photos .match-photo img{width:100%;height:auto;aspect-ratio:var(--ratio);max-height:min(70dvh,calc(var(--photo-size) * 1.8));object-fit:contain}
  .likely-photos label{display:flex;gap:6px;align-items:center;padding:4px 3px;cursor:pointer}
@@ -179,7 +183,7 @@ function confirmMatchingPostMerge(plan){
  });
 }
 
-async function openLikelyGroups(breadth='closest',at){
+async function openLikelyGroups(breadth='started',at){
  const job=data.job, scope=data.scope;
  let closed=false, saving=false, dirty=false, serial=0, queueChanged=true, invalidateSide=()=>{}, sideControls=null;
  function remember(){
@@ -207,8 +211,9 @@ async function openLikelyGroups(breadth='closest',at){
  const browse=button('Groups',()=>matchWorkspace.browse(),'small match-mobile-nav');
  const find=button('Find the rest',()=>matchWorkspace.side(true),'small match-mobile-related');
  const tier=el('select');tier.setAttribute('aria-label','Suggestion range');
+ tier.add(new Option('Additions for my Sets','started'));
  tier.add(new Option('Closest matches','closest'));tier.add(new Option('More from post order','broader'));
- tier.add(new Option('Finish partial Sets','partial'));tier.add(new Option('Additions for my Sets','started'));
+ tier.add(new Option('Finish partial Sets','partial'));
  tier.value=breadth;range.firstChild.append(tier);
  async function switchList(value){
   remember();tier.value=breadth=value;const saved=recalled();
@@ -258,7 +263,7 @@ async function openLikelyGroups(breadth='closest',at){
  async function load(at=0, destination){
   const request=++serial;
   invalidateSide();sideControls=null;likelyViewerActions=null;
-  matchWorkspace.right.replaceChildren();body.inert=true;
+  matchWorkspace.right.replaceChildren();body.inert=true;tier.disabled=true;
   heading.textContent=breadth==='started'?'Additions for my Sets':breadth==='partial'?'Finish partial Sets':'Likely groups across posts';
   likelyPanel.setAttribute('aria-label',heading.textContent);
   status.textContent=breadth==='partial'?'Looking for photos from the same post…':'Finding cross-post groups…';
@@ -277,7 +282,7 @@ async function openLikelyGroups(breadth='closest',at){
    status.textContent=e.message;
    body.replaceChildren();footer.replaceChildren(status,button('Refresh groups',()=>task(restart)));
    prev.disabled=next.disabled=true;
-  }finally{if(!closed&&request===serial)body.inert=false}
+  }finally{if(!closed&&request===serial){body.inert=false;tier.disabled=false}}
  }
  async function restart(){
   await refresh();
@@ -325,6 +330,8 @@ async function openLikelyGroups(breadth='closest',at){
    return;
   }
   status.textContent=(breadth==='started'?'Set ':'Group ')+(index+1)+' of '+page.total+' · '+page.photos_left+' suggested photos left';
+  const suggestionsInGroup=new Set(page.photos.map(photo=>photo.id));
+  for(const post of page.additions||[])for(const photo of post.photos)suggestionsInGroup.add(photo.id);
   const eligible=page.photos.filter(p=>!p.unavailable_reason).map(p=>p.id);
   const state=choices.get(page.key)||{selected:new Set(breadth==='started'?[]:eligible),target:page.destination,details:new Map()};
   if(!state.selected)state.selected=new Set(breadth==='started'||state.splitting&&page.photos.length>2?[]:eligible);
@@ -475,6 +482,10 @@ async function openLikelyGroups(breadth='closest',at){
   function photoChoice(photo,list,source='',compact=false){
    state.known.set(photo.id,{...state.known.get(photo.id),...photo});
    const figure=photoFigure(photo,list,source,state.target,state.name), check=el('input');
+   if(compact||photo.suggested||suggestionsInGroup.has(photo.id)){
+    figure.classList.add('shoot-suggestion');
+    figure.querySelector('.likely-enlarge').setAttribute('aria-description','Suggested photo');
+   }
    const selected=discarding?state.discards:state.selected;
    check.type='checkbox';check.value=photo.id;check.checked=selected.has(photo.id);check.disabled=!discarding&&!!photo.unavailable_reason;
    const caption=el('label');caption.append(check);

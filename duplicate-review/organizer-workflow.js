@@ -246,7 +246,7 @@ const missingFilesButton=button('Missing files',()=>window.naiOpenMissingFiles({
 const matchOptions=el('section');
 matchOptions.setAttribute('aria-label','Matching tools');
 matchWorkspace.tools.append(matchOptions);
-const autoSetsButton=button('Auto-match Sets',()=>task(openAutoSets));
+const autoSetsButton=button('Auto-match Sets',()=>task(()=>matchWorkspace.active?matchWorkspace.browse():openAutoSets()));
 autoSetsButton.id='autoSets';
 autoSetsButton.setAttribute('aria-pressed','false');
 $('setsTab').after(autoSetsButton);
@@ -258,9 +258,8 @@ async function reviewUnmatched(){
  await open('unmatched','unmatched');
 }
 
-async function openAutoSets(start='closest'){
+async function openAutoSets(start='started'){
  if(!data?.job){toast('Choose a collection first.');return}
- if(matchWorkspace.active&&start==='closest'){matchWorkspace.browse();return}
  matchWorkspace.enter();
  const sourceJob=data.job;
  const missing=data.match_stills-data.match_analyzed;

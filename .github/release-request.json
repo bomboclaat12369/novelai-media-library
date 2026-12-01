@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "id": "workbench-pending-shoot-photos-2.0.63",
+  "id": "workbench-suggestion-outline-2.0.64",
   "components": ["workbench"],
   "publish": true,
-  "workbench_notes": "Auto-match shows checked photos with a pending outline alongside saved shoot members. Matching posts follow the checked photos before approval."
+  "workbench_notes": "Auto-match opens on Additions for my Sets and uses a teal outline around suggested thumbnails and a gold border around selected cards. Both remain visible when a suggested photo is checked."
 }

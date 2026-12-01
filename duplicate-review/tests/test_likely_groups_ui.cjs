@@ -20,6 +20,8 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/play
     const screenshotPost=await page.evaluate(()=>currentId);
     const open=async()=>{
       await page.getByRole('button',{name:'Auto-match Sets',exact:true}).click();
+      await page.getByRole('heading',{name:'Additions for my Sets',exact:true}).waitFor();
+      await page.getByRole('combobox',{name:'Suggestion range'}).selectOption('closest');
       await page.waitForFunction(()=>document.querySelector('#likelyGroups .likely-photos')&&!busy);
     };
     await open();
@@ -75,6 +77,20 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/play
     },id);
     await viewFirstPost();
     await waitForLocated(suggested[0]);
+    const outlines=check=>check.evaluate(input=>{
+      const card=input.closest('figure'),ring=getComputedStyle(card.querySelector('.likely-enlarge'),'::after');
+      return {outer:getComputedStyle(card).borderTopColor,inner:ring.borderTopColor,style:ring.borderTopStyle};
+    });
+    const locatedCheck=postBrowser.locator('.located input');
+    const both=await outlines(locatedCheck);
+    assert.equal(both.inner,'rgb(72, 206, 194)');
+    assert.equal(both.style,'solid');
+    assert.notEqual(both.outer,both.inner);
+    await locatedCheck.uncheck();
+    const suggestedOnly=await outlines(locatedCheck);
+    assert.notEqual(suggestedOnly.outer,both.outer);
+    assert.equal(suggestedOnly.inner,both.inner);
+    await locatedCheck.check();
     for(let i=suggested.length-1;i>=0;i--){
       await groupView();await links.nth(i).click();
       await waitForLocated(suggested[i]);
@@ -88,6 +104,9 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/play
     await postBrowser.getByRole('button',{name:'Enlarge Extra portrait.jpg'}).click();
     await page.locator('#viewerClose').click();
     await extra.check();
+    const selectedOnly=await outlines(extra);
+    assert.equal(selectedOnly.outer,both.outer);
+    assert.equal(selectedOnly.style,'none');
     const posts=postBrowser.getByRole('combobox',{name:'Matching post'});
     const other=await posts.evaluate(e=>[...e.options].find(o=>o.value!==e.value)?.value);
     if(other){await posts.selectOption(other);await extra.waitFor();assert(await extra.isChecked())}
