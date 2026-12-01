@@ -1,12 +1,16 @@
 """Single-post pilot using the user's existing gallery-dl environment and a private Workbench intake."""
 import argparse
+import errno
 from datetime import date
+from functools import lru_cache
 import json
 from pathlib import Path
 import re
 import shutil
 import subprocess
+import sqlite3
 import sys
+import uuid
 from urllib.parse import urlsplit, urlunsplit
 
 from download_queue import DownloadQueue, single_worker
@@ -23,6 +27,11 @@ class SourceTransferError(ValueError):
 
 class ReviewStreams(ValueError):
     queue_status = "review_streams"
+
+
+def stop_on_storage_error(error):
+    if isinstance(error, sqlite3.Error) or isinstance(error, OSError) and error.errno == errno.ENOSPC:
+        raise error
 
 
 def public_source(url):
@@ -57,10 +66,15 @@ def validate_media(path):
     return {"mov":".mp4", "matroska":".mkv", "avi":".avi", "asf":".wmv", "mpegts":".ts"}[fmt.split(",")[0]]
 
 
-def run_post(queue, url, archived, cookies, max_items=50):
+@lru_cache(maxsize=1)
+def configure_gallery_logging():
     import logging
     from gallery_dl import output
     output.initialize_logging(logging.CRITICAL)
+
+
+def run_post(queue, url, archived, cookies, max_items=50, *, thread=None, should_pause=None):
+    configure_gallery_logging()
     from gallery_dl import config, extractor, formatter, job
     from gallery_dl.extractor.common import Message
     config.set(("cache",), "file", ":memory:")
@@ -73,7 +87,7 @@ def run_post(queue, url, archived, cookies, max_items=50):
     config.set(("extractor",), "directory", [])
     config.set(("extractor",), "filename", "media.{extension}")
     config.set(("extractor",), "async", False)
-    entry_url = url
+    entry_url = thread or url
     if FORUM_THREAD.fullmatch(url):
         # Explicit page one prevents a latest-first traversal to a different page.
         config.set(("extractor", "socialmediagirlsforum"), "order-posts", "asc")
@@ -88,15 +102,19 @@ def run_post(queue, url, archived, cookies, max_items=50):
     post_id = match[1]
     outcomes = []
     capped = False
+    paused = False
     def walk(extr, source_url, context, ancestors):
-        nonlocal capped
+        nonlocal capped, paused
         child_index = 0
         extractor_logger = extr.log
         for kind, target, meta in extr:
+            if paused or (should_pause and should_pause()):
+                paused = True
+                return
             if kind == Message.Directory:
                 continue
             child_index += 1
-            if len(outcomes) >= max_items:
+            if max_items is not None and len(outcomes) >= max_items:
                 capped = True
                 return
             if extr.category == "socialmediagirlsforum":
@@ -119,6 +137,7 @@ def run_post(queue, url, archived, cookies, max_items=50):
                 try:
                     walk(sub, safe, (position, subchild, when), ancestors | {safe})
                 except Exception as error:
+                    stop_on_storage_error(error)
                     outcomes.append({"status":"failed", "source":safe, "position":position, "error":type(error).__name__})
             elif kind == Message.Url:
                 if urlsplit(target).scheme not in ("http", "https"):
@@ -154,6 +173,7 @@ def run_post(queue, url, archived, cookies, max_items=50):
                     status = queue.receive(key, transfer, validate_media) if before in ("queued", "failed") else before
                     outcomes.append({"key":key, "position":position, "child":subpos, "status":"reused" if before=="complete" else status})
                 except Exception as error:
+                    stop_on_storage_error(error)
                     if isinstance(error, ReviewStreams):
                         outcomes.append({"key":key, "position":position, "child":subpos, "status":"review_streams"})
                         continue
@@ -167,9 +187,12 @@ def run_post(queue, url, archived, cookies, max_items=50):
     try:
         walk(extractor.find(url), url, None, {url})
     except Exception as error:
+        stop_on_storage_error(error)
         outcomes.append({"status":"failed", "source":url, "error":type(error).__name__})
     if capped:
         outcomes.append({"status":"limited"})
+    if paused:
+        outcomes.append({"status":"paused"})
     queue.record_attempt(url, outcomes)
     return outcomes
 
@@ -179,6 +202,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--state", type=Path, required=True)
     parser.add_argument("--collection")
+    parser.add_argument("--thread-token", type=lambda value: uuid.UUID(value).hex)
     parser.add_argument("--archive", type=Path, action="append", default=[])
     parser.add_argument("--preview-stdin", action="store_true")
     parser.add_argument("--cookies", type=Path, required=True)
@@ -194,4 +218,19 @@ if __name__ == "__main__":
     else:
         parser.error("Preview or supply the historical archives first.")
     with single_worker(args.state):
-        print(json.dumps(run_post(DownloadQueue(args.state, args.collection), args.post, keys, args.cookies, args.limit)))
+        queue = DownloadQueue(args.state, args.collection)
+        if args.thread_token:
+            from download_thread import ThreadIndex, fetch_page
+            configure_gallery_logging()
+            marker = args.state / ("pause-" + args.thread_token)
+            index = ThreadIndex(queue, args.post)
+            phase = index.download(args.thread_token,
+                lambda url, page: fetch_page(url, page, args.cookies),
+                lambda post: run_post(queue, f"https://forums.socialmediagirls.com/posts/{post}/", keys,
+                                      args.cookies, None, thread=index.url, should_pause=marker.exists),
+                marker.exists)
+            marker.unlink(missing_ok=True)
+            if phase == "source_error":
+                raise SystemExit(1)
+        else:
+            print(json.dumps(run_post(queue, args.post, keys, args.cookies, args.limit)))

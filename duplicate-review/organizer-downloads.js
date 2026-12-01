@@ -17,6 +17,7 @@
     try {
       const result = await api('pick-archive', {});
       if (result.path) {
+        noArchive.checked = false;
         paths.value = [...new Set([...archivePaths(), result.path])].join('\n');
         clear();
       }
@@ -44,23 +45,61 @@
     const requested = job;
     run.disabled = true;
     try {
-      const state = await api('download-test', {job, url:source.value.trim(), archives:archivePaths()});
+      const state = await api('download-test', {job, url:source.value.trim(), archives:archivePaths(), no_archive:noArchive.checked});
       if (job === requested) present(state);
-    } catch (e) { if (job === requested) { progress.textContent = e.message; run.disabled = !report; } }
+    } catch (e) { if (job === requested) { progress.textContent = e.message; run.disabled = !report && !noArchive.checked; } }
   });
+  const noArchive = el('input');
+  noArchive.type = 'checkbox';
+  const noArchiveLabel = el('label');
+  noArchiveLabel.append(noArchive, ' This collection has no download archive');
+  const download = button('Download thread', () => startThread(source.value.trim()), 'primary');
+  const pause = button('Pause download', async () => {
+    const requested = job;
+    try {
+      const state = await api('download-pause', {job});
+      if (requested === job) present(state);
+    } catch (e) { if (requested === job) progress.textContent = e.message; }
+  });
+  async function startThread(url) {
+    if (!noArchive.checked && !report) {
+      progress.textContent = 'Preview the collection’s archives above first.';
+      return;
+    }
+    const requested = job;
+    download.disabled = true;
+    try {
+      const state = await api('download-thread', {job,url,archives:archivePaths(),no_archive:noArchive.checked});
+      if (requested === job) present(state);
+    } catch (e) { if (requested === job) { progress.textContent = e.message; download.disabled = false; } }
+  }
   const progress = el('p', '', 'muted');
   progress.setAttribute('role', 'status');
   const recent = el('div');
   const pilot = el('details');
-  pilot.append(el('summary', 'Test a source'), el('p', 'Preview your archives first. Use your existing Desktop/SMG forum session to test up to three items from one post. A thread link starts at its first post. New files stay in a separate intake.'),
-    sourceLabel, source, run, progress, recent);
+  pilot.append(el('summary', 'Download from a source'), el('p', 'Preview any existing archives first. New photos and videos go into this collection’s Workbench intake. Test one post checks up to three items.'),
+    noArchiveLabel, el('p'), sourceLabel, source, download, run, pause, progress, recent);
+  pause.hidden = true;
   let timer;
   function present(state) {
     clearTimeout(timer);
     progress.textContent = state.message;
-    run.disabled = state.running || !report || !!report.issues.length;
+    run.disabled = state.running || (!noArchive.checked && (!report || !!report.issues.length));
+    download.disabled = state.running;
+    pause.hidden = !state.can_pause;
     recent.replaceChildren();
     if (state.intake_folder) recent.append(el('p', 'Intake folder · ' + state.intake_folder));
+    for (const thread of state.threads || []) {
+      const item = el('div');
+      const phases = {running:'Downloading',paused:'Paused',interrupted:'Interrupted',pausing:'Pausing',
+        finished:thread.failed ? 'Finished with failures' : 'Finished',source_error:'Check forum session'};
+      item.append(el('strong', thread.url), el('p', [phases[thread.phase], 'Page '+thread.page+' indexed',
+        thread.checked+' of '+thread.posts+' posts checked',thread.failed+' failed'].join(' · ')));
+      if (!state.running && (thread.phase !== 'finished' || thread.failed)) {
+        item.append(button(thread.phase === 'finished' ? 'Retry failed posts' : 'Resume thread', () => startThread(thread.url)));
+      }
+      recent.append(item);
+    }
     const states = {complete:'Saved to intake', reused:'Already verified', failed:'Failed',
       quarantined:'In quarantine', located:'Located by archive ID', recovery:'Review for recovery',
       archive_review:'Archive entry needs review', unsupported:'Unsupported source', review_streams:'Review video without audio',
@@ -70,6 +109,7 @@
       for (const item of attempt.outcomes) recent.append(el('p',
         [item.position && 'Position ' + [item.position, ...(item.child || [])].join('.'), item.key || item.source,
           states[item.status] || item.status, item.error].filter(Boolean).join(' · ')));
+      if (attempt.count > attempt.outcomes.length) recent.append(el('p', 'Showing the first '+attempt.outcomes.length+' of '+attempt.count+' outcomes.'));
     }
     if (state.running && dialog.open) timer = setTimeout(refresh, 3000);
   }
@@ -97,7 +137,8 @@
     if (job !== data.job) {
       job = data.job;
       clear();
-      paths.value = '';
+      paths.value = localStorage.getItem('download-archives-'+job) || '';
+      noArchive.checked = false;
       source.value = '';
       recent.replaceChildren();
       status.textContent = '';
@@ -117,6 +158,7 @@
       const result = await api('download-preview', {job, archives});
       if (requested !== job || requested !== data?.job) return;
       report = result;
+      localStorage.setItem('download-archives-'+job, paths.value);
       refresh();
       status.textContent = result.archive_entries.toLocaleString() + ' distinct archive entries · ' +
         result.files.toLocaleString() + ' local media paths checked.' +
@@ -158,6 +200,7 @@
     more.hidden = visible >= filtered.length;
   }
   filter.onchange = choose;
-  paths.oninput = clear;
+  paths.oninput = () => { noArchive.checked = false; clear(); };
+  noArchive.onchange = () => { if (noArchive.checked) { paths.value=''; clear(); } refresh(); };
   clear();
 })();

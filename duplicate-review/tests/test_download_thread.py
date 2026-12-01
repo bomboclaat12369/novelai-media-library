@@ -12,6 +12,41 @@ URL = "https://forums.socialmediagirls.com/threads/example.123/"
 
 
 class ThreadCheckpointTests(unittest.TestCase):
+    def test_pause_resume_and_retry_only_unsuccessful_posts(self):
+        fetched, processed = [], []
+        def read(root, page):
+            fetched.append(page)
+            return (["11","12","13"],2) if page == 1 else (["13","14"],None)
+        def process(post):
+            processed.append(post)
+            if post == "12" and processed.count(post) == 1:
+                return [{"status":"paused"}]
+            if post == "13" and processed.count(post) == 1:
+                return [{"status":"failed"}]
+            return [{"status":"complete"}]
+        with tempfile.TemporaryDirectory() as root:
+            def run():
+                return ThreadIndex(DownloadQueue(root), URL).download("fixture",read,process,lambda:False)
+            self.assertEqual(run(), "paused")
+            self.assertEqual(processed, ["11","12"])
+            self.assertEqual(run(), "finished")
+            self.assertEqual(fetched,[1,2])
+            self.assertEqual(processed, ["11","12","12","13","14"])
+            self.assertEqual(run(), "finished")
+            self.assertEqual(processed[-2:], ["14","13"])
+            self.assertEqual(fetched,[1,2])
+
+    def test_interrupted_storage_does_not_mark_post_checked(self):
+        with tempfile.TemporaryDirectory() as root:
+            queue = DownloadQueue(root)
+            index = ThreadIndex(queue, URL)
+            def fail(post):
+                raise OSError("Disk full")
+            with self.assertRaises(OSError):
+                index.download("test",lambda u,p:(["123"],None),fail,lambda:False)
+            with closing(queue.connect()) as db:
+                self.assertEqual(db.execute("SELECT phase FROM thread_runs").fetchone()[0],"interrupted")
+                self.assertEqual(db.execute("SELECT count(*) FROM thread_results").fetchone()[0],0)
     def test_reopen_at_next_page_and_retry_incomplete_page(self):
         calls = []
         def read(root, page):

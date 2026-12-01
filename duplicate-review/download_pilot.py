@@ -8,8 +8,11 @@ from pathlib import Path
 import sqlite3
 import subprocess
 import threading
+import uuid
 
 from download_post import FORUM_POST, FORUM_THREAD
+from download_queue import single_worker
+from download_thread import thread_status, thread_url
 
 
 class DownloadPilot:
@@ -17,6 +20,7 @@ class DownloadPilot:
         self.root = Path(state) / "download-intake"
         self.lock = threading.Lock()
         self.active = None
+        self.token = None
         self.preview = None
         self.message = {}
 
@@ -32,20 +36,51 @@ class DownloadPilot:
     def status(self, collection):
         with self.lock:
             running = self.active == collection
+            token = self.token if running else None
             message = self.message.get(collection, "")
         database = self.directory(collection) / "downloads.sqlite3"
         attempts = []
+        threads = []
         if database.is_file():
             with closing(sqlite3.connect(database.as_uri()+"?mode=ro", uri=True)) as db:
+                threads = thread_status(db)
                 if db.execute("SELECT 1 FROM sqlite_schema WHERE name='attempts'").fetchone():
                     for url, stamp, raw in db.execute("SELECT post_url,happened,outcomes FROM attempts ORDER BY id DESC LIMIT 5"):
                         rows = json.loads(raw)
-                        attempts.append({"post":url, "when":stamp, "outcomes":rows, "counts":dict(Counter(r["status"] for r in rows))})
+                        attempts.append({"post":url, "when":stamp, "outcomes":rows[:50], "count":len(rows),
+                                         "counts":dict(Counter(r["status"] for r in rows))})
+        for thread in threads:
+            saved_token = thread.pop("token")
+            if thread["phase"] == "running" and saved_token != token:
+                # The UI can restart while the worker is still finishing a download.
+                try:
+                    with single_worker(database.parent):
+                        thread["phase"] = "interrupted"
+                except ValueError:
+                    if not running:
+                        token = saved_token
+                        running = True
+            if saved_token == token and (database.parent / ("pause-"+token)).exists():
+                thread["phase"] = "pausing"
         location = database.parent / "files"
-        return {"running":running, "message":message, "attempts":attempts,
+        return {"running":running, "can_pause":bool(token), "threads":threads, "message":message, "attempts":attempts,
                 "intake_folder":str(location) if location.is_dir() else None}
 
-    def start(self, job, roots, collection, url, archives):
+    def pause(self, collection):
+        with self.lock:
+            token = self.token if self.active == collection else None
+        directory = self.directory(collection)
+        if token is None and (directory / "downloads.sqlite3").exists():
+            with closing(sqlite3.connect((directory / "downloads.sqlite3").as_uri()+"?mode=ro",uri=True)) as db:
+                token = next((row["token"] for row in thread_status(db) if row["phase"]=="running"), None)
+        if token:
+            directory.mkdir(parents=True,exist_ok=True)
+            (directory / ("pause-" + uuid.UUID(token).hex)).touch()
+        return self.status(collection)
+
+    def start(self, job, roots, collection, url, archives, *, whole_thread=False, no_archive=False):
+        if whole_thread:
+            url = thread_url(url)
         if not isinstance(url, str) or not (FORUM_POST.fullmatch(url) or FORUM_THREAD.fullmatch(url)):
             raise ValueError("Paste an https://forums.socialmediagirls.com post or thread link.")
         install = Path.home() / "Desktop" / "SMG"
@@ -56,25 +91,34 @@ class DownloadPilot:
         with self.lock:
             if self.active:
                 raise ValueError("A source pilot is already running.")
-            if not self.preview or self.preview[:3] != (job, roots, tuple(archives)):
+            if no_archive is True and archives == []:
+                states = {}
+            elif not self.preview or self.preview[:3] != (job, roots, tuple(archives)):
                 raise ValueError("Preview this collection’s archives before starting a source pilot.")
-            states = self.preview[3]
+            else:
+                states = self.preview[3]
             self.active = collection
-            self.message[collection] = "Checking one post and up to three media items…"
+            token = self.token = uuid.uuid4().hex if whole_thread else None
+            self.message[collection] = "Downloading thread…" if whole_thread else "Checking one post and up to three media items…"
         def work():
             message = "The source pilot stopped before completion."
             try:
                 args = [str(python), "-B", str(Path(__file__).with_name("download_post.py")), "--state",
                         str(self.directory(collection)), "--collection", collection, "--cookies", str(cookies), "--preview-stdin", "--limit", "3", url]
+                if whole_thread:
+                    args.extend(["--thread-token",token])
                 result = subprocess.run(args, input=json.dumps(states), text=True, stdout=subprocess.DEVNULL,
-                                        stderr=subprocess.DEVNULL, timeout=300,
+                                        stderr=subprocess.DEVNULL, timeout=None if whole_thread else 300,
                                         creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
                 message = "Source pilot finished." if result.returncode == 0 else "Source pilot stopped. Check the forum session and FFmpeg installation."
+                if whole_thread:
+                    message = "" if result.returncode == 0 else "Download stopped. Check the forum session, available disk space and FFmpeg before resuming."
             except (OSError, subprocess.TimeoutExpired):
                 message = "The source pilot could not finish. Completed files remain in the intake."
             finally:
                 with self.lock:
                     self.active = None
+                    self.token = None
                     self.message[collection] = message
         threading.Thread(target=work, daemon=True).start()
         return self.status(collection)

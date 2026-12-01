@@ -272,7 +272,8 @@ def make_server(engine, port=0, token=None):
                         return self.send(200, result)
                     finally:
                         download_preview_lock.release()
-                if path in ('/api/organizer/download-test', '/api/organizer/download-status'):
+                if path in ('/api/organizer/download-test', '/api/organizer/download-status',
+                            '/api/organizer/download-thread','/api/organizer/download-pause'):
                     with bulk.lock:
                         current = bulk.current or {}
                         if not current.get('id') or current['id'] != body.get('job'):
@@ -281,7 +282,10 @@ def make_server(engine, port=0, token=None):
                         collection = str(current.get('collection_id') or current['id'])
                     if path.endswith('-status'):
                         return self.send(200, downloads.status(collection))
-                    return self.send(200, downloads.start(current['id'], roots, collection, body.get('url'), body.get('archives', [])))
+                    if path.endswith('-pause'):
+                        return self.send(200, downloads.pause(collection))
+                    return self.send(200, downloads.start(current['id'], roots, collection, body.get('url'), body.get('archives', []),
+                                                          whole_thread=path.endswith('-thread'), no_archive=body.get('no_archive')))
                 if path == '/api/organizer/selection-images':
                     return self.send(200,organizer.selection_images(body))
                 if organizer.job['running'] and not (path.startswith('/api/organizer/') or path in ('/api/ui-preferences','/api/quit','/api/history/open','/api/history/reveal','/api/update/check','/api/update/install')):

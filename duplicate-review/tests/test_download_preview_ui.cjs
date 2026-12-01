@@ -23,10 +23,12 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES + '/pl
     await page.getByText('goonboxMissing',{exact:true}).waitFor();
     await page.getByLabel('Archive evidence').selectOption('located');
     await page.getByText('goonboxLocal',{exact:true}).waitFor();
-    await page.getByText('Test a source',{exact:true}).click();
+    await page.getByText('Download from a source',{exact:true}).click();
     await page.getByLabel('Forum post or thread URL').fill('https://example.invalid/');
     await page.getByRole('button',{name:'Test one post'}).click();
     await page.getByText('Paste an https://forums.socialmediagirls.com post or thread link.').waitFor();
+    await page.getByRole('button',{name:'Download thread',exact:true}).click();
+    await page.getByText('Paste the forum thread link to index its posts.').waitFor();
     await page.getByRole('dialog').getByRole('button',{name:'Close',exact:true}).click();
     assert.deepEqual(errors,[]);
     console.log('Workbench browser preview, filters, source validation and return to collection passed.');

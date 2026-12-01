@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "id": "workbench-download-intake-pilot-2.0.68",
+  "id": "workbench-resumable-forum-downloads-2.0.69",
   "components": [
     "workbench"
   ],
   "publish": true,
-  "workbench_notes": "Downloads previews existing gallery-dl archives against the collection and quarantine. Test one SocialMediaGirls post or the first post of a thread in a separate intake. Track source positions, reuse verified intake files, and review missing or unsupported items."
+  "workbench_notes": "Download supported media across a SocialMediaGirls thread into the collection’s Workbench intake. Pause, resume from saved pages and posts, and retry failed posts. Existing archive and quarantine decisions are respected."
 }

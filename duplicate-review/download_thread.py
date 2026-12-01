@@ -73,9 +73,14 @@ class ThreadIndex:
                 CREATE TABLE IF NOT EXISTS thread_posts(
                     url TEXT NOT NULL, post TEXT NOT NULL, page INTEGER NOT NULL, slot INTEGER NOT NULL,
                     PRIMARY KEY(url,post));
+                CREATE INDEX IF NOT EXISTS thread_post_order ON thread_posts(url,page,slot);
+                CREATE TABLE IF NOT EXISTS thread_results(
+                    url TEXT NOT NULL, post TEXT NOT NULL, result TEXT NOT NULL, PRIMARY KEY(url,post));
+                CREATE TABLE IF NOT EXISTS thread_runs(url TEXT PRIMARY KEY, token TEXT, phase TEXT);
             """)
             tracking.journal().install(db,{
                 "thread_posts": (["url","post"], ["url","post","page","slot"], "download.thread_post"),
+                "thread_results": (["url","post"], ["url","post","result"], "download.thread_result"),
             })
             db.execute("INSERT OR IGNORE INTO download_threads(url,next_page) VALUES(?,1)", (self.url,))
 
@@ -95,6 +100,58 @@ class ThreadIndex:
                 db.executemany("INSERT OR IGNORE INTO thread_posts VALUES(?,?,?,?)",
                                ((self.url, post, page, i) for i,post in enumerate(posts, 1)))
         return following is not None
+
+    def download(self, token, fetch, process, paused):
+        """Finish discovered posts before requesting another page. Retry old failures once per run."""
+        with closing(self.queue.connect()) as db, db:
+            previous = db.execute("SELECT phase FROM thread_runs WHERE url=?", (self.url,)).fetchone()
+            if previous == ("finished",):
+                db.execute("UPDATE thread_results SET result='retry' WHERE url=? AND result='failed'",(self.url,))
+            db.execute("UPDATE thread_runs SET phase='interrupted' WHERE phase='running'")
+            db.execute("INSERT OR REPLACE INTO thread_runs VALUES(?,?,'running')", (self.url, token))
+        phase = "interrupted"
+        try:
+            while not paused():
+                with closing(self.queue.connect()) as db:
+                    post = db.execute("""SELECT p.post FROM thread_posts p LEFT JOIN thread_results r
+                        ON r.url=p.url AND r.post=p.post WHERE p.url=? AND (r.result IS NULL OR r.result='retry')
+                        ORDER BY p.page,p.slot LIMIT 1""",(self.url,)).fetchone()
+                    following, = db.execute("SELECT next_page FROM download_threads WHERE url=?", (self.url,)).fetchone()
+                if post:
+                    outcomes = process(post[0])
+                    statuses = {row["status"] for row in outcomes}
+                    if "paused" in statuses:
+                        break
+                    result = "failed" if "failed" in statuses else "checked"
+                    # A broken forum session must not turn every post on the page into a failure.
+                    if any(row.get("error") in ("AuthenticationError","AuthorizationError","HttpError","HttpRetry")
+                           and row.get("source") == f"https://forums.socialmediagirls.com/posts/{post[0]}/"
+                           for row in outcomes):
+                        phase = "source_error"
+                        return phase
+                    with closing(self.queue.connect()) as db, db:
+                        db.execute("INSERT OR REPLACE INTO thread_results VALUES(?,?,?)",(self.url,post[0],result))
+                elif following is not None:
+                    self.advance(fetch)
+                else:
+                    phase = "finished"
+                    return phase
+            phase = "paused"
+            return phase
+        finally:
+            with closing(self.queue.connect()) as db, db:
+                db.execute("UPDATE thread_runs SET phase=? WHERE url=? AND token=?",(phase,self.url,token))
+
+
+def thread_status(db):
+    if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='thread_runs'").fetchone():
+        return []
+    return [dict(zip(("url","page","next_page","token","phase","posts","checked","failed"), row)) for row in
+            db.execute("""SELECT t.url,t.last_page,t.next_page,r.token,r.phase,
+                (SELECT count(*) FROM thread_posts p WHERE p.url=t.url),
+                (SELECT count(*) FROM thread_results f WHERE f.url=t.url AND f.result='checked'),
+                (SELECT count(*) FROM thread_results f WHERE f.url=t.url AND f.result='failed')
+                FROM download_threads t JOIN thread_runs r ON t.url=r.url ORDER BY r.rowid DESC""")]
 
 
 if __name__ == "__main__":
