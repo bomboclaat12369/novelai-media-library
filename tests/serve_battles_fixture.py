@@ -37,7 +37,7 @@ class Handler(runtime['MediaHandler']):
         super().do_POST()
 with tempfile.TemporaryDirectory() as directory:
     store=runtime['LibraryStore'](Path(directory));store._queue_image_thumbnail=lambda *a:None
-    owner=store.add_character('Nikki fixture');items=[]
+    owner=store.add_character(os.environ.get('NAI_FIXTURE_OWNER', 'Nikki fixture'));items=[]
     for i in range(16):
         data=io.BytesIO();size=(1600+i,2400)
         if os.environ.get('NAI_LANDSCAPE_DEMO')=='1':
@@ -104,11 +104,11 @@ with tempfile.TemporaryDirectory() as directory:
     elif os.environ.get('NAI_CARD_FEATURES_DEMO') == '1':
         owner['collection']={'revision':'chosen','captain_schema':2,'captains':{g['id']:g['media_ids'][0] for g in store.data['sets']}}
     store.save()
-    server=runtime['MediaHTTPServer'](('127.0.0.1',8765),store);server.RequestHandlerClass=Handler
+    server=runtime['MediaHTTPServer'](('127.0.0.1',int(os.environ.get('NAI_FIXTURE_PORT',8765))),store);server.RequestHandlerClass=Handler
     def download(url,*args):
         current_html=html.replace(f'data-nai-media-payload-version="{standalone_version}"'.encode(),f'data-nai-media-payload-version="{release["standalone_version"]}"'.encode())
         if 'manifest.json' in url:
             return json.dumps({'userscript_payload_version':release['version'],'userscript_sha256':hashlib.sha256(code).hexdigest(),'userscript_parts':[server.standalone.BASE+'payload/code'], 'standalone_version':release['standalone_version'],'standalone_url':server.standalone.BASE+'html','standalone_sha256':hashlib.sha256(current_html).hexdigest()}).encode()
         return code if url.endswith('code') else current_html
     server.standalone._download=download
-    print('READY',flush=True);server.serve_forever()
+    print('READY '+str(server.server_port) if 'NAI_FIXTURE_PORT' in os.environ else 'READY',flush=True);server.serve_forever()

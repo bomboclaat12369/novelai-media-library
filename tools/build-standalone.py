@@ -18,7 +18,7 @@ artwork={key:'data:image/webp;base64,'+base64.b64encode(Path(path).read_bytes())
 asset_code='const naiCardTitleAssets=Object.freeze('+json.dumps(artwork,separators=(',',':'))+');\n'
 if config.get('base_catalog'):
     bases=json.loads(Path(config['base_catalog']).read_text())
-    for frame in bases['frames'].values():
+    for frame in (*bases['frames'].values(), *bases.get('profiles', {}).values()):
         path=frame['art']
         mime=mimetypes.guess_type(path)[0] or 'application/octet-stream'
         frame['art']='data:'+mime+';base64,'+base64.b64encode(Path(path).read_bytes()).decode('ascii')

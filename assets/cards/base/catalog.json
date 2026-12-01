@@ -1,5 +1,14 @@
 {
   "version": 1,
+  "profiles": {
+    "mikayla-demaiter": {
+      "names": ["Mikayla", "Mikayla Demaiter"],
+      "art": "assets/cards/profiles/mikayla-demaiter.png",
+      "canvas": [1049, 1500],
+      "photo": [144, 250, 750, 1000],
+      "sha256": "4df943458c622984c68afd7756f6ac83a47a9769aa09bccb4f10e660fdb3c353"
+    }
+  },
   "canvas": {
     "width": 1050,
     "height": 1500

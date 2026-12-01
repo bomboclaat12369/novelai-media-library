@@ -1,7 +1,6 @@
 {
   "schema": 1,
-  "id": "workbench-compact-thumbnail-controls-2.0.66",
-  "components": ["workbench"],
-  "publish": true,
-  "workbench_notes": "Removed teal suggestion outlines. In the Suggested additions sidebar, an eye button opens the post and the checkbox area fills the rest of the footer beside the two buttons."
+  "id": "mikayla-profile-jersey-2.9.47",
+  "components": ["standalone"],
+  "publish": true
 }
