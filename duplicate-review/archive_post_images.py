@@ -51,14 +51,14 @@ class PostImages(HTMLParser):
             self.link = ''
 
 
-def lookup(post_id):
+def lookup(post_id, cookies):
     from gallery_dl import config, extractor
     from download_post import configure_gallery_logging
     if not re.fullmatch(r'\d+',post_id):
         raise ValueError('Invalid post')
     configure_gallery_logging()
     config.set(('cache',),'file',':memory:')
-    config.set(('extractor','socialmediagirlsforum'),'cookies',str(Path.home()/'Desktop/SMG/cookies.txt'))
+    config.set(('extractor','socialmediagirlsforum'),'cookies',str(cookies))
     for name,value in [('cookies-update',False),('timeout',12),('retries',0)]:
         config.set(('extractor',),name,value)
     ext = extractor.find('https://forums.socialmediagirls.com/posts/'+post_id+'/')
@@ -72,4 +72,4 @@ def lookup(post_id):
 
 
 if __name__ == '__main__':
-    print(json.dumps(lookup(sys.argv[1])))
+    print(json.dumps(lookup(sys.argv[1],sys.argv[2])))

@@ -69,7 +69,9 @@ def apply_decisions(directory, roots, report):
 
 
 class ArchivePostReview:
-    def __init__(self, job, roots, directory, report):
+    def __init__(self, job, roots, directory, report, install=None):
+        from source_relocation import installation
+        self.install = install or installation(None)
         self.job = job
         self.roots = tuple(Path(root).absolute() for root in roots)
         self.directory = directory
@@ -101,9 +103,9 @@ class ArchivePostReview:
         rows = dict(self.posts[post])
         note = ''
         if post not in self.sources:
-            python = Path.home()/'Desktop/SMG/.gallery-dl-patched/Scripts/python.exe'
+            python = self.install/'.gallery-dl-patched/Scripts/python.exe'
             try:
-                proc = subprocess.run([str(python),'-B',str(Path(__file__).with_name('archive_post_images.py')),post],
+                proc = subprocess.run([str(python),'-B',str(Path(__file__).with_name('archive_post_images.py')),post,str(self.install/'cookies.txt')],
                     capture_output=True,timeout=22,check=True,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
                 self.sources[post] = json.loads(proc.stdout)
             except (OSError,subprocess.SubprocessError,ValueError):

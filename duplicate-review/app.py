@@ -61,6 +61,7 @@ def make_server(engine, port=0, token=None):
     operation_lock = threading.RLock()
     download_preview_lock = threading.Lock()
     from download_pilot import DownloadPilot
+    from source_relocation import installation
     downloads = DownloadPilot(engine.state_dir)
     import archive_post_review
     import download_source_preview as source_preview
@@ -99,7 +100,7 @@ def make_server(engine, port=0, token=None):
         archive_post_review.apply_decisions(directory,inventory.roots,result)
         view = None
         if not result['issues']:
-            view = archive_post_review.ArchivePostReview(job,inventory.roots,directory,result)
+            view = archive_post_review.ArchivePostReview(job,inventory.roots,directory,result,installation(engine.source_move))
             view.report = result
             view.inventory = inventory
             view.archives = inventory.archives
@@ -356,6 +357,8 @@ def make_server(engine, port=0, token=None):
                     raise ValueError('Invalid request size')
                 body = json.loads(self.rfile.read(length))
                 path = urlparse(self.path).path
+                if engine.source_move and isinstance(body,dict) and isinstance(body.get('archives'),list):
+                    body['archives'] = [engine.source_move.current(item) for item in body['archives']]
                 if updater.restart:
                     raise ValueError('The app is restarting to apply an update.')
                 if path == '/api/organizer/download-preview':

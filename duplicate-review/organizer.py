@@ -1840,8 +1840,9 @@ class Organizer:
                     if path.suffix.lower() not in ('.mp4','.webm','.mov','.mkv','.m4v','.avi') or not path.is_file() or linked(path):continue
                     if any('_Duplicate_Review_Quarantine'==p for p in path.parts):continue
                     if str(path) in self.intake_videos:continue
-                    key=hashlib.sha256(str(path).encode()).hexdigest();self.video_files[key]=path
-                    record=references.get(str(path));source=source_of(str(path))
+                    identity_path=self.engine.source_move.original(str(path)) if self.engine.source_move else str(path)
+                    key=hashlib.sha256(identity_path.encode()).hexdigest();self.video_files[key]=path
+                    record=references.get(str(path));source=source_of(str(path),move=self.engine.source_move)
                     rows.append({'id':key,'name':path.name,'source':source.get('label',''),'frame_seconds':record.get('frame_seconds') if record else None,
                         'assigned':bool(record and record['id'] in assigned)})
                     if len(rows)>=10000:break
@@ -1862,7 +1863,7 @@ class Organizer:
         digest=sha256(path);frame_sha=hashlib.sha256(result['image']).hexdigest();frame=self.engine.state_dir/'video-frames'/(frame_sha+'.jpg');frame.parent.mkdir(exist_ok=True);frame.write_bytes(result['image'])
         with self.lock,self.bulk.lock:
             if self.scope!=scope or stat_key(path)!=stamp:raise ValueError('Video or collection changed. Select the frame again.')
-            source=source_of(str(path));ident='video:'+digest
+            source=source_of(str(path),move=self.engine.source_move);ident='video:'+digest
             record={'id':ident,'sha':digest,'analysis_sha':frame_sha,'path':str(path),'stamp':stamp,'media_type':'video',
                 'matching_frame_path':str(frame),'frame_seconds':result['seconds'],'origins':[source],'sources':{source['key']:source},'copies':[],'reference':False,'existing_sets':[]}
             incoming=self.intake_videos.get(str(path))

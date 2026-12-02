@@ -8,6 +8,7 @@ from contextlib import closing
 from pathlib import Path
 from engine import linked,sha256
 import tracking
+from source_relocation_db import rebind, collection_aliases
 
 class Checkpoints:
     names=('review.sqlite3','bulk-preparation.sqlite3','organizer.sqlite3')
@@ -104,7 +105,7 @@ class Checkpoints:
             companion=self.engine.library.request('/api/checkpoints/preview',{'id':m['id']})
             missing=[];changed=[]
             for name,record in m['files'].items():
-                p=Path(name)
+                p=Path(self.engine.source_move.current(name) if self.engine.source_move else name)
                 if p.exists() and linked(p):changed.append(name);continue
                 if not p.exists():
                     if not record.get('sha256') or not (directory/'originals'/record['sha256']).exists():missing.append(name)
@@ -116,6 +117,7 @@ class Checkpoints:
                 'databases':list(self.names),'originals_included':m['include_media']}
 
     def install_databases(self,directory):
+        aliases=collection_aliases(directory,self.engine.source_move)
         for name in self.names:
             if not (directory/name).exists():continue
             with closing(sqlite3.connect(directory/name)) as src,closing(sqlite3.connect(self.engine.state_dir/name)) as dst,dst:
@@ -130,6 +132,7 @@ class Checkpoints:
                 log.install(dst,dict(zip(self.names,(tracking.ENGINE,tracking.BULK,tracking.ORGANIZER)))[name])
                 for e in history:log.event(dst,e['kind'],e['entity'],e['payload'],e['id'],e['at'],e['store'])
                 dst.executemany('INSERT OR IGNORE INTO tracking_identities VALUES (?,?,?)',identities)
+                rebind(dst,self.engine.source_move,aliases)
                 log.event(dst,'checkpoint.restore',directory.name,{'actor':'manual','checkpoint':directory.name})
         frames=directory/'video-frames'
         if frames.exists():shutil.copytree(frames,self.engine.state_dir/'video-frames',dirs_exist_ok=True)
@@ -155,7 +158,7 @@ class Checkpoints:
             self.journal.write_text(json.dumps({'rollback':rollback['id'],'target':body['id']}),encoding='utf-8')
             try:
                 for name,record in m['files'].items():
-                    target=Path(name)
+                    target=Path(self.engine.source_move.current(name) if self.engine.source_move else name)
                     if target.exists():continue
                     source=directory/'originals'/record['sha256']
                     if sha256(source)!=record['sha256'] or (target.parent.exists() and linked(target.parent)):raise ValueError('Original restore verification failed.')

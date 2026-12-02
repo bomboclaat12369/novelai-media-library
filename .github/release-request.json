@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "id": "workbench-older-video-review-2.0.79",
+  "id": "workbench-relocated-sources-2.0.80",
   "components": [
     "workbench"
   ],
   "publish": true,
-  "workbench_notes": "Choose Review older videos in Downloads to scan existing collection folders for missing audio. Play clips in place and accept selected files as silent. Later scans reuse unchanged results and keep new-download reviews separate."
+  "workbench_notes": "Workbench can use a relocated download collection while keeping saved post links, Sets, duplicate decisions and archive selections. After a verified source move, older checkpoints and the forum and Instagram tools use the new location. Installing this update by itself leaves your files in place."
 }

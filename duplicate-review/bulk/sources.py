@@ -46,7 +46,7 @@ def original_sequence(catalog, source, ids):
     return sorted(ids,key=position)
 
 
-def source_of(path, forum='smg', owner=''):
+def source_of(path, forum='smg', owner='', move=None):
     parts = list((PureWindowsPath(path) if '\\' in str(path) else PurePosixPath(path)).parts)
     quarantine = next((i for i, p in enumerate(parts) if p.casefold() == QUARANTINE.casefold()), None)
     if quarantine is not None:
@@ -80,6 +80,9 @@ def source_of(path, forum='smg', owner=''):
                         'kind': 'instagram', 'label': user + ' / ' + post,
                         'post_id': post, 'path': str(path), 'quarantine': quarantine is not None, **locations}
     # Unknown folders remain auditable but receive NO same-post boost.
-    return {'key': 'folder:' + owner + ':' + '/'.join(parent).casefold(), 'kind': 'folder',
+    key = 'folder:' + owner + ':' + '/'.join(parent).casefold()
+    if move and move.original(str(path)) != str(path):
+        key = source_of(move.original(str(path)),forum,owner)['key']
+    return {'key': key, 'kind': 'folder',
             'label': parent[-1] if parent else 'Unknown source', 'post_id': None,
             'path': str(path), 'quarantine': quarantine is not None, **locations}

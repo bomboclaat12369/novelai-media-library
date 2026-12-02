@@ -237,7 +237,7 @@ def start(directory,url,states,located,install):
     python=Path(sys.executable) if user else install/'.gallery-dl-patched'/'Scripts'/'python.exe'
     files=('gallery-dl-instagram.exe','Instagram-Posts-Reels-By-Post.json','cookies-instagram.txt') if user else ('cookies.txt',)
     if not python.is_file() or not all((install/name).is_file() for name in files):
-        raise ValueError('This source needs its existing gallery-dl installation and session in Desktop/SMG.')
+        raise ValueError(f'This source needs its gallery-dl installation and session in {install}.')
     report_dir=directory/'source-preview'
     lock=single_worker(report_dir)
     try:lock.__enter__()

@@ -14,6 +14,7 @@ import uuid
 from download_post import FORUM_POST, FORUM_THREAD
 from download_queue import DownloadQueue, intake_directory, single_worker
 from download_thread import thread_status, thread_url
+from source_relocation import SourceMove, installation
 import download_instagram as instagram
 
 
@@ -55,7 +56,7 @@ class DownloadPilot:
         if action=='start':
             with self.lock:
                 states,located=self.archive_evidence(job,roots,body.get('archives'),body.get('no_archive'))
-            return preview.start(directory,body.get('url'),states,located,Path.home()/'Desktop'/'SMG')
+            return preview.start(directory,body.get('url'),states,located,installation(SourceMove.read(self.state)))
         report_dir=directory/'source-preview'
         result=preview.read_report(report_dir,body.get('category','new'),body.get('offset',0))
         if action=='stop' and result and result['phase']=='running' and result['token']==body.get('token'):
@@ -120,15 +121,15 @@ class DownloadPilot:
             url = thread_url(url)
         if not ig_user and (not isinstance(url, str) or not (FORUM_POST.fullmatch(url) or FORUM_THREAD.fullmatch(url))):
             raise ValueError("Paste an https://forums.socialmediagirls.com post or thread link.")
-        install = Path.home() / "Desktop" / "SMG"
+        install = installation(SourceMove.read(self.state))
         python = install / ".gallery-dl-patched" / "Scripts" / "python.exe"
         cookies = install / "cookies.txt"
         if ig_user and not all((install/name).is_file() for name in ('gallery-dl-instagram.exe','Instagram-Posts-Reels-By-Post.json','cookies-instagram.txt')):
-            raise ValueError('Instagram needs the existing Desktop/SMG Instagram extractor, configuration and session.')
+            raise ValueError(f'Instagram needs its extractor, configuration and session in {install}.')
         if ig_user and not all(shutil.which(tool) for tool in ('ffmpeg','ffprobe')):
             raise ValueError('Install FFmpeg and ffprobe before downloading Instagram media.')
         if not ig_user and (not python.is_file() or not cookies.is_file()):
-            raise ValueError("The pilot needs the existing Desktop/SMG gallery-dl installation and forum session.")
+            raise ValueError(f'The pilot needs the gallery-dl installation and forum session in {install}.')
         with self.lock:
             if self.active:
                 raise ValueError("A source pilot is already running.")

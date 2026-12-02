@@ -26,7 +26,7 @@ import crop_match
 import same_photo
 from search_index import SearchIndexes
 
-VERSION = '2.0.79'
+VERSION = '2.0.80'
 ALGORITHM = 1
 QUARANTINE = '_Duplicate_Review_Quarantine'
 EXTENSIONS = {'.jpg', '.jpeg', '.jpe', '.jfif', '.png', '.webp', '.bmp', '.tif', '.tiff', '.avif', '.gif'}
@@ -204,14 +204,16 @@ def similarity(a, b, mode):
     return best
 
 
-def pair_key(a, b):
+def pair_key(a, b, move=None):
     # Decisions apply to these particular paths and contents, not every identical file.
-    parts = sorted([a['path']+'\0'+a['sha'], b['path']+'\0'+b['sha']])
+    parts = sorted((move.original(row['path']) if move else row['path'])+'\0'+row['sha'] for row in (a,b))
     return hashlib.sha256('\n'.join(parts).encode()).hexdigest()
 
 
 class Engine:
     def __init__(self, state_dir):
+        from source_relocation import SourceMove
+        self.source_move = SourceMove.read(state_dir)
         self.state_dir = canonical(state_dir)
         self.state_dir.mkdir(parents=True, exist_ok=True)
         self.database = self.state_dir / 'review.sqlite3'
@@ -812,11 +814,10 @@ class Engine:
         feature.cache_clear()
         progress()
 
-    @staticmethod
-    def add_pair(db, a, b, kind, score, ignored):
+    def add_pair(self, db, a, b, kind, score, ignored):
         if a['id'] == b['id']:
             return
-        key = pair_key(a, b)
+        key = pair_key(a, b, self.source_move)
         separated = db.execute('SELECT 1 FROM separations WHERE a=? AND b=?', tuple(sorted((a['sha'], b['sha'])))).fetchone()
         if key not in ignored and not separated:
             db.execute('INSERT OR IGNORE INTO pairs(a,b,kind,score,decision,key) VALUES (?,?,?,?,NULL,?)',
@@ -1158,7 +1159,7 @@ class Engine:
                 if len(group) < 2 or all(r['reference'] for r in group):
                     continue
                 # A manual keep-both choice takes precedence over bulk cleanup.
-                if ignored and any(pair_key(a,b) in ignored for i,a in enumerate(group) for b in group[i+1:]):
+                if ignored and any(pair_key(a,b,self.source_move) in ignored for i,a in enumerate(group) for b in group[i+1:]):
                     skipped_groups += 1
                     continue
                 group = preferred(group)
@@ -1239,7 +1240,7 @@ class Engine:
                         break
                     if scope == 'folder' and Path(target['path']).parent != Path(keeper['path']).parent:
                         continue
-                    if pair_key(target, keeper) in ignored or tuple(sorted((target['sha'],keeper['sha']))) in separated:
+                    if pair_key(target, keeper,self.source_move) in ignored or tuple(sorted((target['sha'],keeper['sha']))) in separated:
                         continue
                     # Only visual verification can authorize this workflow.
                     proof = None
@@ -1526,11 +1527,10 @@ class Engine:
             raise ValueError('Group no longer exists.')
         return files
 
-    @staticmethod
-    def _dismiss_pairs(db, records):
+    def _dismiss_pairs(self, db, records):
         for index,a in enumerate(records):
             for b in records[index+1:]:
-                key = pair_key(a,b)
+                key = pair_key(a,b,self.source_move)
                 db.execute('INSERT OR IGNORE INTO ignored VALUES (?)', (key,))
                 db.execute("UPDATE pairs SET decision='keep' WHERE key=?", (key,))
 
@@ -1628,7 +1628,7 @@ class Engine:
                         digests = tuple(sorted((a['sha'],b['sha'])))
                         db.execute('INSERT OR IGNORE INTO separations VALUES (?,?)', digests)
                         db.execute('DELETE FROM group_links WHERE a=? AND b=?', digests)
-                        key = pair_key(a,b)
+                        key = pair_key(a,b,self.source_move)
                         db.execute('INSERT OR IGNORE INTO ignored VALUES (?)',(key,))
                         db.execute("UPDATE pairs SET decision='different' WHERE key=?",(key,))
                 # Preserve each chosen family even when the original match graph was a star.

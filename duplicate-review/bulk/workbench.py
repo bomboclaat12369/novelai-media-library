@@ -251,7 +251,7 @@ class Workbench:
                     path=path.resolve();key=str(path)
                     if key in seen:continue
                     seen.add(key)
-                    source=source_of(key,config['forum'],config['person'])
+                    source=source_of(key,config['forum'],config['person'],self.engine.source_move)
                     found.append({'path':key,'source':source,'reference':False,'existing_sets':[]})
                 self.update(done=len(found),phase='Inventorying files (including quarantine for source recovery)')
         self.current['library_sets']={}
@@ -297,7 +297,7 @@ class Workbench:
                     previous=db.execute('SELECT sha,pixel FROM hashes WHERE path=? AND stamp=?',(str(path),stamp)).fetchone()
                     origin=moves.get(str(path),str(path));known=cached.get(origin)
                     if str(path) in moves:
-                        original=source_of(origin,self.current['config']['forum'],self.current['config']['person'])
+                        original=source_of(origin,self.current['config']['forum'],self.current['config']['person'],self.engine.source_move)
                         original.update(quarantine=True,original_path=origin,quarantine_path=str(path))
                         record['source']=original
                     if previous: digest,pixel=previous
@@ -379,7 +379,8 @@ class Workbench:
         for digest,records in unmatched.items():
             if digest in resolved:continue
             for row in records:
-                ident='q:'+hashlib.sha256(row['path'].encode()).hexdigest()
+                identity_path = self.engine.source_move.original(row['path']) if self.engine.source_move else row['path']
+                ident='q:'+hashlib.sha256(identity_path.encode()).hexdigest()
                 self.current['source_catalog'][ident]={'id':ident,'path':row['path'],'stamp':row['stamp'],
                     'sha':digest,'sources':{row['source']['key']:row['source']},'origins':[row['source']],
                     'quarantine_only':True,'reference':False}
