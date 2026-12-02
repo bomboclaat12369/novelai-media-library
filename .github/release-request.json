@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "id": "workbench-linked-archive-preview-2.0.76",
+  "id": "workbench-video-audio-review-2.0.77",
   "components": [
     "workbench"
   ],
   "publish": true,
-  "workbench_notes": "Go straight from a forum source preview to its matching posts. Workbench reuses your archive scan, checks for folder and archive changes, and updates the source counts as you confirm matches."
+  "workbench_notes": "Review downloaded videos without audio in Downloads. Play the saved clip and accept selected videos as silent. Workbench checks for a matching DASH audio file first and combines verified pairs without re-encoding."
 }

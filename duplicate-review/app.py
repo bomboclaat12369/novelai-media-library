@@ -64,8 +64,20 @@ def make_server(engine, port=0, token=None):
     downloads = DownloadPilot(engine.state_dir)
     import archive_post_review
     import download_source_preview as source_preview
+    import download_stream_review as stream_review
+    from download_queue import DownloadQueue
     from download_intake import ArchiveInventory, reconcile_archive
     archive_view = None
+
+    def stream_directory(job):
+        with bulk.lock:
+            current = bulk.current or {}
+            if not job or current.get('id') != job:
+                raise ValueError('Reopen Downloads for the current collection.')
+            directory = downloads.directory(str(current.get('collection_id') or job))
+        if not (directory/'downloads.sqlite3').is_file():
+            raise ValueError('There are no downloaded videos to review.')
+        return directory
 
     def current_review(job, snapshot):
         current = bulk.current or {}
@@ -142,7 +154,7 @@ def make_server(engine, port=0, token=None):
     bulk_html = bulk_html.replace('</body>','<script nonce="__TOKEN__">'+bulk_review_js+'</script>'+update_tag+'</body>')
     organizer_html = organizer_html.replace('__UPDATER__',update_js)
     organizer_html = organizer_html.replace('__ORGANIZER_WORKFLOW__',(Path(__file__).parent/'missing-files.js').read_text(encoding='utf-8')+'\n'+(Path(__file__).parent/'organizer-match-workspace.js').read_text(encoding='utf-8')+'\n'+(Path(__file__).parent/'organizer-workflow.js').read_text(encoding='utf-8')+'\n'+(Path(__file__).parent/'organizer-search.js').read_text(encoding='utf-8'))
-    review_scripts = ('organizer-session.js', 'organizer-commit.js', 'organizer-selection.js', 'archive-post-review.js','organizer-downloads.js',
+    review_scripts = ('organizer-session.js', 'organizer-commit.js', 'organizer-selection.js', 'archive-post-review.js','download-video-review.js','organizer-downloads.js',
                       'organizer-match-review.js', 'organizer-likely.js', 'organizer-splits.js',
                       'organizer-set-decisions.js', 'organizer-finish-shoot.js')
     review_js = '\n'.join((Path(__file__).parent/name).read_text(encoding='utf-8') for name in review_scripts)
@@ -224,10 +236,14 @@ def make_server(engine, port=0, token=None):
                     return self.send(200,organizer.video_queue())
                 if url.path == '/api/organizer/missing-status':
                     return self.send(200,organizer.file_finder().status(params.get('id',[None])[0],params.get('offset',[0])[0],params.get('limit',[100])[0]))
-                if url.path in ('/api/organizer/video-file','/api/organizer/original','/api/organizer/library-image'):
+                if url.path in ('/api/organizer/video-file','/api/organizer/original','/api/organizer/library-image','/api/organizer/held-video'):
                     path=organizer.original_path(params.get('id',[''])[0],params.get('job',[None])[0],params.get('scope',[None])[0]) if url.path.endswith('/original') else getattr(organizer,'video_files',{}).get(params.get('id',[''])[0])
                     if url.path.endswith('/library-image'):
                         with image_slots:path=organizer.library_image_path(params.get('owner',[''])[0],params.get('id',[''])[0],int(params.get('size',[0])[0]))
+                    if url.path.endswith('/held-video'):
+                        directory = stream_directory(params['job'][0])
+                        with source_preview.readonly(directory/'downloads.sqlite3') as db:
+                            path = stream_review.held_path(directory,db,params['key'][0],params['digest'][0])
                     if not path or not path.is_file():raise ValueError('Refresh the video list.')
                     import re,mimetypes
                     size=path.stat().st_size;start=0;end=size-1;partial=False
@@ -353,6 +369,16 @@ def make_server(engine, port=0, token=None):
                         return self.send(200, result)
                     finally:
                         download_preview_lock.release()
+                if path in ('/api/organizer/held-video-list','/api/organizer/held-video-accept'):
+                    queue = DownloadQueue(stream_directory(body.get('job')))
+                    if path.endswith('-accept'):
+                        stream_review.accept(queue,body.get('selections'))
+                        recent = source_preview.read_report(queue.directory/'source-preview')
+                        if recent:
+                            evidence = source_preview.Evidence(queue.directory,{},[])
+                            source_preview.sync_archive_results(queue.directory,recent['token'],evidence,{},
+                                                               [s['key'] for s in body['selections']])
+                    return self.send(200,stream_review.listing(queue,body.get('offset',0)))
                 if path in ('/api/organizer/archive-review-open','/api/organizer/archive-review-confirm'):
                     view = current_review(body['job'],body['snapshot'])
                     post = body['post']

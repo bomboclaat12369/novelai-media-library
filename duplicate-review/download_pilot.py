@@ -70,8 +70,11 @@ class DownloadPilot:
         database = self.directory(collection) / "downloads.sqlite3"
         attempts = []
         threads = []
+        held_videos = 0
         if database.is_file():
             with closing(sqlite3.connect(database.as_uri()+"?mode=ro", uri=True)) as db:
+                if db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='media'").fetchone():
+                    held_videos, = db.execute("SELECT COUNT(*) FROM media WHERE status='review_streams'").fetchone()
                 threads = thread_status(db) + instagram.statuses(db)
                 if db.execute("SELECT 1 FROM sqlite_schema WHERE name='attempts'").fetchone():
                     for url, stamp, raw in db.execute("SELECT post_url,happened,outcomes FROM attempts ORDER BY id DESC LIMIT 5"):
@@ -92,7 +95,7 @@ class DownloadPilot:
             if saved_token == token and (database.parent / ("pause-"+token)).exists():
                 thread["phase"] = "pausing"
         location = database.parent / "files"
-        return {"running":running, "can_pause":bool(token), "threads":threads, "message":message, "attempts":attempts,
+        return {"running":running, "can_pause":bool(token), "threads":threads, "message":message, "attempts":attempts,"held_videos":held_videos,
                 "intake_folder":str(location) if location.is_dir() else None}
 
     def pause(self, collection):

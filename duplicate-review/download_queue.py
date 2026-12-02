@@ -1,5 +1,6 @@
 """Persistent intake of discovered items for one collection, independent of download order."""
 from contextlib import closing, contextmanager
+from dataclasses import dataclass
 import hashlib
 import os
 from pathlib import Path
@@ -7,6 +8,14 @@ import re
 import sqlite3
 import tempfile
 import tracking
+
+
+@dataclass(frozen=True)
+class PreparedVideo:
+    path: Path
+    extension: str
+    review: str | None = None
+    components: tuple = ()
 
 
 def intake_directory(state, collection):
@@ -193,10 +202,14 @@ class DownloadQueue:
                     db.execute("UPDATE media SET status=? WHERE media_key=? AND status!=?",(status,key,status))
             return status
 
-    def receive(self, key, transfer, validate):
+    def receive(self, key, transfer, validate, *, legacy_hold=False):
         """One worker per collection. Only a validated, immutable byte sequence can complete an item."""
         status = self.stored(key)
-        if status not in ("queued", "failed"):
+        if legacy_hold:
+            with closing(self.connect()) as db:
+                if db.execute("SELECT status,digest FROM media WHERE media_key=?",(key,)).fetchone()!=('review_streams',None):
+                    return status
+        elif status not in ("queued", "failed"):
             return status
         # Failed transfers retain partial streams for inspection; the next attempt uses a clean directory.
         tag = hashlib.sha256(key.encode()).hexdigest()[:16]
@@ -207,7 +220,14 @@ class DownloadQueue:
                 raise ValueError("Transfer produced no staged media file.")
             if not path.stat().st_size:
                 raise ValueError("Transfer produced an empty file.")
-            extension = validate(path) or path.suffix.lower()
+            prepared = validate(path)
+            review = None
+            if isinstance(prepared, PreparedVideo):
+                path, extension, review = prepared.path, prepared.extension, prepared.review
+                if path.resolve() != path or path.parent != scratch:
+                    raise ValueError("Prepared video left its staging folder.")
+            else:
+                extension = prepared or path.suffix.lower()
             if not re.fullmatch(r"\.[a-z0-9]{1,8}", extension):
                 raise ValueError("Unrecognized media extension.")
             with path.open("rb") as file:
@@ -246,12 +266,17 @@ class DownloadQueue:
             with closing(self.connect()) as db, db:
                 db.execute("INSERT OR REPLACE INTO object_sites VALUES(?,?,?)",
                            (digest, str(external) if external else None, file_stamp(external or target)))
-                db.execute("UPDATE media SET status='complete',digest=?,size=?,error=NULL WHERE media_key=?",
-                           (digest, size, key))
+                status = 'review_streams' if review else 'complete'
+                db.execute("UPDATE media SET status=?,digest=?,size=?,error=? WHERE media_key=?",
+                           (status, digest, size, review, key))
+                if isinstance(prepared,PreparedVideo) and prepared.components:
+                    tracking.journal().observe(db,'download.stream_components',key,
+                        {'output_sha256':digest,'components':prepared.components})
         except Exception as exc:
-            with closing(self.connect()) as db, db:
-                db.execute("UPDATE media SET status=?,error=? WHERE media_key=?",
-                           (getattr(exc, "queue_status", "failed"), type(exc).__name__, key))
+            if not legacy_hold:
+                with closing(self.connect()) as db, db:
+                    db.execute("UPDATE media SET status=?,error=? WHERE media_key=?",
+                               (getattr(exc, "queue_status", "failed"), type(exc).__name__, key))
             raise
         else:
             if path.exists():
@@ -259,4 +284,4 @@ class DownloadQueue:
         finally:
             if not any(scratch.iterdir()):
                 scratch.rmdir()
-        return "complete"
+        return status

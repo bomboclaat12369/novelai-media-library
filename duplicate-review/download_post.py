@@ -13,7 +13,7 @@ import sys
 import uuid
 from urllib.parse import urlsplit, urlunsplit
 
-from download_queue import DownloadQueue, single_worker
+from download_queue import DownloadQueue, PreparedVideo, single_worker
 
 
 FORUM_POST = re.compile(r"https://forums\.socialmediagirls\.com/posts/(\d+)/?")
@@ -25,8 +25,23 @@ class SourceTransferError(ValueError):
     """Safe for display. Excludes signed URLs, cookies, and response bodies."""
 
 
-class ReviewStreams(ValueError):
-    queue_status = "review_streams"
+NO_AUDIO = "No audio track or matching audio file was found."
+SEPARATE_AUDIO = "A separate stream needs inspection."
+
+
+def stream_parts(path):
+    """Only components bearing this transfer's exact basename and DASH naming convention."""
+    stem = re.split(r'\.fdash-',path.stem,maxsplit=1,flags=re.I)[0]
+    pattern = re.compile(re.escape(stem)+r'\.fdash-[\w-]+\.(?:m4a|aac|mp4|webm|opus|ogg)$',re.I)
+    return [p for p in path.parent.iterdir() if p != path and pattern.fullmatch(p.name)]
+
+
+def staged_media(expected):
+    if expected.is_file():
+        return expected
+    parts = stream_parts(expected)
+    videos = [part for part in parts if re.search(r'v\.(?:mp4|webm)$',part.name,re.I)]
+    return videos[0] if len(videos)==1 and len(parts)>1 else expected
 
 
 def stop_on_storage_error(error):
@@ -39,12 +54,12 @@ def public_source(url):
     return urlunsplit((parts.scheme, parts.hostname or "", parts.path, "", ""))
 
 
-def validate_media(path):
+def validate_media(path, *, check_parts=True):
     images = {"jpeg_pipe":".jpg", "png_pipe":".png", "webp_pipe":".webp", "gif":".gif", "apng":".png",
               "bmp_pipe":".bmp", "tiff_pipe":".tif", "avif":".avif"}
     formats = ",".join([*images, "image2", "mov", "matroska", "webm", "avi", "mpegts", "asf"])
     flags = ["-v", "error", "-protocol_whitelist", "file,pipe", "-format_whitelist", formats]
-    probe = subprocess.run(["ffprobe", *flags, "-show_entries", "stream=codec_type,codec_name:format=format_name:format_tags=major_brand",
+    probe = subprocess.run(["ffprobe", *flags, "-show_entries", "stream=codec_type,codec_name:format=format_name,duration:format_tags=major_brand",
                             "-of", "json", str(path)], capture_output=True, check=True, timeout=60)
     info = json.loads(probe.stdout)
     types = {s["codec_type"] for s in info["streams"]}
@@ -57,13 +72,48 @@ def validate_media(path):
     if info["format"].get("tags", {}).get("major_brand") in ("avif", "avis"):
         ext = ".avif"
     is_image = ext is not None
-    if not is_image and "audio" not in types:
-        raise ReviewStreams("Video has no audio stream. Review whether this source is intentionally silent.")
     subprocess.run(["ffmpeg", *flags, "-xerror", "-i", str(path), "-frames:v", "1", "-f", "null", "-"],
                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=90)
     if is_image:
         return ext
-    return {"mov":".mp4", "matroska":".mkv", "avi":".avi", "asf":".wmv", "mpegts":".ts"}[fmt.split(",")[0]]
+    ext = {"mov":".mp4", "matroska":".mkv", "avi":".avi", "asf":".wmv", "mpegts":".ts"}[fmt.split(",")[0]]
+    if "audio" in types:
+        return ext
+    parts = stream_parts(path) if check_parts else []
+    if not parts:
+        return PreparedVideo(path,ext,NO_AUDIO)
+    audio = []
+    for part in parts:
+        if not part.is_file() or part.resolve() != part:
+            return PreparedVideo(path,ext,SEPARATE_AUDIO)
+        probe = subprocess.run(["ffprobe","-v","error","-protocol_whitelist","file,pipe","-format_whitelist",
+                                "mov,matroska,webm,ogg,aac","-show_entries","stream=codec_type:format=duration","-of","json",str(part)],
+                               capture_output=True,timeout=60)
+        if probe.returncode:
+            return PreparedVideo(path,ext,SEPARATE_AUDIO)
+        sidecar = json.loads(probe.stdout)
+        streams = [s["codec_type"] for s in sidecar["streams"]]
+        if streams == ["audio"]:
+            try:
+                seconds=float(info["format"]["duration"])
+                audio_seconds=float(sidecar["format"]["duration"])
+            except (ValueError,KeyError):
+                return PreparedVideo(path,ext,SEPARATE_AUDIO)
+            if min(seconds,audio_seconds)<=0 or abs(seconds-audio_seconds)>max(0.5,min(2.0,seconds*0.02)):
+                return PreparedVideo(path,ext,SEPARATE_AUDIO)
+            audio.append(part)
+    if len(audio) != 1:
+        return PreparedVideo(path,ext,SEPARATE_AUDIO)
+    output_ext = '.mp4' if ext=='.mp4' and audio[0].suffix.lower() in ('.m4a','.aac','.mp4') else '.mkv'
+    merged = path.with_name('audio-'+uuid.uuid4().hex+output_ext)
+    local_flags = ["-protocol_whitelist","file,pipe","-format_whitelist","mov,matroska,webm,ogg,aac,avi,asf,mpegts"]
+    mux = subprocess.run(["ffmpeg","-nostdin","-v","error","-n",*local_flags,"-i",str(path),*local_flags,
+                          "-i",str(audio[0]),"-map","0:v:0","-map","1:a:0","-c","copy",str(merged)],
+                         capture_output=True,timeout=1800)
+    if mux.returncode == 0 and validate_media(merged,check_parts=False)==output_ext:
+        components=tuple({'path':str(p),'bytes':p.stat().st_size} for p in (path,audio[0]))
+        return PreparedVideo(merged,output_ext,components=components)
+    return PreparedVideo(path,ext,SEPARATE_AUDIO)
 
 
 @lru_cache(maxsize=1)
@@ -168,19 +218,18 @@ def run_post(queue, url, archived, cookies, max_items=50, *, thread=None, should
                         download.handle_url(target, dict(metadata))
                     finally:
                         hooks.remove(observe_response)
-                    if download.status:
+                    expected = Path(download.pathfmt.realpath)
+                    staged = staged_media(expected)
+                    if download.status and staged == expected:
                         status = f"HTTP {responses[-1]}" if responses else "transfer did not complete"
                         raise SourceTransferError(f"Media host: {status}")
-                    return Path(download.pathfmt.realpath)
+                    return staged
                 try:
                     before = queue.stored(key)
                     status = queue.receive(key, transfer, validate_media) if before in ("queued", "failed") else before
                     outcomes.append({"key":key, "position":position, "child":subpos, "status":"reused" if before=="complete" else status})
                 except Exception as error:
                     stop_on_storage_error(error)
-                    if isinstance(error, ReviewStreams):
-                        outcomes.append({"key":key, "position":position, "child":subpos, "status":"review_streams"})
-                        continue
                     reason = str(error) if isinstance(error, SourceTransferError) or type(error) is ValueError and str(error) in {
                         "The extractor could not finish this download.", "Transfer produced no staged media file.",
                         "Transfer produced an empty file.", "Media has no image or video stream.",

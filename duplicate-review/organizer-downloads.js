@@ -17,6 +17,11 @@
     if (sourceReport && dialog.open) loadSourceReport();
   });
   const reviewPost = button('Review matches by post', () => postReview.open());
+  const reviewVideos = button('Review videos without audio',downloadVideoReview(()=>job,()=>{
+    refreshDownloads();
+    if(sourceReport && dialog.open)loadSourceReport();
+  }));
+  reviewVideos.hidden = true;
   reviewPost.hidden = true;
   const browse = button('Browse…', async () => {
     try {
@@ -30,7 +35,7 @@
   });
   const check = button('Preview archive', preview, 'primary');
   const close = button('Close', () => dialog.close());
-  controls.append(browse, check, reviewPost, close);
+  controls.append(browse, check, reviewPost, reviewVideos, close);
   const status = el('p');
   status.setAttribute('role', 'status');
   const filter = el('select');
@@ -173,6 +178,8 @@
   let timer;
   function present(state) {
     clearTimeout(timer);
+    reviewVideos.hidden = !state.held_videos;
+    reviewVideos.textContent = 'Review videos without audio ('+(state.held_videos || 0)+')';
     progress.textContent = state.message;
     run.disabled = state.running || (!noArchive.checked && (!report || !!report.issues.length));
     download.disabled = state.running;

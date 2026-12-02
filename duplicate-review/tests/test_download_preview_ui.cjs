@@ -18,6 +18,25 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES + '/pl
     await page.goto(info.url);
     await page.waitForFunction(() => typeof data !== 'undefined' && data?.job);
     await page.getByRole('button',{name:'Downloads…',exact:true}).click();
+    if(info.held_video) {
+      const open=page.getByRole('button',{name:/Review videos without audio/});
+      await open.click();
+      const held=page.getByRole('dialog',{name:'Review videos without audio'});
+      const check=held.getByRole('checkbox',{name:'Silent clip.mp4'});
+      await check.waitFor();
+      assert.equal(await check.isChecked(),false);
+      const url=await held.locator('video').getAttribute('src');
+      const response=await page.request.get(new URL(url,info.url).href,{headers:{Range:'bytes=0-15'}});
+      assert.equal(response.status(),206);
+      assert.equal((await response.body()).length,16);
+      await held.locator('video').evaluate(video=>{video.load();});
+      await page.waitForFunction(()=>document.querySelector('dialog[open] video')?.videoWidth===64);
+      await check.check();
+      await held.getByRole('button',{name:'Accept selected as silent'}).click();
+      await held.getByText('All videos reviewed.').waitFor();
+      await held.getByRole('button',{name:'Close'}).click();
+      await open.waitFor({state:'hidden'});
+    }
     await page.getByLabel('Gallery-dl archives').fill(info.archive);
     await page.getByRole('button',{name:'Preview archive',exact:true}).click();
     await page.getByText('goonboxMissing',{exact:true}).waitFor();

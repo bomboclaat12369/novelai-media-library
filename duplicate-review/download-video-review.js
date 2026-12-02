@@ -1,0 +1,71 @@
+function downloadVideoReview(currentJob, finished) {
+  const dialog=el('dialog');
+  dialog.setAttribute('aria-label','Review videos without audio');
+  dialog.style.cssText='width:min(920px,94vw);max-height:85vh;overflow:auto';
+  const status=el('p','','muted');
+  status.setAttribute('role','status');
+  const rows=el('div'), controls=el('div',undefined,'row');
+  const prev=button('Previous videos',()=>load(offset-24));
+  const next=button('Next videos',()=>load(offset+24));
+  const save=button('Accept selected as silent',()=>load(offset,true),'primary');
+  const close=button('Close',()=>dialog.close());
+  controls.append(prev,next,save,close);
+  dialog.append(el('h2','Review videos without audio'),status,controls,rows);
+  document.body.append(dialog);
+  let job,offset=0,busy=false;
+  const picked=new Map();
+  function render(result) {
+    offset=result.offset;
+    picked.clear();
+    rows.replaceChildren();
+    status.textContent=result.total ? (offset+1)+'–'+(offset+result.items.length)+' of '+result.total+' videos' : 'All videos reviewed.';
+    prev.disabled=offset===0;
+    next.disabled=offset+result.items.length>=result.total;
+    save.disabled=true;
+    for (const item of result.items) {
+      const row=el('section',undefined,'match');
+      row.style.cssText='display:block;margin:8px 0';
+      const label=el('label'), check=el('input');
+      check.type='checkbox';
+      check.disabled=!item.eligible;
+      check.onchange=()=>{
+        if(check.checked) picked.set(item.key,item.digest);
+        else picked.delete(item.key);
+        save.disabled=!picked.size;
+      };
+      label.append(check,' '+item.name);
+      row.append(label,el('p',item.reason,'muted'));
+      if(item.post) row.append(el('small',[item.post,item.position && 'Position '+item.position].filter(Boolean).join(' · ')));
+      if(item.playable) {
+        const video=el('video');
+        video.preload='none';
+        video.controls=true;
+        video.style.cssText='display:block;max-width:100%;width:340px;max-height:260px';
+        video.src='/api/organizer/held-video?'+new URLSearchParams({job,key:item.key,digest:item.digest,token:TOKEN});
+        row.append(video);
+      }
+      rows.append(row);
+    }
+  }
+  async function load(start,accept=false) {
+    if(busy)return;
+    busy=true;
+    rows.inert=controls.inert=true;
+    try {
+      const args={job,offset:start};
+      if(accept)args.selections=Array.from(picked,([key,digest])=>({key,digest}));
+      const result=await api(accept?'held-video-accept':'held-video-list',args);
+      if(job===currentJob() && dialog.open)render(result);
+    } catch(e) { status.textContent=e.message; }
+    finally {busy=false;rows.inert=controls.inert=false;}
+  }
+  dialog.oncancel=e=>{if(busy)e.preventDefault();};
+  dialog.onclose=()=>{rows.replaceChildren();picked.clear();finished();};
+  return ()=>{
+    job=currentJob();
+    prev.disabled=next.disabled=save.disabled=true;
+    status.textContent='Checking saved videos…';
+    dialog.showModal();
+    load(0);
+  };
+}

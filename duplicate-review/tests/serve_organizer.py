@@ -131,6 +131,15 @@ with tempfile.TemporaryDirectory() as temp:
         sample = io.BytesIO()
         artwork(33).save(sample,'JPEG')
         receive(DownloadQueue(database(engine.state_dir,bulk.current).parent),'browser',404,2,'stage.jpg',sample.getvalue())
+        import shutil
+        if shutil.which('ffmpeg') and shutil.which('ffprobe'):
+            from test_download_stream_review import make_stream
+            from download_post import validate_media
+            q=DownloadQueue(database(engine.state_dir,bulk.current).parent)
+            q.observe('silent',post_url='https://forums.socialmediagirls.com/posts/404/',post_id='404',
+                      post_date=None,position=3,child='[]',source_url='post',original_name='Silent clip.mp4')
+            q.receive('silent',lambda scratch:make_stream(scratch/'silent.mp4'),validate_media)
+            info['held_video']=True
         import download_source_preview as source_preview
         intake=database(engine.state_dir,bulk.current).parent
         folder=intake/'source-preview'

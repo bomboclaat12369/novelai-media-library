@@ -12,7 +12,7 @@ import sys
 import uuid
 from urllib.parse import urlsplit
 
-from download_post import stop_on_storage_error, validate_media
+from download_post import staged_media, stop_on_storage_error, stream_parts, validate_media
 from download_queue import DownloadQueue, single_worker
 import tracking
 
@@ -138,10 +138,14 @@ def save_post(q,install,rows,transfer):
         for row in pending:
             name = f"{row['media']}_{row['num']}.{row['ext']}"
             def staged(scratch):
-                path = stage/name
+                path = staged_media(stage/name)
                 if not path.is_file() or path.resolve()!=path:
                     raise ValueError('Instagram did not return this verified media item.')
-                return path.rename(scratch/name)
+                for part in stream_parts(path) if row['ext'] in ('mp4','m4v','webm','mov','mkv') else ():
+                    if part.resolve()!=part or not part.is_file():
+                        raise ValueError('Instagram returned a linked stream file.')
+                    part.rename(scratch/part.name)
+                return path.rename(scratch/path.name)
             try:
                 result = q.receive(row['key'],staged,validate_media)
             except Exception as error:
