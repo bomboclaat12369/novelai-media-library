@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "id": "workbench-download-posts-and-quality-review-2.0.70",
+  "id": "workbench-instagram-posts-and-reels-2.0.71",
   "components": [
     "workbench"
   ],
   "publish": true,
-  "workbench_notes": "Downloaded photos appear in Posts in source order. Exact keepers can serve multiple posts. In Downloads, Review downloaded copies opens a side-by-side batch against the collection and its connected Library. Explicit Library upgrades keep the card, Sets, ranking and manual frame, with Undo."
+  "workbench_notes": "Paste an Instagram profile in Workbench Downloads to test or sync posts and reels with your configured gallery-dl installation. Workbench verifies the owner, keeps carousel order and archive decisions, and resumes saved progress. Downloaded clips are available in Video set matching."
 }

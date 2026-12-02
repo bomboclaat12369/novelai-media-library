@@ -29,6 +29,9 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES + '/pl
     await page.getByText('Paste an https://forums.socialmediagirls.com post or thread link.').waitFor();
     await page.getByRole('button',{name:'Download thread',exact:true}).click();
     await page.getByText('Paste the forum thread link to index its posts.').waitFor();
+    await page.getByLabel('Forum post or thread URL').fill('https://www.instagram.com/mikaylademaiter/?hl=en');
+    await page.getByRole('button',{name:'Test post and reel',exact:true}).waitFor();
+    await page.getByRole('button',{name:'Download posts and reels',exact:true}).waitFor();
     await page.getByRole('dialog').getByRole('button',{name:'Close',exact:true}).click();
     await page.getByRole('button',{name:'Downloads…',exact:true}).click();
     await page.getByRole('button',{name:'Review downloaded copies…'}).click();

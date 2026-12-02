@@ -114,6 +114,10 @@ class Organizer:
         self.bound=key;self.catalog=dict(cat);self.posts={};self.order_cache={}
         download_posts.current_library_paths(self.catalog,self.engine,intake.parent)
         download_posts.attach(self.catalog, intake, self.intake_stamps)
+        self.intake_videos={item['path']:item for item in self.catalog.values() if item.get('media_type')=='video' and item.get('download_name')}
+        for video in self.intake_videos.values():
+            del self.catalog[video['id']]
+        self.video_files={}
         alias=tracking.collection_alias(current)
         with self.db() as db:
             collection=tracking.journal().identity(db,'collection',alias,current.get('collection_id') if current.get('collection_roots')==current.get('config',{}).get('roots',[]) else None)
@@ -123,7 +127,11 @@ class Organizer:
         self.merge_scopes(current.get('source_scopes',[]))
         with self.db() as db:
             for digest,raw in db.execute('SELECT sha,data FROM video_references WHERE scope=?',(self.scope,)):
-                record=json.loads(raw);self.catalog[record['id']]=record
+                record=json.loads(raw)
+                incoming=self.intake_videos.get(record['path'])
+                if incoming:
+                    record.update(origins=incoming['origins'],sources=incoming['sources'])
+                self.catalog[record['id']]=record
         cat=self.catalog
         for ident,item in cat.items():
             for sid,source in item.get('sources',{}).items():
@@ -1817,15 +1825,21 @@ class Organizer:
     def video_queue(self):
         from bulk.sources import source_of
         with self.lock,self.bulk.lock:
-            self.bind();roots=(self.bulk.current or {}).get('config',{}).get('roots',[])
+            self.bind(check_downloads=True);roots=(self.bulk.current or {}).get('config',{}).get('roots',[])
             self.video_files={};rows=[];assigned={i for g in self.sets().values() for i in g['members']}
             references={r['path']:r for r in self.catalog.values() if r.get('media_type')=='video'}
+            for name,item in self.intake_videos.items():
+                key=hashlib.sha256(name.encode()).hexdigest()
+                self.video_files[key]=Path(name)
+                rows.append({'id':key,'name':item['download_name'],'source':' · '.join(s['label'] for s in item['sources'].values()),
+                    'frame_seconds':references.get(name,{}).get('frame_seconds'),'assigned':item['id'] in assigned})
             for root in roots:
                 folder=Path(root)
                 if not folder.is_dir() or linked(folder):continue
                 for path in folder.rglob('*'):
                     if path.suffix.lower() not in ('.mp4','.webm','.mov','.mkv','.m4v','.avi') or not path.is_file() or linked(path):continue
                     if any('_Duplicate_Review_Quarantine'==p for p in path.parts):continue
+                    if str(path) in self.intake_videos:continue
                     key=hashlib.sha256(str(path).encode()).hexdigest();self.video_files[key]=path
                     record=references.get(str(path));source=source_of(str(path))
                     rows.append({'id':key,'name':path.name,'source':source.get('label',''),'frame_seconds':record.get('frame_seconds') if record else None,
@@ -1851,6 +1865,9 @@ class Organizer:
             source=source_of(str(path));ident='video:'+digest
             record={'id':ident,'sha':digest,'analysis_sha':frame_sha,'path':str(path),'stamp':stamp,'media_type':'video',
                 'matching_frame_path':str(frame),'frame_seconds':result['seconds'],'origins':[source],'sources':{source['key']:source},'copies':[],'reference':False,'existing_sets':[]}
+            incoming=self.intake_videos.get(str(path))
+            if incoming:
+                record.update(origins=incoming['origins'],sources=incoming['sources'])
             with self.db() as db:db.execute('INSERT OR REPLACE INTO video_references VALUES (?,?,?)',(scope,digest,json.dumps(record)))
             self.bound=None;self.bind();state=self.state();state['suggestion_reference']=ident
             with self.db() as db:self.put_state(db,state)

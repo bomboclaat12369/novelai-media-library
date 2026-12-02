@@ -5,13 +5,16 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import shutil
 import subprocess
+import sys
 import threading
 import uuid
 
 from download_post import FORUM_POST, FORUM_THREAD
 from download_queue import DownloadQueue, intake_directory, single_worker
 from download_thread import thread_status, thread_url
+import download_instagram as instagram
 
 
 class DownloadPilot:
@@ -44,7 +47,7 @@ class DownloadPilot:
         threads = []
         if database.is_file():
             with closing(sqlite3.connect(database.as_uri()+"?mode=ro", uri=True)) as db:
-                threads = thread_status(db)
+                threads = thread_status(db) + instagram.statuses(db)
                 if db.execute("SELECT 1 FROM sqlite_schema WHERE name='attempts'").fetchone():
                     for url, stamp, raw in db.execute("SELECT post_url,happened,outcomes FROM attempts ORDER BY id DESC LIMIT 5"):
                         rows = json.loads(raw)
@@ -73,21 +76,28 @@ class DownloadPilot:
         directory = self.directory(collection)
         if token is None and (directory / "downloads.sqlite3").exists():
             with closing(sqlite3.connect((directory / "downloads.sqlite3").as_uri()+"?mode=ro",uri=True)) as db:
-                token = next((row["token"] for row in thread_status(db) if row["phase"]=="running"), None)
+                token = next((row["token"] for row in thread_status(db)+instagram.statuses(db) if row["phase"]=="running"), None)
         if token:
             directory.mkdir(parents=True,exist_ok=True)
             (directory / ("pause-" + uuid.UUID(token).hex)).touch()
         return self.status(collection)
 
     def start(self, job, roots, collection, url, archives, *, whole_thread=False, no_archive=False, catalog=None):
-        if whole_thread:
+        ig_user = instagram.account(url)
+        if ig_user:
+            url = instagram.profile(ig_user)
+        elif whole_thread:
             url = thread_url(url)
-        if not isinstance(url, str) or not (FORUM_POST.fullmatch(url) or FORUM_THREAD.fullmatch(url)):
+        if not ig_user and (not isinstance(url, str) or not (FORUM_POST.fullmatch(url) or FORUM_THREAD.fullmatch(url))):
             raise ValueError("Paste an https://forums.socialmediagirls.com post or thread link.")
         install = Path.home() / "Desktop" / "SMG"
         python = install / ".gallery-dl-patched" / "Scripts" / "python.exe"
         cookies = install / "cookies.txt"
-        if not python.is_file() or not cookies.is_file():
+        if ig_user and not all((install/name).is_file() for name in ('gallery-dl-instagram.exe','Instagram-Posts-Reels-By-Post.json','cookies-instagram.txt')):
+            raise ValueError('Instagram needs the existing Desktop/SMG Instagram extractor, configuration and session.')
+        if ig_user and not all(shutil.which(tool) for tool in ('ffmpeg','ffprobe')):
+            raise ValueError('Install FFmpeg and ffprobe before downloading Instagram media.')
+        if not ig_user and (not python.is_file() or not cookies.is_file()):
             raise ValueError("The pilot needs the existing Desktop/SMG gallery-dl installation and forum session.")
         with self.lock:
             if self.active:
@@ -101,6 +111,8 @@ class DownloadPilot:
             self.active = collection
             token = self.token = uuid.uuid4().hex if whole_thread else None
             self.message[collection] = "Downloading thread…" if whole_thread else "Checking one post and up to three media items…"
+            if ig_user:
+                self.message[collection] = "Downloading Instagram posts and reels…" if whole_thread else "Testing one post item and one reel…"
         def work():
             message = "The source pilot stopped before completion."
             try:
@@ -119,12 +131,19 @@ class DownloadPilot:
                         str(self.directory(collection)), "--collection", collection, "--cookies", str(cookies), "--preview-stdin", "--limit", "3", url]
                 if whole_thread:
                     args.extend(["--thread-token",token])
+                if ig_user:
+                    args = [sys.executable,"-B",str(Path(__file__).with_name("download_instagram.py")),
+                            "--state",str(self.directory(collection)),"--collection",collection,"--install",str(install),url]
+                    if token:
+                        args.extend(["--token",token])
                 result = subprocess.run(args, input=json.dumps(states), text=True, stdout=subprocess.DEVNULL,
-                                        stderr=subprocess.DEVNULL, timeout=None if whole_thread else 300,
+                                        stderr=subprocess.DEVNULL, timeout=None if whole_thread or ig_user else 300,
                                         creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
                 message = "Source pilot finished." if result.returncode == 0 else "Source pilot stopped. Check the forum session and FFmpeg installation."
                 if whole_thread:
                     message = "" if result.returncode == 0 else "Download stopped. Check the forum session, available disk space and FFmpeg before resuming."
+                if ig_user:
+                    message = "Instagram check finished. See the item outcomes below." if result.returncode == 0 else "Instagram stopped. Check the target owner, Instagram session, available disk space and FFmpeg before retrying."
             except (OSError, subprocess.TimeoutExpired):
                 message = "The source pilot could not finish. Completed files remain in the intake."
             finally:

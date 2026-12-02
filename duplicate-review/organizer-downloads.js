@@ -39,7 +39,7 @@
   source.type = 'url';
   source.id = 'downloadSource';
   source.style.cssText = 'width:100%;margin:5px 0 8px';
-  const sourceLabel = el('label', 'Forum post or thread URL');
+  const sourceLabel = el('label', 'Forum post or thread URL, or Instagram profile');
   sourceLabel.htmlFor = source.id;
   const run = button('Test one post', async () => {
     const requested = job;
@@ -54,6 +54,12 @@
   const noArchiveLabel = el('label');
   noArchiveLabel.append(noArchive, ' This collection has no download archive');
   const download = button('Download thread', () => startThread(source.value.trim()), 'primary');
+  function sourceControls() {
+    const instagram = /^https:\/\/(www\.)?instagram\.com\//i.test(source.value.trim());
+    download.textContent = instagram ? 'Download posts and reels' : 'Download thread';
+    run.textContent = instagram ? 'Test post and reel' : 'Test one post';
+  }
+  source.addEventListener('input',sourceControls);
   const pause = button('Pause download', async () => {
     const requested = job;
     try {
@@ -85,7 +91,7 @@
     } catch (e) { status.textContent = e.message; }
     finally { compare.disabled = false; }
   });
-  pilot.append(el('summary', 'Download from a source'), el('p', 'Preview any existing archives first. New photos and videos go into this collection’s Workbench intake. Test one post checks up to three items.'),
+  pilot.append(el('summary', 'Download from a source'), el('p', 'Preview existing archives first. A forum test checks up to three items. An Instagram test checks one item each from posts and reels.'),
     noArchiveLabel, el('p'), sourceLabel, source, download, run, pause, progress, recent);
   pause.hidden = true;
   let timer;
@@ -100,11 +106,12 @@
     for (const thread of state.threads || []) {
       const item = el('div');
       const phases = {running:'Downloading',paused:'Paused',interrupted:'Interrupted',pausing:'Pausing',
-        finished:thread.failed ? 'Finished with failures' : 'Finished',source_error:'Check forum session'};
-      item.append(el('strong', thread.url), el('p', [phases[thread.phase], 'Page '+thread.page+' indexed',
-        thread.checked+' of '+thread.posts+' posts checked',thread.failed+' failed'].join(' · ')));
+        finished:thread.failed ? 'Finished with failures' : 'Finished',source_error:thread.instagram?'Check Instagram source':'Check forum session'};
+      const counts = thread.instagram ? [thread.checked+' of '+thread.posts+' items checked'] :
+        ['Page '+thread.page+' indexed',thread.checked+' of '+thread.posts+' posts checked'];
+      item.append(el('strong', thread.url), el('p', [phases[thread.phase],...counts,thread.failed+' failed'].join(' · ')));
       if (!state.running && (thread.phase !== 'finished' || thread.failed)) {
-        item.append(button(thread.phase === 'finished' ? 'Retry failed posts' : 'Resume thread', () => startThread(thread.url)));
+        item.append(button(thread.phase === 'finished' ? 'Retry failed items' : (thread.instagram?'Resume profile':'Resume thread'), () => startThread(thread.url)));
       }
       recent.append(item);
     }
@@ -154,6 +161,7 @@
       paths.value = localStorage.getItem('download-archives-'+job) || '';
       noArchive.checked = false;
       source.value = '';
+      sourceControls();
       recent.replaceChildren();
       status.textContent = '';
     }

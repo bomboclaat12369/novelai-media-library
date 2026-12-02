@@ -8,6 +8,7 @@ import sqlite3
 
 from download_queue import file_stamp, intake_directory, reviewed_move, verified_file
 from engine import EXTENSIONS
+from download_instagram import account
 
 
 def database(state, current):
@@ -139,7 +140,11 @@ def attach(catalog, database, legacy_stamps):
             WHERE m.status IN ('complete','located') ORDER BY o.rowid""")
         touched = set()
         for key,status,digest,size,filename,post,url,date,pos,child,source,name,entry in rows:
-            if not str(post).isdigit():
+            user = account(entry)
+            if user:
+                if not re.fullmatch(r'[A-Za-z0-9_-]{5,32}',str(post)) or url!='https://www.instagram.com/p/'+str(post)+'/':
+                    continue
+            elif not str(post).isdigit():
                 continue
             if status == 'located':
                 ids = {i for i,_,_ in archives[key]}
@@ -164,7 +169,9 @@ def attach(catalog, database, legacy_stamps):
                 filename = filename or digest
                 if not re.fullmatch(digest + r'(\.[a-z0-9]{1,8})?', filename):
                     continue
-                if Path(filename).suffix and Path(filename).suffix not in EXTENSIONS:
+                extension = Path(filename).suffix
+                video = extension in {'.mp4','.webm','.mov','.mkv','.m4v','.avi'}
+                if extension and not video and extension not in EXTENSIONS:
                     continue
                 ident = by_sha.get(digest)
                 if ident is None:
@@ -199,18 +206,19 @@ def attach(catalog, database, legacy_stamps):
                     except (OSError,ValueError):
                         continue
                     if ident is None:
-                        ident = by_sha[digest] = digest
+                        ident = by_sha[digest] = ('video:'+digest if video else digest)
                         catalog[ident] = {'id':ident,'path':str(path),'stamp':stamp,'sha':digest,
                             'reference':False,'existing_sets':[],'origins':[],'sources':{},'copies':[],
-                            'intake_photo':True,'download_name':name}
+                            'intake_photo':not video,'media_type':'video' if video else 'image','download_name':name}
             item = catalog[ident]
             if item.get('quarantine_only'):
                 continue
             if ident not in touched:
                 item = catalog[ident] = dict(item, origins=list(item['origins']), sources=dict(item['sources']))
                 touched.add(ident)
-            sid = 'forum:smg:' + str(post)
-            origin = {'kind':'forum','key':sid,'label':((str(date)+' - ') if date else '')+'Post '+str(post),
+            sid = 'instagram:'+user+':'+str(post) if user else 'forum:smg:'+str(post)
+            label = ((str(date)+' · ') if date else '')+user+' / '+str(post) if user else ((str(date)+' - ') if date else '')+'Post '+str(post)
+            origin = {'kind':'instagram' if user else 'forum','key':sid,'label':label,
                 'post_id':str(post),'post_date':date,'post_url':url,'source_url':source,'entry_url':entry,
                 'media_key':key,'position':[pos,*json.loads(child)],'original_name':name,
                 'path':item['path'],'quarantine':False}
