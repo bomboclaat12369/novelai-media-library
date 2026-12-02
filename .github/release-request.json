@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "id": "workbench-download-keeper-replay-2.0.72",
+  "id": "workbench-source-changes-preview-2.0.73",
   "components": [
     "workbench"
   ],
   "publish": true,
-  "workbench_notes": "Downloads preserve your duplicate decision when another post or host supplies the same bytes under a different ID. The new source stays attached to the chosen keeper and follows Undo. Includes Instagram posts and reels and batch duplicate review."
+  "workbench_notes": "Preview a forum post, thread or Instagram profile before downloading. See distinct source IDs that are new, already accounted for, or need review. Inspect filenames and post positions, including issues with inaccessible links. A completed thread preview can save indexing work when you choose to download."
 }

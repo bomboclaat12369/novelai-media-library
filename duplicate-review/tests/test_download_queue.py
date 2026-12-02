@@ -86,6 +86,11 @@ class ProviderTests(unittest.TestCase):
                 cookie = Path(tmp) / "cookies.txt"
                 cookie.write_text("# Netscape HTTP Cookie File\n")
                 q = DownloadQueue(tmp)
+                preview = run_post(None,a,{},cookie,None,list_only=True)
+                self.assertEqual([r['key'] for r in preview],['pixeldraina','pixeldrainb','pixeldrainc'])
+                self.assertEqual(counts,{},'Preview requested media bytes')
+                with closing(sqlite3.connect(q.database)) as db:
+                    self.assertEqual(db.execute('SELECT count(*) FROM occurrences').fetchone()[0],0)
                 one = run_post(q,a,{},cookie)
                 self.assertEqual([r["status"] for r in one], ["complete","failed","complete"], one)
                 broken = False

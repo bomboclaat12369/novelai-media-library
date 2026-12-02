@@ -83,6 +83,72 @@
   progress.setAttribute('role', 'status');
   const recent = el('div');
   const pilot = el('details');
+  const previewSource = button('Preview source changes', () => {
+    if (!noArchive.checked && (!report || report.issues.length)) {
+      progress.textContent='Preview the collection’s archives first, or select that it has no download archive.';
+      return;
+    }
+    previewCategory.value='new';
+    previewOffset=0;
+    loadSourceReport('start');
+  });
+  const previewPanel=el('section');
+  const previewHeading=el('strong');
+  const previewSummary=el('p');
+  previewSummary.setAttribute('role','status');
+  const previewCategory=el('select');
+  previewCategory.setAttribute('aria-label','Source preview results');
+  const groups={new:'New to your archives and intake',known:'Already accounted for',review:'Needs review',issues:'Listing issues'};
+  for (const [key,label] of Object.entries(groups)) previewCategory.add(new Option(label,key));
+  const previous=button('Previous results',()=>{previewOffset=Math.max(0,previewOffset-40);loadSourceReport();});
+  const next=button('Next results',()=>{previewOffset+=40;loadSourceReport();});
+  const stopPreview=button('Stop preview',()=>loadSourceReport('stop'));
+  const previewRows=el('div');
+  const previewControls=el('div',undefined,'row');
+  previewControls.append(previewCategory,previous,next,stopPreview);
+  previewPanel.append(previewHeading,previewSummary,previewControls,previewRows);
+  previewPanel.hidden=true;
+  let previewTimer, previewSeq=0, previewOffset=0, sourceReport;
+  previewCategory.onchange=()=>{previewOffset=0;loadSourceReport();};
+  async function loadSourceReport(action='report') {
+    clearTimeout(previewTimer);
+    const seq=++previewSeq, requested=job;
+    if (action==='start') previewSource.disabled=true;
+    try {
+      const {report:r}=await api('source-preview-'+action,{job,url:source.value.trim(),archives:archivePaths(),
+        no_archive:noArchive.checked,category:previewCategory.value,offset:previewOffset,token:sourceReport?.token});
+      if (seq!==previewSeq || job!==requested || !dialog.open) return;
+      sourceReport=r;
+      previewPanel.hidden=!r;
+      previewSource.disabled=r?.phase==='running';
+      if (!r) return;
+      previewHeading.textContent='Source preview · '+r.source;
+      const phase={running:'Checking source…',finished:'Preview complete',partial:'Incomplete preview',
+        stopped:'Preview stopped',interrupted:'Preview interrupted'}[r.phase];
+      previewSummary.textContent=[phase,r.posts+' posts',...Object.entries(groups).map(([k,v])=>(r.counts[k]||0)+' '+v.toLowerCase()),r.note].filter(Boolean).join(' · ');
+      for (const option of previewCategory.options) option.textContent=groups[option.value]+' ('+(r.counts[option.value]||0)+')';
+      previous.disabled=!previewOffset;
+      next.disabled=previewOffset+r.rows.length>=(r.counts[r.category]||0);
+      stopPreview.hidden=r.phase!=='running';
+      stopPreview.disabled=action==='stop' || r.stopping;
+      previewRows.replaceChildren();
+      for (const row of r.rows) {
+        const entry=el('div',undefined,'match');
+        entry.style.cssText='display:block;overflow-wrap:anywhere';
+        const post=el('a',row.post);
+        post.href=row.post;post.target='_blank';post.rel='noopener noreferrer';
+        entry.append(el('strong',row.name || row.source || row.id),el('div',[row.reason,row.id,row.day,row.position && 'Position '+row.position,
+          row.appearances>1 && row.appearances+' appearances'].filter(Boolean).join(' · ')),post);
+        previewRows.append(entry);
+      }
+      if (r.phase==='running') previewTimer=setTimeout(()=>loadSourceReport(),3000);
+    } catch(e) {
+      if (seq===previewSeq && job===requested) {
+        progress.textContent=e.message;
+        previewSource.disabled=false;
+      }
+    }
+  }
   const compare = button('Review downloaded copies…', async () => {
     compare.disabled = true;
     try {
@@ -92,7 +158,7 @@
     finally { compare.disabled = false; }
   });
   pilot.append(el('summary', 'Download from a source'), el('p', 'Preview existing archives first. A forum test checks up to three items. An Instagram test checks one item each from posts and reels.'),
-    noArchiveLabel, el('p'), sourceLabel, source, download, run, pause, progress, recent);
+    noArchiveLabel, el('p'), sourceLabel, source, previewSource, download, run, pause, progress, previewPanel, recent);
   pause.hidden = true;
   let timer;
   function present(state) {
@@ -137,6 +203,8 @@
   }
   dialog.addEventListener('close', () => {
     clearTimeout(timer);
+    clearTimeout(previewTimer);
+    previewSeq++;
     if (job === data?.job) refresh().catch(e => toast(e.message));
   });
   dialog.append(title, roots, label, paths, controls, status, pilot, filter, explanation, rows, more);
@@ -160,6 +228,8 @@
       clear();
       paths.value = localStorage.getItem('download-archives-'+job) || '';
       noArchive.checked = false;
+      previewPanel.hidden=true;
+      sourceReport=null;previewOffset=0;previewCategory.value='new';
       source.value = '';
       sourceControls();
       recent.replaceChildren();
@@ -168,6 +238,7 @@
     roots.textContent = 'Compare archives with files in ' + data.roots.join(', ');
     dialog.showModal();
     refreshDownloads();
+    loadSourceReport();
   }
   async function preview() {
     const archives = archivePaths();

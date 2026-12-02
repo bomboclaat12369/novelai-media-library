@@ -37,6 +37,26 @@ class DownloadPilot:
     def directory(self, collection):
         return intake_directory(self.state, collection)
 
+    def archive_evidence(self, job, roots, archives, no_archive):
+        if no_archive is True and archives == []:
+            return {}, []
+        if not isinstance(archives,list) or not self.preview or self.preview[:3] != (job, roots, tuple(archives)):
+            raise ValueError('Preview this collection’s archives first, or select that it has no download archive.')
+        return self.preview[3:]
+
+    def source_report(self, action, job, roots, collection, body):
+        import download_source_preview as preview
+        directory=self.directory(collection)
+        if action=='start':
+            with self.lock:
+                states,located=self.archive_evidence(job,roots,body.get('archives'),body.get('no_archive'))
+            return preview.start(directory,body.get('url'),states,located,Path.home()/'Desktop'/'SMG')
+        report_dir=directory/'source-preview'
+        result=preview.read_report(report_dir,body.get('category','new'),body.get('offset',0))
+        if action=='stop' and result and result['phase']=='running' and result['token']==body.get('token'):
+            (report_dir/('stop-'+uuid.UUID(result['token']).hex)).touch()
+        return result
+
     def status(self, collection):
         with self.lock:
             running = self.active == collection
@@ -102,12 +122,7 @@ class DownloadPilot:
         with self.lock:
             if self.active:
                 raise ValueError("A source pilot is already running.")
-            if no_archive is True and archives == []:
-                states, located = {}, []
-            elif not self.preview or self.preview[:3] != (job, roots, tuple(archives)):
-                raise ValueError("Preview this collection’s archives before starting a source pilot.")
-            else:
-                states, located = self.preview[3:]
+            states, located = self.archive_evidence(job,roots,archives,no_archive)
             self.active = collection
             token = self.token = uuid.uuid4().hex if whole_thread else None
             self.message[collection] = "Downloading thread…" if whole_thread else "Checking one post and up to three media items…"

@@ -273,13 +273,17 @@ def make_server(engine, port=0, token=None):
                     finally:
                         download_preview_lock.release()
                 if path in ('/api/organizer/download-test', '/api/organizer/download-status',
-                            '/api/organizer/download-thread','/api/organizer/download-pause'):
+                            '/api/organizer/download-thread','/api/organizer/download-pause',
+                            '/api/organizer/source-preview-start','/api/organizer/source-preview-report','/api/organizer/source-preview-stop'):
                     with bulk.lock:
                         current = bulk.current or {}
                         if not current.get('id') or current['id'] != body.get('job'):
                             raise ValueError('Reopen Downloads for the current collection.')
                         roots = tuple(current['config']['roots'])
                         collection = str(current.get('collection_id') or current['id'])
+                    if '/source-preview-' in path:
+                        result=downloads.source_report(path.rsplit('-',1)[1],current['id'],roots,collection,body)
+                        return self.send(200,{'report':result})
                     if path.endswith('-status'):
                         return self.send(200, downloads.status(collection))
                     if path.endswith('-pause'):

@@ -73,7 +73,7 @@ def configure_gallery_logging():
     output.initialize_logging(logging.CRITICAL)
 
 
-def run_post(queue, url, archived, cookies, max_items=50, *, thread=None, should_pause=None):
+def run_post(queue, url, archived, cookies, max_items=50, *, thread=None, should_pause=None, list_only=False):
     configure_gallery_logging()
     from gallery_dl import config, extractor, formatter, job
     from gallery_dl.extractor.common import Message
@@ -146,9 +146,13 @@ def run_post(queue, url, archived, cookies, max_items=50, *, thread=None, should
                 metadata = {**meta, "category":extr.category, "subcategory":extr.subcategory}
                 key = extr.category + formatter.parse(extr.archive_fmt).format_map(metadata)
                 subpos = child + ((child_index,) if context is not None else ())
+                name = ".".join(str(metadata.get(k) or "") for k in ("filename","extension"))
+                if list_only:
+                    outcomes.append({"key":key,"position":position,"child":subpos,"name":name,"date":when})
+                    continue
                 queue.observe(key, post_url=url, post_id=post_id, post_date=when, position=position,
                               child=json.dumps(subpos), source_url=source_url, initial=archived.get(key, "queued"),
-                              original_name=".".join(str(metadata.get(k) or "") for k in ("filename","extension")),
+                              original_name=name,
                               entry_url=entry_url)
                 def transfer(scratch):
                     config.set(("extractor",), "base-directory", str(scratch))
@@ -193,7 +197,8 @@ def run_post(queue, url, archived, cookies, max_items=50, *, thread=None, should
         outcomes.append({"status":"limited"})
     if paused:
         outcomes.append({"status":"paused"})
-    queue.record_attempt(url, outcomes)
+    if not list_only:
+        queue.record_attempt(url, outcomes)
     return outcomes
 
 

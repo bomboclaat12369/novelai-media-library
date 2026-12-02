@@ -24,7 +24,14 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES + '/pl
     await page.getByLabel('Archive evidence').selectOption('located');
     await page.getByText('goonboxLocal',{exact:true}).waitFor();
     await page.getByText('Download from a source',{exact:true}).click();
+    await page.getByText('New image 0',{exact:true}).waitFor();
+    await page.getByRole('button',{name:'Next results'}).click();
+    await page.getByText('New image 41',{exact:true}).waitFor();
+    await page.getByLabel('Source preview results').selectOption('known');
+    await page.getByText('Known image',{exact:true}).waitFor();
     await page.getByLabel('Forum post or thread URL').fill('https://example.invalid/');
+    await page.getByRole('button',{name:'Preview source changes',exact:true}).click();
+    await page.getByText('Choose a forum post, forum thread or Instagram profile to preview.').waitFor();
     await page.getByRole('button',{name:'Test one post'}).click();
     await page.getByText('Paste an https://forums.socialmediagirls.com post or thread link.').waitFor();
     await page.getByRole('button',{name:'Download thread',exact:true}).click();

@@ -1,6 +1,7 @@
 """Checkpoint a forum thread one page at a time in its collection's intake database."""
 from contextlib import closing
 from html.parser import HTMLParser
+import json
 from pathlib import Path
 import re
 from urllib.parse import urljoin
@@ -101,12 +102,44 @@ class ThreadIndex:
                                ((self.url, post, page, i) for i,post in enumerate(posts, 1)))
         return following is not None
 
+    def use_source_preview(self, db):
+        """Only an explicit download can consume a completed listing for this thread."""
+        report = self.queue.directory/'source-preview'/'report.sqlite3'
+        if not report.is_file():return
+        import sqlite3
+        with closing(sqlite3.connect(report.as_uri()+'?mode=ro',uri=True)) as preview:
+            preview.execute('BEGIN')
+            if not preview.execute("SELECT 1 FROM sqlite_schema WHERE name='run'").fetchone():return
+            run=preview.execute("SELECT token FROM run WHERE phase='finished' AND source=?",(self.url,)).fetchone()
+            if not run:return
+            db.execute('CREATE TABLE IF NOT EXISTS applied_source_previews(token TEXT PRIMARY KEY)')
+            if not db.execute('INSERT OR IGNORE INTO applied_source_previews VALUES(?)',run).rowcount:return
+            posts={}
+            for url,page,slot in preview.execute('SELECT url,page,slot FROM posts'):
+                match=re.fullmatch(r'https://forums\.socialmediagirls\.com/posts/(\d+)/',url)
+                if not match or not page or not slot:raise ValueError('Invalid forum post in the source preview.')
+                posts[url]=match[1]
+                db.execute('INSERT OR IGNORE INTO thread_posts VALUES(?,?,?,?)',(self.url,match[1],page,slot))
+            known={(p,k,'.'.join(map(str,[pos,*json.loads(child)]))) for p,k,pos,child in db.execute("""
+                SELECT o.post_url,o.media_key,o.link_position,o.child_position FROM occurrences o
+                JOIN thread_posts t ON t.post=o.post_id WHERE t.url=?""",(self.url,))}
+            changed={posts[p] for p,k,pos in preview.execute('SELECT post,id,position FROM occurrences') if (p,k,pos) not in known}
+            db.executemany("UPDATE thread_results SET result='retry' WHERE url=? AND post=?",((self.url,p) for p in changed))
+            # The last listed page may have grown since the preview.
+            last=preview.execute('SELECT MAX(page) FROM posts').fetchone()[0]
+            if last:
+                db.execute('UPDATE download_threads SET next_page=? WHERE url=?',(last,self.url))
+
     def download(self, token, fetch, process, paused):
         """Finish discovered posts before requesting another page. Retry old failures once per run."""
         with closing(self.queue.connect()) as db, db:
+            self.use_source_preview(db)
             previous = db.execute("SELECT phase FROM thread_runs WHERE url=?", (self.url,)).fetchone()
             if previous == ("finished",):
-                db.execute("UPDATE thread_results SET result='retry' WHERE url=? AND result='failed'",(self.url,))
+                failures=db.execute("UPDATE thread_results SET result='retry' WHERE url=? AND result='failed'",(self.url,)).rowcount
+                if not failures:
+                    db.execute("""UPDATE download_threads SET next_page=MAX(1,last_page)
+                        WHERE url=? AND next_page IS NULL""",(self.url,))
             db.execute("UPDATE thread_runs SET phase='interrupted' WHERE phase='running'")
             db.execute("INSERT OR REPLACE INTO thread_runs VALUES(?,?,'running')", (self.url, token))
         phase = "interrupted"

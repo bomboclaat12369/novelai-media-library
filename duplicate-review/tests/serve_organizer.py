@@ -108,6 +108,19 @@ with tempfile.TemporaryDirectory() as temp:
         sample = io.BytesIO()
         artwork(33).save(sample,'JPEG')
         receive(DownloadQueue(database(engine.state_dir,bulk.current).parent),'browser',404,2,'stage.jpg',sample.getvalue())
+        import download_source_preview as source_preview
+        intake=database(engine.state_dir,bulk.current).parent
+        folder=intake/'source-preview'
+        folder.mkdir()
+        evidence=source_preview.Evidence(intake,{'old':'quarantined'},[])
+        with sqlite3.connect(folder/'report.sqlite3') as report_db:
+            source_preview.initialize(report_db,'fixture','https://www.instagram.com/fixture/')
+            for n in range(42):
+                source_preview.record(report_db,{'post':'https://www.instagram.com/p/test/','key':f'fixture{n}',
+                    'name':f'New image {n}','position':n+1},evidence)
+            source_preview.record(report_db,{'post':'https://www.instagram.com/p/test/','key':'old','name':'Known image','position':43},evidence)
+            report_db.execute("UPDATE run SET phase='finished'")
+        report_db.close()
     if '--source-post' in sys.argv:
         from test_source_navigation import browser_inventory
         info=browser_inventory(bulk,org,ids)
