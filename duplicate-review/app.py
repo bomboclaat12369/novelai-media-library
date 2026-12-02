@@ -70,7 +70,7 @@ def make_server(engine, port=0, token=None):
     from download_legacy_videos import LegacyVideos
     legacy_videos=LegacyVideos()
     from download_queue import DownloadQueue
-    from download_intake import ArchiveInventory, reconcile_archive
+    from download_intake import ArchiveInventory, IMGBB_REASON, reconcile_archive
     archive_view = None
 
     def video_collection(job):
@@ -114,7 +114,7 @@ def make_server(engine, port=0, token=None):
     def link_results(view, token, selected=None):
         states,located = downloads.report_evidence(view.report)
         reasons = {r['key']:c['evidence'] for r in view.report['rows'] for c in r['copies']
-                   if c.get('evidence','').startswith('Matched by post and filename')}
+                   if c.get('evidence','').startswith('Matched by post and filename') or c.get('evidence') == IMGBB_REASON}
         evidence = source_preview.Evidence(view.directory,states,located,reasons)
         scoped = source_preview.sync_archive_results(view.directory,token,evidence,view.posts,selected)
         if scoped is None:

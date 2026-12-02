@@ -12,6 +12,34 @@ from contextlib import closing
 
 
 class HistoricalArchiveTests(unittest.TestCase):
+    def test_imgbb_unique_case_sensitive_file_id_and_conflicts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive = root/'history.db'
+            ids = ('Unique7','Held7','Copies7','Number7','Owner7','Clash7','Blank7','Case7','Wrong7')
+            keys = ['imgbbowner '+value for value in ids] + ['imgbbother Owner7','goonboxClash7']
+            with closing(sqlite3.connect(archive)) as db, db:
+                db.execute('CREATE TABLE archive(entry TEXT PRIMARY KEY)')
+                db.executemany('INSERT INTO archive VALUES (?)', [(k,) for k in keys])
+            from bulk.sources import QUARANTINE
+            def add(folder, name, data=b'image'):
+                path = root/folder/'Post 19'/name
+                path.parent.mkdir(parents=True,exist_ok=True)
+                path.write_bytes(data)
+            for token in ('Unique7','Copies7','Number7','Owner7','Clash7','case7'):
+                add('photos',f'Title ({token}).jpg')
+            add('photos','Title (Blank7).jpg',b'')
+            add('photos','Title (Wrong7).mp4')
+            add('photos','Title (Number7).1.jpg')
+            add('other','Other (Copies7).jpg')
+            add(Path(QUARANTINE)/'move-id','Title (Held7).jpg')
+            rows = {r['key']:r for r in archive_preview([root],[archive])['rows']}
+            self.assertEqual([rows[k]['status'] for k in keys],
+                ['located','quarantined','ambiguous','ambiguous','ambiguous','ambiguous','ambiguous',
+                 'unmapped','unmapped','ambiguous','ambiguous'])
+            copy = rows[keys[0]]['copies'][0]
+            self.assertEqual((copy['post'],copy['position'],copy['evidence']),('19',None,'Matched by ImgBB image ID in filename'))
+
     def test_reuse_inventory_for_new_listing_and_detect_changed_inputs(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

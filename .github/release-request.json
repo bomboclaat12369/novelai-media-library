@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "id": "workbench-preview-post-filenames-2.0.84",
+  "id": "workbench-historical-imgbb-ids-2.0.85",
   "components": [
     "workbench"
   ],
   "publish": true,
-  "workbench_notes": "Preview source changes can recognize archived ImagePond files from the original forum post and a unique local filename, including JPEG extension variants. Direct ImagePond file links are listed from the post without spending host requests. Conflicts stay in review, and quarantined files keep their status."
+  "workbench_notes": "Workbench recognizes historical ImgBB images by the exact image ID saved in their filename. Archive and source previews preserve their post folder and quarantine status. Duplicate files and conflicting IDs stay in review."
 }

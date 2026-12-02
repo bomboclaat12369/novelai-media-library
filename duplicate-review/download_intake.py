@@ -13,6 +13,9 @@ from bulk.sources import QUARANTINE, source_of
 
 MEDIA = frozenset(".jpg .jpeg .jpe .jfif .png .webp .gif .bmp .avif .tif .tiff .mp4 .mov .mkv .m4v .webm .avi .wmv .ts".split())
 PAREN_HOST_ID = re.compile(r"\(([A-Za-z0-9]+)\)$")
+IMGBB_ARCHIVE = re.compile(r"imgbb[^\s]+ ([A-Za-z0-9]+)")
+IMGBB_FILENAME = re.compile(r" \(([A-Za-z0-9]+)\)(\.\d+)?$")
+IMGBB_REASON = 'Matched by ImgBB image ID in filename'
 INSTAGRAM = re.compile(r"(\d{10,})_(\d+)$")
 FORUM = re.compile(r"(\d+)_(\d+)(?:_(\d+))?_(.+)$")
 STREAM_PART = re.compile(r"(?:^|[._-])fdash[-_]", re.I)
@@ -271,6 +274,21 @@ def reconcile_archive(inventory, report_path):
     enumerated_names = set()
     names = listed_names(report_path)
     embedded,conflicts = forum_matches(inventory,report_path)
+    imgbb = defaultdict(list)
+    for key in archive_keys:
+        token = IMGBB_ARCHIVE.fullmatch(key)
+        if token:
+            imgbb[token[1]].append(key)
+    other_claims = defaultdict(set)
+    for key, copy in embedded.items():
+        other_claims[Path(copy['path'])].add(key)
+    if imgbb and report_path:
+        intake = report_path.parent.parent/'downloads.sqlite3'
+        if intake.is_file():
+            with closing(sqlite3.connect(intake.as_uri()+'?mode=ro',uri=True)) as db:
+                if db.execute("SELECT 1 FROM sqlite_schema WHERE name='archive_confirmations'").fetchone():
+                    for key, name in db.execute('SELECT media_key,path FROM archive_confirmations'):
+                        other_claims[Path(name)].add(key)
     competing = {key.rsplit("-", 1)[0] for key in archive_keys if key.startswith("imagepond") and "-" in key}
     ambiguous = set(conflicts)
     seen_keys = set()
@@ -285,6 +303,22 @@ def reconcile_archive(inventory, report_path):
                     enumerated_names.add((source["post_id"], (numbered[1]+path.suffix).casefold()))
                 listed = names.get((source["post_id"], name.casefold()), ())
                 claimed, strong, evidence = host_candidates(path, archive_keys, listed, competing, keys)
+                token = IMGBB_FILENAME.search(path.stem) if imgbb else None
+                image_ids = imgbb.get(token[1], ()) if token else ()
+                if image_ids and path.suffix.lower() in {'.jpg','.jpeg','.png','.webp','.gif','.bmp','.avif','.tif','.tiff'}:
+                    # The historical extractor saved "{title} ({id})". Its archive
+                    # also includes an owner ID, which the filename cannot resolve.
+                    unique = (len(image_ids) == 1 and not token[2] and not keys
+                              and not (set(listed) - set(image_ids)) and not (set(claimed) - set(image_ids))
+                              and not (set(other_claims.get(path, ())) - set(image_ids)))
+                    size = path.stat().st_size
+                    for key in image_ids:
+                        candidates[key].append((unique and size > 0, dict(path=str(path), post=source['post_id'],
+                            position=None, bytes=size, quarantined=source['quarantine'], evidence=IMGBB_REASON)))
+                    for other in (set(claimed) | {k for k, _ in keys}) - set(image_ids):
+                        candidates[other].append((False, dict(path=str(path), post=source['post_id'],
+                            position=None, bytes=size, quarantined=source['quarantine'], evidence='Conflicting host ID')))
+                    continue
                 if claimed:
                     size = path.stat().st_size
                     for k in claimed:
@@ -319,7 +353,10 @@ def reconcile_archive(inventory, report_path):
             # Different CDN filenames for one title (or different lengths for the
             # same filename) cannot identify an upload from the title alone.
             try:
-                consistent = any(strong for strong, _ in possible) and same_upload(possible)
+                if any(copy['evidence'] == IMGBB_REASON for _, copy in possible):
+                    consistent = len(possible) == 1 and possible[0][0]
+                else:
+                    consistent = any(strong for strong, _ in possible) and same_upload(possible)
             except OSError as error:
                 issues.append(str(error))
                 consistent = False
