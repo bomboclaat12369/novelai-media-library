@@ -266,7 +266,9 @@ def make_server(engine, port=0, token=None):
                         archives = body.get('archives')
                         if not isinstance(archives, list) or not 1 <= len(archives) <= 32:
                             raise ValueError('Choose between one and 32 archives for this collection.')
-                        result = archive_preview(roots, archives)
+                        collection = str(current.get('collection_id') or body['job'])
+                        listing = downloads.directory(collection) / 'source-preview' / 'report.sqlite3'
+                        result = archive_preview(roots, archives, listing)
                         if not result['issues']:
                             downloads.remember(body['job'], roots, archives, result)
                         return self.send(200, result)

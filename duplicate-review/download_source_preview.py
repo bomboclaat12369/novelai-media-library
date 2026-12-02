@@ -54,6 +54,8 @@ def list_source(url, install, stopped):
             for row in rows:
                 if row.get('status')=='paused':return
                 yield dict(row,post=link)
+            if not stopped() and rows and all('key' in row for row in rows):
+                yield {'post':link,'complete_names':True}
             if any(r.get('source')==link and r.get('error') in ('AuthenticationError','AuthorizationError','HttpError','HttpRetry') for r in rows):
                 raise ValueError('Forum access stopped. Check the forum session before trying again.')
 
@@ -127,19 +129,29 @@ def initialize(db,token,url):
         CREATE TABLE IF NOT EXISTS assets(id TEXT PRIMARY KEY,category TEXT,reason TEXT,name TEXT,post TEXT,day TEXT,position TEXT);
         CREATE INDEX IF NOT EXISTS preview_category ON assets(category);
         CREATE TABLE IF NOT EXISTS occurrences(id TEXT,post TEXT,position TEXT,PRIMARY KEY(id,post,position));
+        CREATE TABLE IF NOT EXISTS listing_names(post TEXT,name TEXT,id TEXT,position TEXT,PRIMARY KEY(post,name,id,position));
+        CREATE TABLE IF NOT EXISTS historical_names(post TEXT,name TEXT,id TEXT,position TEXT,PRIMARY KEY(post,name,id,position));
         CREATE TABLE IF NOT EXISTS issues(post TEXT,source TEXT,reason TEXT,PRIMARY KEY(post,source,reason));
     """)
     with db:
-        for table in ('run','posts','assets','occurrences','issues'):db.execute('DELETE FROM '+table)
+        for table in ('run','posts','assets','occurrences','issues','listing_names'):db.execute('DELETE FROM '+table)
         db.execute("INSERT INTO run VALUES(?,?,?,'running','')",(token,url,datetime.now(timezone.utc).isoformat()))
 
 
 def record(db,row,evidence):
     post = row['post']
+    forum = FORUM_POST.fullmatch(post)
     db.execute('INSERT OR IGNORE INTO posts VALUES(?,?,?)',(post,row.get('page'),row.get('slot')))
+    if row.get('complete_names') and forum:
+        db.execute("""INSERT OR IGNORE INTO historical_names SELECT * FROM listing_names WHERE post=?
+            AND (EXISTS(SELECT 1 FROM listing_names WHERE post=? AND (id GLOB 'imagepond*' OR id GLOB 'pixhost[0-9]*'))
+            OR EXISTS(SELECT 1 FROM historical_names WHERE post=?))""",(forum[1],)*3)
+        db.execute('DELETE FROM listing_names WHERE post=?',(forum[1],))
     if 'key' in row:
         key=row['key']
         pos='.'.join(map(str,[row['position'],*row.get('child',[])]))
+        if forum and row.get('name'):
+            db.execute('INSERT OR IGNORE INTO listing_names VALUES(?,?,?,?)',(forum[1],row['name'],key,pos))
         if not db.execute('SELECT 1 FROM assets WHERE id=?',(key,)).fetchone():
             category, reason=evidence.classify(key)
             db.execute('INSERT INTO assets VALUES(?,?,?,?,?,?,?)',(key,category,reason,row.get('name'),post,row.get('date'),pos))

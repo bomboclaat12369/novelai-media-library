@@ -23,6 +23,9 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES + '/pl
     await page.getByText('goonboxMissing',{exact:true}).waitFor();
     await page.getByLabel('Archive evidence').selectOption('located');
     await page.getByText('goonboxLocal',{exact:true}).waitFor();
+    await page.getByLabel('Archive evidence').selectOption('ambiguous');
+    await page.getByText('imagepondholiday',{exact:true}).waitFor();
+    await page.getByText(/Possible file .*Holiday_aBcd345Z/).waitFor();
     await page.getByText('Download from a source',{exact:true}).click();
     await page.getByText('New image 0',{exact:true}).waitFor();
     await page.getByRole('button',{name:'Next results'}).click();

@@ -93,10 +93,13 @@ with tempfile.TemporaryDirectory() as temp:
         archive = Path(temp) / 'test archive.sqlite3'
         db = sqlite3.connect(archive)
         db.execute('CREATE TABLE archive(entry TEXT PRIMARY KEY)')
-        db.executemany('INSERT INTO archive VALUES(?)',[('goonboxMissing',),('goonboxLocal',),('imagepondUnmapped',)])
+        db.executemany('INSERT INTO archive VALUES(?)',[('goonboxMissing',),('goonboxLocal',),('imagepondUnmapped',),('imagepondholiday',)])
         db.commit();db.close()
         root = Path(temp) / 'images'
         (root / 'Post 1' / 'scene (Local).jpg').write_bytes(b'sample')
+        held = root / 'ImagePond' / 'Post 1'
+        held.mkdir(parents=True)
+        (held / 'Holiday_aBcd345Z.jpg').write_bytes(b'sample')
         bulk.current['config']['roots'] = [str(root)]
         bulk.persist()
         info = {'archive':str(archive)}

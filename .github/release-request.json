@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "id": "workbench-source-changes-preview-2.0.73",
+  "id": "workbench-legacy-host-ids-2.0.74",
   "components": [
     "workbench"
   ],
   "publish": true,
-  "workbench_notes": "Preview a forum post, thread or Instagram profile before downloading. See distinct source IDs that are new, already accounted for, or need review. Inspect filenames and post positions, including issues with inaccessible links. A completed thread preview can save indexing work when you choose to download."
+  "workbench_notes": "Archive preview recognizes distinctive historical ImagePond filenames and uses filenames from completed forum source previews to reconcile ImagePond and Pixhost records within their original posts. Uncertain matches stay in identity review. Existing quarantine decisions are respected."
 }

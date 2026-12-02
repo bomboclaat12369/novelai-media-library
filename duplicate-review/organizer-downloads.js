@@ -31,7 +31,7 @@
   const filter = el('select');
   filter.setAttribute('aria-label', 'Archive evidence');
   const names = {located:'Located by ID', quarantined:'In quarantine', check_file:'Check file',
-    ambiguous:'Ambiguous host ID', unlocated:'Review for recovery', unmapped:'Unmapped archive format'};
+    ambiguous:'Needs identity review', unlocated:'Review for recovery', unmapped:'Unmapped archive format'};
   const rows = el('div');
   const more = button('Show more', showMore);
   const explanation = el('p', '', 'muted');
@@ -272,12 +272,12 @@
     visible = 0;
     rows.replaceChildren();
     explanation.textContent = {
-      located:'A nonempty local file carries this archive ID in its filename. Content verification comes before reuse.',
+      located:'These archive IDs match local files. The evidence appears beside each path.',
       quarantined:'These IDs have a local quarantine record. Their previous duplicate decisions stay in effect.',
       check_file:'A matching file exists but needs inspection.',
-      ambiguous:'The filename could belong to more than one archived host. A source link is needed to distinguish them.',
+      ambiguous:'These names need more evidence. Candidate paths stay in review.',
       unlocated:'These IDs have a known filename format, but no matching file was located. Files may have moved or been renamed.',
-      unmapped:'These archives need more evidence to link their IDs to local files.'
+      unmapped:'For ImagePond and Pixhost, finish a source preview for the relevant post or thread, then preview the archive again to check the original filenames.'
     }[filter.value];
     showMore();
   }
@@ -286,7 +286,8 @@
       const item = el('div', undefined, 'match');
       item.style.cssText = 'display:block;overflow-wrap:anywhere';
       item.append(el('strong', row.key));
-      for (const copy of row.copies) item.append(el('p', copy.path, 'muted'));
+      for (const copy of row.copies) item.append(el('p', (copy.evidence || 'Archive ID in filename')+' · '+copy.path, 'muted'));
+      for (const copy of row.candidates || []) item.append(el('p', 'Possible file · '+copy.path, 'muted'));
       rows.append(item);
     }
     visible += 40;

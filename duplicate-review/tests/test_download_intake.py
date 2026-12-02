@@ -6,9 +6,57 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from download_intake import archive_preview, read_archive
+import download_source_preview as preview
+from contextlib import closing
 
 
 class HistoricalArchiveTests(unittest.TestCase):
+    def test_distinctive_host_filenames_and_scoped_source_evidence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            post = root / "Mikayla-Images-By-Post-ImagePond" / "Post 10"
+            post.mkdir(parents=True)
+            archive = root / "history.db"
+            report = root / "report.sqlite3"
+            keys = ["imagepond6pola1fzlgy", "imagepondholiday", "imagepond9g7gc4argpt",
+                    "imagepond9g7gc4argpt-p2", "pixhost314", "pixhost315", "pixhost316",
+                    "pixhost317", "pixhost318", "pixhost319", "pixhost320"]
+            with closing(sqlite3.connect(archive)) as db, db:
+                db.execute("CREATE TABLE archive(entry TEXT PRIMARY KEY)")
+                db.executemany("INSERT INTO archive VALUES (?)", [(k,) for k in keys])
+            accepted = "6pOla1fzLGY_0HCUg6dh.jpg"
+            photos = [accepted, "Holiday_Q2BxX1af.jpg", "9G7Gc4ARgpT_T3fQ4cdX.jpg",
+                      "85200a44a015e1c98834aba1.jpg", "IMG_0315.jpg", "15dca44fe017c2a82e.jpg",
+                      "a873561b3a3924f873e.jpg", "a873561b3a3924f873e.1.jpg",
+                      "0123456789abcdefdead.jpg", "0123456789abcdefdeadbeef.jpg"]
+            for name in photos:
+                (post / name).write_bytes(b"photo")
+            post_url = "https://forums.socialmediagirls.com/posts/10/"
+            evidence = preview.Evidence(root, {}, [])
+            with closing(sqlite3.connect(report)) as db, db:
+                preview.initialize(db, "one", post_url)
+                for key, name in zip(keys[4:], [photos[3], photos[4], photos[5], photos[5], photos[6], photos[8], photos[9]]):
+                    url = post_url if key not in ("pixhost319", "pixhost320") else post_url.replace("10/",key[-3:]+"/")
+                    preview.record(db, dict(key=key, post=url, name=name, position=4), evidence)
+                preview.record(db, dict(post=post_url, complete_names=True), evidence)
+                preview.record(db, dict(post=post_url.replace("10/","319/"), complete_names=True), evidence)
+                db.commit()
+                preview.initialize(db, "two", post_url)
+            rows = {r["key"]:r for r in archive_preview([root],[archive],report)["rows"]}
+            self.assertEqual([rows[k]["status"] for k in keys], ["located","ambiguous","ambiguous","unmapped",
+                "located","ambiguous","ambiguous","ambiguous","ambiguous","unmapped","unmapped"])
+            self.assertEqual(rows["pixhost314"]["copies"][0]["evidence"],"Source post and filename")
+            self.assertEqual(rows["imagepondholiday"]["copies"],[])
+            self.assertTrue(rows["imagepondholiday"]["candidates"])
+            twin = post.parent / "Post 22" / accepted
+            twin.parent.mkdir()
+            twin.write_bytes(b"other")
+            same_length = archive_preview([root], [archive])
+            self.assertEqual(next(r["status"] for r in same_length["rows"] if r["key"] == keys[0]), "ambiguous")
+            (post / accepted.replace("0HCUg6dh","1HCUg6dh")).write_bytes(b"other upload")
+            again = {r["key"]:r for r in archive_preview([root],[archive],report)["rows"]}
+            self.assertEqual(again["imagepond6pola1fzlgy"]["status"],"ambiguous")
+
     def test_read_only_multi_post_and_quarantine(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
