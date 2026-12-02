@@ -15,6 +15,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from download_queue import DownloadQueue, PreparedVideo, single_worker
 from imagepond_pacing import ImagePondPacing, WaitStopped, imagepond
+from archive_post_images import PostImages, imagepond_key
 
 
 FORUM_POST = re.compile(r"https://forums\.socialmediagirls\.com/posts/(\d+)/?")
@@ -124,7 +125,7 @@ def configure_gallery_logging():
     output.initialize_logging(logging.CRITICAL)
 
 
-def run_post(queue, url, archived, cookies, max_items=50, *, thread=None, should_pause=None, list_only=False, recovery_keys=None, pacing=None):
+def run_post(queue, url, archived, cookies, max_items=50, *, thread=None, should_pause=None, list_only=False, recovery_keys=None, pacing=None, forum_listing=None):
     configure_gallery_logging()
     from gallery_dl import config, extractor, formatter, job
     from gallery_dl.extractor.common import Message
@@ -162,6 +163,7 @@ def run_post(queue, url, archived, cookies, max_items=50, *, thread=None, should
     def walk(extr, source_url, context, ancestors):
         nonlocal capped, paused
         child_index = 0
+        embeds = None
         extractor_logger = extr.log
         if pacing:
             extr.initialize()
@@ -171,6 +173,12 @@ def run_post(queue, url, archived, cookies, max_items=50, *, thread=None, should
                 paused = True
                 return
             if kind == Message.Directory:
+                if list_only and forum_listing is not None and extr.category == 'socialmediagirlsforum':
+                    post = meta.get('post') or {}
+                    if str(post.get('id')) == post_id and isinstance(post.get('content'),str):
+                        embeds = PostImages()
+                        embeds.feed(extr._remove_quotes(post['content']))
+                        forum_listing['post'] = post_id
                 continue
             child_index += 1
             if max_items is not None and len(outcomes) >= max_items:
@@ -187,6 +195,14 @@ def run_post(queue, url, archived, cookies, max_items=50, *, thread=None, should
             else:
                 position, child, when = context
             if kind == Message.Queue:
+                if embeds is not None and (key := imagepond_key(target)):
+                    name,original = embeds.original(key)
+                    row = dict(key=key,position=position,child=(1,),name=name,date=when,
+                               provider_page=target,embedded_original=original)
+                    if not name and embeds.originals.get(key):
+                        row['conflicting_names'] = True
+                    outcomes.append(row)
+                    continue
                 safe = public_source(target)
                 sub = extractor.find(target) if urlsplit(target).scheme == "https" else None
                 if not sub or sub.category not in HOST_CATEGORIES - {"socialmediagirlsforum"} or safe in ancestors or len(ancestors) >= 6:

@@ -55,7 +55,9 @@ CHECKSUM_EVIDENCE = 'Original source and local file matched by SHA-256'
 
 
 def confirmation_label(evidence):
-    return CHECKSUM_EVIDENCE if evidence == CHECKSUM_EVIDENCE else 'Confirmed in post review'
+    if evidence in (CHECKSUM_EVIDENCE,'Matched by post and filename','Matched by post and filename (.jpeg and .jpg)'):
+        return evidence
+    return 'Confirmed in post review'
 
 
 def confirmed_state(directory, record):

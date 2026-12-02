@@ -57,7 +57,7 @@ class DownloadPilot:
         if action=='start':
             with self.lock:
                 states,located=self.archive_evidence(job,roots,body.get('archives'),body.get('no_archive'))
-            return preview.start(directory,body.get('url'),states,located,installation(SourceMove.read(self.state)))
+            return preview.start(directory,body.get('url'),states,located,installation(SourceMove.read(self.state)),collection)
         report_dir=directory/'source-preview'
         result=preview.read_report(report_dir,body.get('category','new'),body.get('offset',0))
         if action=='stop' and result and result['phase']=='running' and result['token']==body.get('token'):

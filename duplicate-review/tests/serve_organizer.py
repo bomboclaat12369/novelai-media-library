@@ -114,6 +114,12 @@ with tempfile.TemporaryDirectory() as temp:
         linked.mkdir()
         for n in (314,315):
             artwork(n-300).save(linked/f'IMG_{n:04}.jpg')
+        browser_post = root/'Post 2640712'
+        browser_post.mkdir()
+        artwork(13).save(browser_post/'Beach_8Za2tHfR.jpg')
+        with sqlite3.connect(archive) as extra:
+            extra.execute("INSERT INTO archive VALUES ('imagepondbeach')")
+        extra.close()
         import archive_post_review
         open_review = archive_post_review.ArchivePostReview.open
         def offline_review(view,post):
@@ -155,15 +161,23 @@ with tempfile.TemporaryDirectory() as temp:
             report_db.execute("UPDATE run SET phase='finished'")
         report_db.close()
         real_start = source_preview.start
-        def start_preview(directory,url,states,located,install):
+        def start_preview(directory,url,states,located,install,collection=None):
             recovery_url='https://forums.socialmediagirls.com/posts/2640711/'
-            if url not in ('https://forums.socialmediagirls.com/posts/2640710/',recovery_url):
-                return real_start(directory,url,states,located,install)
+            image_url='https://forums.socialmediagirls.com/posts/2640712/'
+            if url not in ('https://forums.socialmediagirls.com/posts/2640710/',recovery_url,image_url):
+                return real_start(directory,url,states,located,install,collection)
             evidence = source_preview.Evidence(directory,states,located)
             with sqlite3.connect(folder/'report.sqlite3') as listing:
                 source_preview.initialize(listing,'linked-preview-'+url.split('/')[-2],url)
                 pairs=[('goonboxMissing','Lost one.png'),('goonboxMissing2','Lost two.png')] if url==recovery_url else [
                     (f'pixhost{n}',f'IMG_{n:04}.jpg') for n in (314,315)]
+                if url==image_url:
+                    name='Beach_8Za2tHfR.jpeg'
+                    row=dict(key='imagepondbeach',position=2,child=[1],name=name,date='2026-01-02',
+                             provider_page='https://imagepond.net/i/beach',embedded_original='https://media.imagepond.net/media/images/'+name)
+                    source_preview.record(listing,dict(row,post=url),evidence)
+                    source_preview.save_forum_listing(source_preview.DownloadQueue(directory,collection),url,[row])
+                    pairs=[]
                 for pos,(key,name) in enumerate(pairs,1):
                     source_preview.record(listing,dict(post=url,key=key,name=name,position=pos),evidence)
                 source_preview.record(listing,dict(post=url,complete_names=True),evidence)

@@ -13,9 +13,10 @@ import time
 import uuid
 
 import download_instagram as instagram
+import tracking
 from imagepond_pacing import ImagePondPacing
 from download_post import FORUM_POST, FORUM_THREAD, run_post
-from download_queue import confirmation_label, confirmed_state, file_stamp, reviewed_move, single_worker, verified_file
+from download_queue import DownloadQueue, confirmation_label, confirmed_state, file_stamp, reviewed_move, single_worker, verified_file
 from download_thread import fetch_page, thread_url
 
 
@@ -51,10 +52,13 @@ def list_source(url, install, stopped, pacing=None):
             seen.add(post)
             link = f'https://forums.socialmediagirls.com/posts/{post}/'
             yield {'post':link,'page':current_page,'slot':slot}
-            rows = run_post(None,link,{},cookies,None,list_only=True,should_pause=stopped,pacing=pacing)
+            listing = {}
+            rows = run_post(None,link,{},cookies,None,list_only=True,should_pause=stopped,pacing=pacing,forum_listing=listing)
             for row in rows:
                 if row.get('status')=='paused':return
                 yield dict(row,post=link)
+            if listing and not stopped() and not any(r.get('source')==link and r.get('error') for r in rows):
+                yield {'post':link,'forum_images':[r for r in rows if 'provider_page' in r]}
             if not stopped() and rows and all('key' in row for row in rows):
                 yield {'post':link,'complete_names':True}
             if any(r.get('source')==link and r.get('error') in ('AuthenticationError','AuthorizationError','HttpError','HttpRetry') for r in rows):
@@ -66,9 +70,10 @@ def readonly(path):
 
 
 class Evidence:
-    def __init__(self, directory, states, located):
+    def __init__(self, directory, states, located, match_reasons=None):
         self.directory = directory
         self.archive = states
+        self.match_reasons = match_reasons or {}
         self.paths = defaultdict(set)
         for key,path in located:self.paths[key].add(path)
         self.media = {}
@@ -127,7 +132,7 @@ class Evidence:
                 try:
                     path=Path(p)
                     if path.is_file() and path.resolve()==path and path.stat().st_size:
-                        return 'known','Local copy located by archive ID'
+                        return 'known',self.match_reasons.get(key,'Local copy located by archive ID')
                 except OSError:
                     continue
             return 'review','Archived copy needs locating'
@@ -166,7 +171,7 @@ def record(db,row,evidence):
     if 'key' in row:
         key=row['key']
         pos='.'.join(map(str,[row['position'],*row.get('child',[])]))
-        if forum and row.get('name'):
+        if forum and row.get('name') and 'provider_page' not in row:
             db.execute('INSERT OR IGNORE INTO listing_names VALUES(?,?,?,?)',(forum[1],row['name'],key,pos))
         if not db.execute('SELECT 1 FROM assets WHERE id=?',(key,)).fetchone():
             category, reason=evidence.classify(key)
@@ -233,7 +238,15 @@ def read_report(directory, category='new', offset=0):
     return result
 
 
-def start(directory,url,states,located,install):
+def save_forum_listing(queue, post_url, images):
+    post = FORUM_POST.fullmatch(post_url)[1]
+    with closing(queue.connect()) as db, db:
+        db.execute('BEGIN IMMEDIATE')
+        if images or db.execute("SELECT 1 FROM tracking_heads WHERE kind='download.forum_images' AND entity=?",(post,)).fetchone():
+            tracking.journal().observe(db,'download.forum_images',post,{'recipe':'imagepond-post-filenames-v1','images':images})
+
+
+def start(directory,url,states,located,install,collection=None):
     url=source_url(url)
     user=instagram.account(url)
     python=Path(sys.executable) if user else install/'.gallery-dl-patched'/'Scripts'/'python.exe'
@@ -251,6 +264,7 @@ def start(directory,url,states,located,install):
         phase,note='partial','The source listing stopped before completion.'
         try:
             evidence=Evidence(directory,states,located)
+            intake=None
             args=[str(python),'-B','-u',__file__,url,str(install),str(stop)]
             with closing(sqlite3.connect(path)) as db, subprocess.Popen(args,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
                     stdin=subprocess.DEVNULL,text=True,encoding='utf-8',
@@ -262,7 +276,12 @@ def start(directory,url,states,located,install):
                         if 'error_message' in row:
                             note=row['error_message']
                             continue
-                        record(db,row,evidence)
+                        if 'forum_images' in row:
+                            if intake is None:
+                                intake=DownloadQueue(directory,collection)
+                            save_forum_listing(intake,row['post'],row['forum_images'])
+                        else:
+                            record(db,row,evidence)
                         if time.monotonic()-last>=.5:
                             db.commit()
                             last=time.monotonic()

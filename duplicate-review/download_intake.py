@@ -2,6 +2,7 @@
 from collections import Counter, defaultdict
 from contextlib import closing
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -189,14 +190,89 @@ def archive_preview(roots, archive_paths, report_path=None):
     return reconcile_archive(ArchiveInventory(roots, archive_paths), report_path)
 
 
+def jpeg_alias(name):
+    folded = name.casefold()
+    return folded[:-5]+'.jpg' if folded.endswith('.jpeg') else folded
+
+
+def forum_matches(inventory, report_path):
+    blocked = set()
+    if not report_path:
+        return {},blocked
+    database = report_path.parent.parent/'downloads.sqlite3'
+    if not database.is_file():
+        return {},blocked
+    listings = defaultdict(list)
+    with closing(sqlite3.connect(database.as_uri()+'?mode=ro',uri=True)) as db:
+        if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='tracking_heads'").fetchone():
+            return {},blocked
+        for post,value in db.execute("SELECT entity,value FROM tracking_heads WHERE kind='download.forum_images'"):
+            snapshot = json.loads(value)
+            if snapshot.get('recipe') != 'imagepond-post-filenames-v1':
+                continue
+            for row in snapshot['images']:
+                if row.get('conflicting_names'):
+                    blocked.add(row['key'])
+                if row['name'] and row['embedded_original']:
+                    listings[post,jpeg_alias(row['name'])].append(row)
+    if not listings:
+        return {},blocked
+    local = defaultdict(list)
+    numbered = set()
+    for path,source in inventory.files:
+        if source['kind'] != 'forum':
+            continue
+        post = source['post_id']
+        pair = post,jpeg_alias(path.name)
+        if pair in listings:
+            local[pair].append((path,source))
+        variant = re.fullmatch(r'(.+)\.\d+',path.stem)
+        if variant:
+            numbered.add((post,jpeg_alias(variant[1]+path.suffix)))
+    found = defaultdict(dict)
+    for pair,paths in local.items():
+        records = listings[pair]
+        key = records[0]['key']
+        if len(paths)!=1 or pair in numbered or any(row['key']!=key for row in records):
+            blocked.update(row['key'] for row in records)
+            continue
+        if key not in inventory.keys:
+            continue
+        path,source = paths[0]
+        row = records[0]
+        try:
+            if path.resolve()!=path.absolute() or is_link(path) or not path.is_file():
+                blocked.add(key)
+                continue
+            size = path.stat().st_size
+            if not size:
+                blocked.add(key)
+                continue
+            reason = 'Matched by post and filename'
+            if path.name.casefold()!=row['name'].casefold():
+                with path.open('rb') as image:
+                    if image.read(3)!=b'\xff\xd8\xff':
+                        blocked.add(key)
+                        continue
+                reason += ' (.jpeg and .jpg)'
+        except OSError:
+            blocked.add(key)
+            continue
+        found[key][path] = dict(path=str(path),post=pair[0],position=str(row['position'])+'.1',
+                                bytes=size,quarantined=source['quarantine'],evidence=reason)
+    blocked.update(key for key,copies in found.items() if len(copies)>1)
+    return {key:next(iter(copies.values())) for key,copies in found.items() if key not in blocked},blocked
+
+
 def reconcile_archive(inventory, report_path):
     archive_keys = inventory.keys
     matches = defaultdict(list)
     candidates = defaultdict(list)
     enumerated_names = set()
     names = listed_names(report_path)
+    embedded,conflicts = forum_matches(inventory,report_path)
     competing = {key.rsplit("-", 1)[0] for key in archive_keys if key.startswith("imagepond") and "-" in key}
-    ambiguous = set()
+    ambiguous = set(conflicts)
     seen_keys = set()
     issues = list(inventory.issues)
     for path, source in inventory.files:
@@ -235,7 +311,11 @@ def reconcile_archive(inventory, report_path):
     for key in sorted(archive_keys):
         copies = matches.get(key, [])
         possible = candidates.get(key, [])
-        if possible:
+        if key in embedded and not copies:
+            copy = embedded[key]
+            copies = [copy]
+            seen_keys.add(Path(copy['path']))
+        elif possible and key not in conflicts:
             # Different CDN filenames for one title (or different lengths for the
             # same filename) cannot identify an upload from the title alone.
             try:

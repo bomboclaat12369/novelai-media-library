@@ -89,6 +89,11 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES + '/pl
     await page.getByRole('button',{name:'Download posts and reels',exact:true}).waitFor();
     let additionalScans=0;
     page.on('request',req=>{if (req.url().endsWith('/download-preview')) additionalScans++;});
+    await page.getByLabel('Forum post or thread URL').fill('https://forums.socialmediagirls.com/posts/2640712/');
+    await page.getByRole('button',{name:'Preview source changes',exact:true}).click();
+    await page.getByLabel('Source preview results').selectOption('known');
+    await page.getByText(/Matched by post and filename \(\.jpeg and \.jpg\)/).first().waitFor();
+    await page.getByText('Beach_8Za2tHfR.jpeg',{exact:true}).waitFor();
     await page.getByLabel('Forum post or thread URL').fill('https://forums.socialmediagirls.com/posts/2640710/');
     await page.getByRole('button',{name:'Preview source changes',exact:true}).click();
     const linked=page.getByRole('button',{name:'Review matching posts',exact:true});

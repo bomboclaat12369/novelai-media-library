@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "id": "workbench-imagepond-pacing-2.0.82",
+  "id": "workbench-preview-post-filenames-2.0.84",
   "components": [
     "workbench"
   ],
   "publish": true,
-  "workbench_notes": "After ImagePond rate-limits a request, downloads and source checks across collections share one request per minute and honor longer waits. Downloads shows the cooldown, which survives a restart. Source previews can be retried."
+  "workbench_notes": "Preview source changes can recognize archived ImagePond files from the original forum post and a unique local filename, including JPEG extension variants. Direct ImagePond file links are listed from the post without spending host requests. Conflicts stay in review, and quarantined files keep their status."
 }

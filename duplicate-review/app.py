@@ -113,7 +113,9 @@ def make_server(engine, port=0, token=None):
 
     def link_results(view, token, selected=None):
         states,located = downloads.report_evidence(view.report)
-        evidence = source_preview.Evidence(view.directory,states,located)
+        reasons = {r['key']:c['evidence'] for r in view.report['rows'] for c in r['copies']
+                   if c.get('evidence','').startswith('Matched by post and filename')}
+        evidence = source_preview.Evidence(view.directory,states,located,reasons)
         scoped = source_preview.sync_archive_results(view.directory,token,evidence,view.posts,selected)
         if scoped is None:
             return False

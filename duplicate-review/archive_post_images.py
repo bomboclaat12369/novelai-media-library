@@ -5,7 +5,24 @@ import json
 from pathlib import Path
 import re
 import sys
-from urllib.parse import parse_qs, urlsplit
+from collections import defaultdict
+from urllib.parse import parse_qs, unquote, urlsplit
+from download_intake import IMAGEPOND_NAME, jpeg_alias
+
+
+def imagepond_key(url):
+    match = re.fullmatch(r'https://(?:www\.)?imagepond\.net/(?:i|img|image|video)/([A-Za-z0-9_-]+)/?',url)
+    return 'imagepond'+match[1] if match else None
+
+
+def agrees_with_filename(key, name):
+    title = IMAGEPOND_NAME.fullmatch(Path(name).stem)
+    if not title:
+        return False
+    prefix = re.sub('[-_]+','-',title[1].lower()).strip('-')
+    slug = key.removeprefix('imagepond').lower()
+    return bool(prefix and (slug == prefix or re.fullmatch(re.escape(prefix)+'-[a-z0-9]{8}',slug)
+                            or len(title[1]) >= 48 and slug.startswith(prefix)))
 
 
 def image_kind(url):
@@ -21,6 +38,8 @@ class PostImages(HTMLParser):
         super().__init__()
         self.link = ''
         self.items = {}
+        self.originals = defaultdict(set)
+        self.name_owners = defaultdict(set)
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
@@ -40,11 +59,24 @@ class PostImages(HTMLParser):
             if 'pixhost.' in urlsplit(url).hostname:
                 key = 'pixhost' + url.rsplit('/',1)[1].split('_',1)[0]
             else:
-                match = re.fullmatch(r'https://(?:www\.)?imagepond\.net/(?:i|img|image|video)/([A-Za-z0-9_-]+)/?',self.link)
-                if not match:
+                key = imagepond_key(self.link)
+                if not key:
                     return
-                key = 'imagepond' + match[1]
+                if kind == 'source':
+                    name = unquote(urlsplit(url).path.rsplit('/',1)[-1])
+                    if Path(name).name == name:
+                        self.name_owners[jpeg_alias(name)].add(key)
+                        if agrees_with_filename(key,name):
+                            self.originals[key].add((name,url))
             self.items.setdefault(key, dict(url=url,kind=kind,order=len(self.items)+1))
+
+    def original(self,key):
+        candidates = self.originals.get(key,())
+        if len(candidates)==1:
+            name,url = next(iter(candidates))
+            if self.name_owners[jpeg_alias(name)] == {key}:
+                return name,url
+        return None,None
 
     def handle_endtag(self, tag):
         if tag == 'a':
