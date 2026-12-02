@@ -285,9 +285,13 @@ def make_server(engine, port=0, token=None):
                     if path.endswith('-pause'):
                         return self.send(200, downloads.pause(collection))
                     return self.send(200, downloads.start(current['id'], roots, collection, body.get('url'), body.get('archives', []),
-                                                          whole_thread=path.endswith('-thread'), no_archive=body.get('no_archive')))
+                                                          whole_thread=path.endswith('-thread'), no_archive=body.get('no_archive'),
+                                                          catalog=current.get('source_catalog')))
                 if path == '/api/organizer/selection-images':
                     return self.send(200,organizer.selection_images(body))
+                if path == '/api/organizer/download-compare':
+                    from download_posts import compare_downloads
+                    return self.send(200,compare_downloads(organizer,body))
                 if organizer.job['running'] and not (path.startswith('/api/organizer/') or path in ('/api/ui-preferences','/api/quit','/api/history/open','/api/history/reveal','/api/update/check','/api/update/install')):
                     raise ValueError('Pause visual analysis before changing the source inventory or restarting.')
                 if bulk.current and bulk.current['running'] and path not in ('/api/ui-preferences','/api/bulk/cancel','/api/pick','/api/quit'):

@@ -100,6 +100,14 @@ with tempfile.TemporaryDirectory() as temp:
         bulk.current['config']['roots'] = [str(root)]
         bulk.persist()
         info = {'archive':str(archive)}
+        from download_posts import database
+        from download_queue import DownloadQueue
+        from test_download_posts import receive
+        import io
+        from test_engine import artwork
+        sample = io.BytesIO()
+        artwork(33).save(sample,'JPEG')
+        receive(DownloadQueue(database(engine.state_dir,bulk.current).parent),'browser',404,2,'stage.jpg',sample.getvalue())
     if '--source-post' in sys.argv:
         from test_source_navigation import browser_inventory
         info=browser_inventory(bulk,org,ids)
@@ -110,5 +118,7 @@ with tempfile.TemporaryDirectory() as temp:
         worker=threading.Thread(target=server.serve_forever)
         worker.start()
         try:sys.stdin.readline()
-        finally:server.shutdown();worker.join();server.server_close()
+        finally:
+            server.shutdown();worker.join();server.server_close()
+            if engine.thread:engine.thread.join()
     else:server.serve_forever()

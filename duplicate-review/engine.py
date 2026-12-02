@@ -26,7 +26,7 @@ import crop_match
 import same_photo
 from search_index import SearchIndexes
 
-VERSION = '2.0.69'
+VERSION = '2.0.70'
 ALGORITHM = 1
 QUARANTINE = '_Duplicate_Review_Quarantine'
 EXTENSIONS = {'.jpg', '.jpeg', '.jpe', '.jfif', '.png', '.webp', '.bmp', '.tif', '.tiff', '.avif', '.gif'}
@@ -299,7 +299,7 @@ class Engine:
         with self.lock:
             self.status.update(kwargs)
 
-    def start(self, incoming, reference, mode, library_character='', library_id='', workers=8, scan_kind='folders'):
+    def start(self, incoming, reference, mode, library_character='', library_id='', workers=8, scan_kind='folders', *, download_files=None):
         with self.lock:
             if self.status['running']:
                 raise ValueError('A scan is already running.')
@@ -359,7 +359,11 @@ class Engine:
                 db.execute('DELETE FROM pairs')
                 db.execute('DELETE FROM errors')
                 db.execute("DELETE FROM settings WHERE key='coverage'")
-            self.thread = threading.Thread(target=self.scan, args=(config, catalog), daemon=True)
+            if download_files is not None:
+                args = (config, catalog, download_files)
+            else:
+                args = (config, catalog)
+            self.thread = threading.Thread(target=self.scan, args=args, daemon=True)
             self.thread.start()
 
     def discover(self, config, catalog=None):
@@ -535,13 +539,34 @@ class Engine:
         progress()
         return records
 
-    def scan(self, config, catalog=None):
+    def scan(self, config, catalog=None, download_files=None):
         try:
-            files = self.discover(config, catalog)
             library_items = {str(canonical(r['path'])):r for r in (catalog or {}).get('files', [])}
+            if download_files is None:
+                files = self.discover(config, catalog)
+            else:
+                files = list(download_files)
+                if catalog:
+                    root = canonical(catalog['root'])
+                    files = [row for row in files if not inside(row[0], root)]
+                    for name in library_items:
+                        path = Path(name)
+                        if not inside(path,root) or linked(path):
+                            raise ValueError('Invalid Library reference path.')
+                        files.append((path,True,root))
             records = self.read_records(files, config, catalog, library_items)
-            self.match(records, config['mode'])
-            self.match_aligned(records, config['mode'], config.get('workers',8))
+            workers = config.get('workers',8)
+            if download_files is None:
+                self.match(records, config['mode'])
+                self.match_aligned(records, config['mode'], workers)
+            else:
+                incoming = [r for r in records if not r['reference']]
+                targets = {r['sha'] for r in incoming}
+                self.match(records, config['mode'], targets, download_batch=True)
+                self.match_aligned(records, config['mode'], workers, targets)
+                if len(incoming) > 1:
+                    self.match(incoming, config['mode'])
+                    self.match_aligned(incoming, config['mode'], workers)
             for r in records:
                 try:
                     if stat_key(Path(r['path'])) != r['stamp']:
@@ -575,7 +600,7 @@ class Engine:
         finally:
             self.set_status(running=False)
 
-    def match(self, records, mode, target_shas=None):
+    def match(self, records, mode, target_shas=None, *, download_batch=False):
         self.set_status(phase='Comparing images', done=0, total=len(records))
         trees = [BKTree(), BKTree()]
         by_sha, by_pixel = {}, {}
@@ -590,7 +615,8 @@ class Engine:
                 byte_match = by_sha.get(r['sha'])
                 exact = byte_match or by_pixel.get(r.get('pixel'))
                 if exact:
-                    self.add_pair(db, exact, r, 'Exact bytes' if byte_match else 'Exact pixels', 100, ignored)
+                    if not download_batch or not (exact['reference'] and r['reference']):
+                        self.add_pair(db, exact, r, 'Exact bytes' if byte_match else 'Exact pixels', 100, ignored)
                     by_sha.setdefault(r['sha'], r)
                     # Same content only needs one representative in visual indexes.
                 else:
@@ -618,7 +644,7 @@ class Engine:
                 by_digest.setdefault(r['sha'], []).append(r)
             for link in db.execute('SELECT a,b FROM group_links').fetchall():
                 a, b = by_digest.get(link[0], []), by_digest.get(link[1], [])
-                if a and b:
+                if a and b and (not download_batch or not (a[0]['reference'] and b[0]['reference'])):
                     self.add_pair(db, a[0], b[0], 'Manually grouped', 0, ignored)
             db.commit()
 
@@ -1638,6 +1664,11 @@ class Engine:
         with self.db() as db:
             db.execute('UPDATE replacements SET state=? WHERE operation=?',(state,operation))
 
+    def _record_replacement_file(self, operation, payload, record):
+        payload['current_file'] = {key:record[key] for key in ('path','sha','stamp')}
+        with self.db() as db:
+            db.execute('UPDATE replacements SET payload=? WHERE operation=?',(json.dumps(payload),operation))
+
     def _sync_library_record(self, target, result):
         """Verify committed bytes before changing scan references or moving a download."""
         path = canonical(result['path'])
@@ -1678,7 +1709,8 @@ class Engine:
             data = path.read_bytes()
             if hashlib.sha256(data).hexdigest() != source['sha']:
                 raise ValueError('Incoming image changed before replacement')
-            result = self.library.replace(data,name=path.name,media_id=meta['id'],expected_sha=target['sha'],
+            from download_queue import intake_name
+            result = self.library.replace(data,name=intake_name(self.state_dir,path,source['sha']),media_id=meta['id'],expected_sha=target['sha'],
                                           operation=operation,library_id=meta['library_id'])
         if result['state'] == 'undone':
             self._replacement_state(operation,'undone')
@@ -1687,6 +1719,7 @@ class Engine:
             raise ValueError('Library image changed after replacement. Undo or inspect it before continuing. The download was not moved.')
         self._replacement_state(operation,'applied')
         keeper = self._sync_library_record(target,result)
+        self._record_replacement_file(operation,payload,keeper)
         with self.db() as db:
             moved = db.execute("SELECT * FROM moves WHERE batch=? AND state='moved'",(operation,)).fetchone()
             if not moved:
@@ -1725,7 +1758,8 @@ class Engine:
                 self._restore(db,moved)
         # Restore the incoming file first; a network interruption can never lose it.
         result = self.library.undo(operation,meta['library_id'])
-        self._sync_library_record(payload['target'],result)
+        restored=self._sync_library_record(payload['target'],result)
+        self._record_replacement_file(operation,payload,restored)
         self._replacement_state(operation,'undone')
         self.invalidate_groups()
         return {'message':'Restored the old library original and the downloaded image. Metadata kept.'}

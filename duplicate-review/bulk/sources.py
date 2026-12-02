@@ -22,13 +22,28 @@ def original_order_key(name, source):
 
 
 def original_name(item, source):
+    receipts = [o for o in item.get('origins', []) if o.get('key') == source and o.get('position') and o.get('original_name')]
+    if receipts:
+        return min(receipts, key=lambda o:o['position'])['original_name']
     paths = [o.get('original_path') or o.get('path','') for o in item.get('origins',[]) if o.get('key')==source]
     names = [re.split(r'[\\/]',path)[-1] for path in paths if path]
     return min(names,key=lambda name:original_order_key(name,source)) if names else re.split(r'[\\/]',item['path'])[-1]
 
 
 def original_sequence(catalog, source, ids):
-    return sorted(ids,key=lambda i:(original_order_key(original_name(catalog[i],source),source),i))
+    ids = list(ids)
+    if not any(o.get('position') and o.get('key') == source for i in ids for o in catalog[i].get('origins', [])):
+        return sorted(ids,key=lambda i:(original_order_key(original_name(catalog[i],source),source),i))
+    def position(ident):
+        item = catalog[ident]
+        name = original_name(item, source)
+        positions = [o['position'] for o in item.get('origins', []) if o.get('key') == source and o.get('position')]
+        if not positions and source.startswith('forum:smg:'):
+            match = re.match(r'(\d+)_(\d+)_', name)
+            if match and source.endswith(':'+match[1]):
+                positions.append([int(match[2])])
+        return (0,min(positions),ident) if positions else (1,original_order_key(name,source),ident)
+    return sorted(ids,key=position)
 
 
 def source_of(path, forum='smg', owner=''):

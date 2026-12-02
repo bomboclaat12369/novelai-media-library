@@ -77,6 +77,14 @@
   progress.setAttribute('role', 'status');
   const recent = el('div');
   const pilot = el('details');
+  const compare = button('Review downloaded copies…', async () => {
+    compare.disabled = true;
+    try {
+      await api('download-compare', {job,scope:data.scope});
+      location.assign('/');
+    } catch (e) { status.textContent = e.message; }
+    finally { compare.disabled = false; }
+  });
   pilot.append(el('summary', 'Download from a source'), el('p', 'Preview any existing archives first. New photos and videos go into this collection’s Workbench intake. Test one post checks up to three items.'),
     noArchiveLabel, el('p'), sourceLabel, source, download, run, pause, progress, recent);
   pause.hidden = true;
@@ -111,17 +119,23 @@
           states[item.status] || item.status, item.error].filter(Boolean).join(' · ')));
       if (attempt.count > attempt.outcomes.length) recent.append(el('p', 'Showing the first '+attempt.outcomes.length+' of '+attempt.count+' outcomes.'));
     }
-    if (state.running && dialog.open) timer = setTimeout(refresh, 3000);
+    if (state.running && dialog.open) timer = setTimeout(refreshDownloads, 3000);
   }
-  async function refresh() {
+  async function refreshDownloads() {
     const requested = job;
     try {
       const state = await api('download-status', {job});
       if (job === requested && dialog.open) present(state);
     } catch (e) { if (requested === job) progress.textContent = e.message; }
   }
-  dialog.addEventListener('close', () => clearTimeout(timer));
+  dialog.addEventListener('close', () => {
+    clearTimeout(timer);
+    if (job === data?.job) refresh().catch(e => toast(e.message));
+  });
   dialog.append(title, roots, label, paths, controls, status, pilot, filter, explanation, rows, more);
+  const review = el('div');
+  review.append(el('p','Finished photos appear in Posts. Start a comparison batch to review possible copies side by side. It replaces the current duplicate scan. Downloads can continue.'),compare);
+  pilot.after(review);
   document.body.append(dialog);
   let job, report, filtered = [], visible = 0;
   function archivePaths() { return paths.value.split(/\r?\n/).map(s => s.trim()).filter(Boolean); }
@@ -145,7 +159,7 @@
     }
     roots.textContent = 'Compare archives with files in ' + data.roots.join(', ');
     dialog.showModal();
-    refresh();
+    refreshDownloads();
   }
   async function preview() {
     const archives = archivePaths();
@@ -159,7 +173,7 @@
       if (requested !== job || requested !== data?.job) return;
       report = result;
       localStorage.setItem('download-archives-'+job, paths.value);
-      refresh();
+      refreshDownloads();
       status.textContent = result.archive_entries.toLocaleString() + ' distinct archive entries · ' +
         result.files.toLocaleString() + ' local media paths checked.' +
         (result.partial_streams ? ' ' + result.partial_streams + ' unfinished streams.' : '') +
@@ -201,6 +215,6 @@
   }
   filter.onchange = choose;
   paths.oninput = () => { noArchive.checked = false; clear(); };
-  noArchive.onchange = () => { if (noArchive.checked) { paths.value=''; clear(); } refresh(); };
+  noArchive.onchange = () => { if (noArchive.checked) { paths.value=''; clear(); } refreshDownloads(); };
   clear();
 })();

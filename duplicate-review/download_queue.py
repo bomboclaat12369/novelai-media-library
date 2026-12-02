@@ -9,6 +9,39 @@ import tempfile
 import tracking
 
 
+def intake_directory(state, collection):
+    return Path(state) / "download-intake" / hashlib.sha256(collection.encode()).hexdigest()
+
+
+def file_stamp(path):
+    st = path.stat()
+    return f'{st.st_size}:{st.st_mtime_ns}:{st.st_ctime_ns}:{st.st_ino}'
+
+
+def verified_file(path, digest, size):
+    try:
+        if not path.is_absolute() or path.resolve() != path or path.is_symlink():
+            return False
+        with path.open('rb') as handle:
+            return (os.fstat(handle.fileno()).st_size == size
+                    and hashlib.file_digest(handle, 'sha256').hexdigest() == digest)
+    except (ValueError, OSError):
+        return False
+
+
+def reviewed_move(directory, source, digest):
+    # The duplicate checker owns manual move/Undo state. A missing intake file
+    # on its own is never evidence of a deliberate discard.
+    if directory.parent.name != 'download-intake':
+        return None
+    review = directory.parent.parent / 'review.sqlite3'
+    if not review.is_file():
+        return None
+    with closing(sqlite3.connect(review.as_uri()+'?mode=ro',uri=True)) as db:
+        return db.execute("SELECT dst,keeper_path,keeper_sha FROM moves WHERE src=? AND sha=? AND state='moved' "
+                          "ORDER BY created DESC,rowid DESC LIMIT 1", (str(source),digest)).fetchone()
+
+
 @contextmanager
 def single_worker(directory):
     """The OS drops this lock if Workbench or its extractor exits unexpectedly."""
@@ -26,6 +59,22 @@ def single_worker(directory):
         except OSError as error:
             raise ValueError("A source pilot is already running for this collection.") from error
         yield
+
+
+def intake_name(state, path, digest):
+    directory = path.parent.parent
+    if path.parent.name != 'files' or directory.parent != state/'download-intake':
+        return path.name
+    database = directory/'downloads.sqlite3'
+    if not database.is_file():
+        return path.name
+    with closing(sqlite3.connect(database.as_uri()+'?mode=ro',uri=True)) as db:
+        row = db.execute("""SELECT s.original_name FROM source_details s JOIN media m USING(media_key)
+                            WHERE m.digest=? AND s.original_name IS NOT NULL ORDER BY s.rowid LIMIT 1""",
+                         (digest,)).fetchone()
+    if row and row[0] and Path(row[0]).name == row[0] and Path(row[0]).suffix.lower() == path.suffix.lower():
+        return row[0]
+    return path.name
 
 
 class DownloadQueue:
@@ -46,6 +95,9 @@ class DownloadQueue:
                     id INTEGER PRIMARY KEY, post_url TEXT NOT NULL, happened TEXT DEFAULT CURRENT_TIMESTAMP,
                     outcomes TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS objects(digest TEXT PRIMARY KEY, filename TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS keeper_index(digest TEXT, path TEXT, PRIMARY KEY(digest,path));
+                CREATE TABLE IF NOT EXISTS object_sites(digest TEXT PRIMARY KEY, external_path TEXT, stamp TEXT);
+                CREATE TABLE IF NOT EXISTS archive_locations(media_key TEXT, path TEXT, digest TEXT, PRIMARY KEY(media_key,path));
                 CREATE TABLE IF NOT EXISTS source_details(
                     post_url TEXT, link_position INTEGER, child_position TEXT, media_key TEXT,
                     original_name TEXT, entry_url TEXT,
@@ -57,6 +109,8 @@ class DownloadQueue:
                 "occurrences": (slot, slot + ["post_id","post_date","source_url"], "download.occurrence"),
                 "source_details": (slot, slot + ["original_name","entry_url"], "download.source"),
                 "attempts": (["id"], ["id","post_url","happened","outcomes"], "download.attempt"),
+                "object_sites": (["digest"], ["digest","external_path","stamp"], "download.storage"),
+                "archive_locations": (["media_key","path"], ["media_key","path","digest"], "download.archive_location"),
             })
             if collection:
                 tracking.journal().observe(db, "download.collection", collection,
@@ -80,6 +134,11 @@ class DownloadQueue:
         with closing(self.connect()) as db, db:
             db.execute("INSERT INTO attempts(post_url,outcomes) VALUES(?,?)", (url, json.dumps(outcomes)))
 
+    def index_keepers(self, rows):
+        with closing(self.connect()) as db, db:
+            db.execute("DELETE FROM keeper_index")
+            db.executemany("INSERT OR IGNORE INTO keeper_index VALUES (?,?)", rows)
+
     def observe(self, key, *, post_url, post_id, post_date, position, child, source_url, initial="queued",
                 original_name=None, entry_url=None):
         with closing(self.connect()) as db, db:
@@ -102,12 +161,13 @@ class DownloadQueue:
             if status == "complete":
                 recorded = db.execute("SELECT filename FROM objects WHERE digest=?", (digest,)).fetchone()
                 path = self.directory / "files" / (recorded[0] if recorded else digest)
-                try:
-                    with path.open("rb") as file:
-                        if os.fstat(file.fileno()).st_size == size and hashlib.file_digest(file, "sha256").hexdigest() == digest:
-                            return status
-                except FileNotFoundError:
-                    pass
+                site = db.execute("SELECT external_path FROM object_sites WHERE digest=?", (digest,)).fetchone()
+                if site and site[0]:
+                    path = Path(site[0])
+                if verified_file(path, digest, size):
+                    return status
+                if reviewed_move(self.directory, path, digest):
+                    return 'quarantined'
                 db.execute("UPDATE media SET status='recovery',error='Stored copy changed or missing' WHERE media_key=?", (key,))
                 return "recovery"
             return status
@@ -136,18 +196,27 @@ class DownloadQueue:
                 db.execute("INSERT OR IGNORE INTO objects VALUES(?,?)", (digest, digest+extension))
                 filename, = db.execute("SELECT filename FROM objects WHERE digest=?", (digest,)).fetchone()
             target = self.directory / "files" / filename
-            target.parent.mkdir(exist_ok=True)
+            external = None
+            if not target.exists():
+                with closing(self.connect()) as db:
+                    candidates = db.execute("SELECT path FROM keeper_index WHERE digest=? ORDER BY path", (digest,))
+                    external = next((Path(p) for p, in candidates if verified_file(Path(p), digest, size)), None)
             # Atomic no-clobber install. A restart after linking but before commit reuses the bytes.
-            try:
-                if os.name == "nt":
-                    path.rename(target)
-                else:
-                    os.link(path, target)
-            except FileExistsError:
-                with target.open("rb") as file:
-                    if hashlib.file_digest(file, "sha256").hexdigest() != digest:
+            if external is None:
+                target.parent.mkdir(exist_ok=True)
+                try:
+                    if os.name == "nt":
+                        path.rename(target)
+                    else:
+                        os.link(path, target)
+                except FileExistsError:
+                    if not verified_file(target, digest, size):
                         raise ValueError("Existing stored file failed its checksum.")
+                if path.exists():
+                    path.unlink()
             with closing(self.connect()) as db, db:
+                db.execute("INSERT OR REPLACE INTO object_sites VALUES(?,?,?)",
+                           (digest, str(external) if external else None, file_stamp(external or target)))
                 db.execute("UPDATE media SET status='complete',digest=?,size=?,error=NULL WHERE media_key=?",
                            (digest, size, key))
         except Exception as exc:

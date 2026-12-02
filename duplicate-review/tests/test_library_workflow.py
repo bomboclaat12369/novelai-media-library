@@ -50,6 +50,61 @@ class LibraryWorkflowTests(unittest.TestCase):
         self.assertTrue(self.item['favorite']);self.assertFalse(self.item['in_all']);self.assertEqual(self.group['media_ids'],[self.item['id']])
         self.engine.undo();self.assertTrue(self.new.exists());self.assertEqual(self.item['sha256'],self.oldsha)
         self.assertEqual(self.engine.view()['stats']['moved'],0)
+    def test_download_batch_replaces_same_card_with_manual_frame_and_vote(self):
+        from bulk.workbench import Workbench
+        from organizer import Organizer
+        from engine import stat_key
+        from download_posts import database, compare_downloads
+        from download_queue import DownloadQueue
+        from test_download_posts import receive
+        cid = self.owner['id']
+        mid = self.item['id']
+        self.item['in_all'] = True
+        alternate = io.BytesIO()
+        artwork(93).save(alternate,'PNG')
+        self.store.import_bytes(alternate.getvalue(),'other.png',cid,[],{},'image/png')
+        self.store.save()
+        board = {'character_id':cid,'kind':'images'}
+        state = self.store.battles.request('start',board)
+        self.store.battles.request('vote',dict(board,revision=state['revision'],pair_id=state['session']['pair']['id'],outcome='left'))
+        def ratings():
+            return {r['id']:(r['rating'],r['played']) for r in self.store.battles.request('summary',board)['entries']}
+        before = ratings()
+        self.assertGreater(before[mid][1],0)
+        def collection(action='state',**params):
+            return self.store.collection_request(action,dict(character_id=cid,**params))['collection']
+        key = 'image:'+mid
+        frame = collection('frame',revision=collection()['revision'],key=key,media_id=mid,
+                           frame={'x':9,'y':12,'fit':'contain','zoom':1.3})['frames'][key]
+        photo = next(r for r in self.catalog['files'] if r['id']==mid)
+        origin = {'key':'library:'+mid,'kind':'library','label':'Media Library','path':photo['path'],'quarantine':False}
+        bulk = Workbench(self.engine)
+        bulk.current = {'id':'batch','config':{'roots':[],'character_id':cid},'items':{},'source_catalog':{
+            self.oldsha:{'id':self.oldsha,'sha':self.oldsha,'path':photo['path'],'stamp':stat_key(Path(photo['path'])),
+                'sources':{origin['key']:origin},'origins':[origin],'copies':[],'reference':True}},
+            'library_sets':{},'proposals':[]}
+        organizer = Organizer(self.engine,bulk)
+        queue = DownloadQueue(database(self.engine.state_dir,bulk.current).parent)
+        receive(queue,'hires',102,1,'better.png',self.new.read_bytes())
+        organizer.bind()
+        compare_downloads(organizer,{'job':'batch','scope':organizer.scope})
+        self.engine.thread.join(30)
+        self.assertEqual(self.engine.status['phase'],'Scan complete')
+        self.replace()
+        organizer.bind(check_downloads=True)
+        self.assertEqual(organizer.post_ids('forum:smg:102'),[self.oldsha])
+        self.assertEqual(sha256(organizer.original_path(self.oldsha)),sha256(self.new))
+        self.assertEqual(self.group['media_ids'],[mid])
+        self.assertEqual(self.item['original_name'],'better.png')
+        self.assertEqual(collection()['frames'][key],frame)
+        self.assertEqual(ratings(),before)
+        self.assertEqual(queue.stored('hires'),'quarantined')
+        self.engine.undo()
+        organizer.bind(check_downloads=True)
+        self.assertEqual(sha256(organizer.original_path(self.oldsha)),self.oldsha)
+        self.assertEqual(queue.stored('hires'),'complete')
+        self.assertEqual(ratings(),before)
+        self.assertEqual(collection()['frames'][key],frame)
     def test_lost_response_retry_after_restart_is_idempotent(self):
         actual=self.client.replace
         def lost(*args,**kwargs):actual(*args,**kwargs);raise OSError('response lost')

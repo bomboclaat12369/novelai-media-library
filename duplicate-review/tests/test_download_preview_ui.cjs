@@ -30,6 +30,9 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES + '/pl
     await page.getByRole('button',{name:'Download thread',exact:true}).click();
     await page.getByText('Paste the forum thread link to index its posts.').waitFor();
     await page.getByRole('dialog').getByRole('button',{name:'Close',exact:true}).click();
+    await page.getByRole('button',{name:'Downloads…',exact:true}).click();
+    await page.getByRole('button',{name:'Review downloaded copies…'}).click();
+    await page.waitForURL(url => url.pathname === '/');
     assert.deepEqual(errors,[]);
     console.log('Workbench browser preview, filters, source validation and return to collection passed.');
   } finally {

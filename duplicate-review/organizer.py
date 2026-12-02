@@ -8,6 +8,7 @@ from urllib.parse import urlencode
 from types import SimpleNamespace
 import numpy as np
 import tracking
+import download_posts
 import organizer_auto_sets
 import organizer_finish_shoot
 import organizer_likely_sets
@@ -64,6 +65,8 @@ class Organizer:
         self.match_preparation=None
         self.finish_shoots=organizer_finish_shoot.FinishShoots()
         self.likely_reviews={}
+        self.intake_revision = 0
+        self.intake_stamps = {}
         self.bound=None;self.catalog={};self.posts={};self.order_cache={};self.vector_by_id={};self.quick={};self.photo_sizes={}
         self.encoder_type=None;self.recipe=None;self.scope='';self.revision=0;self.discarded=set();self.parked={}
         with self.db() as db:
@@ -94,9 +97,14 @@ class Organizer:
             with db:yield db
         finally:db.close()
 
-    def bind(self):
+    def bind(self, *, check_downloads=False):
         current=self.bulk.current or {};cat=current.get('source_catalog',{})
-        key=(current.get('id'),len(cat),id(cat) if 'source_catalog' in current else None)
+        base=(current.get('id'),len(cat),id(cat) if 'source_catalog' in current else None)
+        intake=download_posts.database(self.engine.state_dir, current)
+        if check_downloads or not self.bound or self.bound[:3] != base:
+            receipt=download_posts.revision(intake)
+            self.intake_revision=(receipt,self.engine.revision) if receipt else 0
+        key=(*base,self.intake_revision)
         if self.bound==key:return
         if self.job['running']:return
         if self.match_preparation:
@@ -104,6 +112,8 @@ class Organizer:
             self.match_preparation=None
         self.likely_reviews.clear()
         self.bound=key;self.catalog=dict(cat);self.posts={};self.order_cache={}
+        download_posts.current_library_paths(self.catalog,self.engine,intake.parent)
+        download_posts.attach(self.catalog, intake, self.intake_stamps)
         alias=tracking.collection_alias(current)
         with self.db() as db:
             collection=tracking.journal().identity(db,'collection',alias,current.get('collection_id') if current.get('collection_roots')==current.get('config',{}).get('roots',[]) else None)
@@ -451,7 +461,7 @@ class Organizer:
 
     def summary(self, *, placement=None):
         with self.lock,self.bulk.lock:
-            self.bind();self.refresh_library_placement(force=True, snapshot=placement);state=self.state();state.pop('save_receipts',None);state['selection']=[i for i in state.get('selection',[]) if i in self.catalog and i not in self.discarded];sets=self.sets();assigned={i for g in sets.values() for i in g['members']}
+            self.bind(check_downloads=True);self.refresh_library_placement(force=True, snapshot=placement);state=self.state();state.pop('save_receipts',None);state['selection']=[i for i in state.get('selection',[]) if i in self.catalog and i not in self.discarded];sets=self.sets();assigned={i for g in sets.values() for i in g['members']}
             reference=state.get('suggestion_reference')
             if reference not in self.catalog or reference in self.discarded or self.catalog[reference].get('quarantine_only'):state['suggestion_reference']='';reference=None
             with self.db() as db:statuses=dict(db.execute('SELECT id,status FROM posts WHERE scope=?',(self.scope,)))

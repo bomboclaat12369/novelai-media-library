@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "id": "workbench-resumable-forum-downloads-2.0.69",
+  "id": "workbench-download-posts-and-quality-review-2.0.70",
   "components": [
     "workbench"
   ],
   "publish": true,
-  "workbench_notes": "Download supported media across a SocialMediaGirls thread into the collection’s Workbench intake. Pause, resume from saved pages and posts, and retry failed posts. Existing archive and quarantine decisions are respected."
+  "workbench_notes": "Downloaded photos appear in Posts in source order. Exact keepers can serve multiple posts. In Downloads, Review downloaded copies opens a side-by-side batch against the collection and its connected Library. Explicit Library upgrades keep the card, Sets, ranking and manual frame, with Undo."
 }
