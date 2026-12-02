@@ -22,6 +22,7 @@
     if(sourceReport && dialog.open)loadSourceReport();
   }));
   reviewVideos.hidden = true;
+  const olderVideos=button('Review older videos…',downloadVideoReview(()=>job,refreshDownloads,true));
   reviewPost.hidden = true;
   const browse = button('Browse…', async () => {
     try {
@@ -35,7 +36,7 @@
   });
   const check = button('Preview archive', preview, 'primary');
   const close = button('Close', () => dialog.close());
-  controls.append(browse, check, reviewPost, reviewVideos, close);
+  controls.append(browse, check, reviewPost, reviewVideos, olderVideos, close);
   const status = el('p');
   status.setAttribute('role', 'status');
   const filter = el('select');

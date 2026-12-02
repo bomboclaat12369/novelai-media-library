@@ -66,16 +66,22 @@ def make_server(engine, port=0, token=None):
     import download_source_preview as source_preview
     import download_stream_review as stream_review
     import download_recovery
+    from download_legacy_videos import LegacyVideos
+    legacy_videos=LegacyVideos()
     from download_queue import DownloadQueue
     from download_intake import ArchiveInventory, reconcile_archive
     archive_view = None
 
-    def stream_directory(job):
+    def video_collection(job):
         with bulk.lock:
             current = bulk.current or {}
             if not job or current.get('id') != job:
                 raise ValueError('Reopen Downloads for the current collection.')
             directory = downloads.directory(str(current.get('collection_id') or job))
+            return directory,tuple(Path(r).absolute() for r in current['config']['roots'])
+
+    def stream_directory(job):
+        directory,_=video_collection(job)
         if not (directory/'downloads.sqlite3').is_file():
             raise ValueError('There are no downloaded videos to review.')
         return directory
@@ -237,7 +243,7 @@ def make_server(engine, port=0, token=None):
                     return self.send(200,organizer.video_queue())
                 if url.path == '/api/organizer/missing-status':
                     return self.send(200,organizer.file_finder().status(params.get('id',[None])[0],params.get('offset',[0])[0],params.get('limit',[100])[0]))
-                if url.path in ('/api/organizer/video-file','/api/organizer/original','/api/organizer/library-image','/api/organizer/held-video'):
+                if url.path in ('/api/organizer/video-file','/api/organizer/original','/api/organizer/library-image','/api/organizer/held-video','/api/organizer/legacy-video'):
                     path=organizer.original_path(params.get('id',[''])[0],params.get('job',[None])[0],params.get('scope',[None])[0]) if url.path.endswith('/original') else getattr(organizer,'video_files',{}).get(params.get('id',[''])[0])
                     if url.path.endswith('/library-image'):
                         with image_slots:path=organizer.library_image_path(params.get('owner',[''])[0],params.get('id',[''])[0],int(params.get('size',[0])[0]))
@@ -245,6 +251,10 @@ def make_server(engine, port=0, token=None):
                         directory = stream_directory(params['job'][0])
                         with source_preview.readonly(directory/'downloads.sqlite3') as db:
                             path = stream_review.held_path(directory,db,params['key'][0],params['digest'][0])
+                    if url.path.endswith('/legacy-video'):
+                        directory,roots=video_collection(params['job'][0])
+                        with source_preview.readonly(directory/'downloads.sqlite3') as db:
+                            path=legacy_videos.file(db,roots,params['key'][0],params['stamp'][0])
                     if not path or not path.is_file():raise ValueError('Refresh the video list.')
                     import re,mimetypes
                     size=path.stat().st_size;start=0;end=size-1;partial=False
@@ -380,6 +390,13 @@ def make_server(engine, port=0, token=None):
                             source_preview.sync_archive_results(queue.directory,recent['token'],evidence,{},
                                                                [s['key'] for s in body['selections']])
                     return self.send(200,stream_review.listing(queue,body.get('offset',0)))
+                if path in ('/api/organizer/legacy-video-scan','/api/organizer/legacy-video-list','/api/organizer/legacy-video-accept'):
+                    directory,roots=video_collection(body.get('job'))
+                    if path.endswith('-scan'):
+                        legacy_videos.scan(directory,roots)
+                    elif path.endswith('-accept'):
+                        legacy_videos.accept(directory,roots,body.get('selections'))
+                    return self.send(200,legacy_videos.listing(directory,roots,body.get('offset',0)))
                 if path in ('/api/organizer/recovery-exclusions','/api/organizer/recovery-restore'):
                     queue=DownloadQueue(stream_directory(body.get('job')))
                     if path.endswith('-restore'):

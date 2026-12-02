@@ -135,6 +135,7 @@ with tempfile.TemporaryDirectory() as temp:
         if shutil.which('ffmpeg') and shutil.which('ffprobe'):
             from test_download_stream_review import make_stream
             from download_post import validate_media
+            make_stream(root/'old recording.mp4')
             q=DownloadQueue(database(engine.state_dir,bulk.current).parent)
             q.observe('silent',post_url='https://forums.socialmediagirls.com/posts/404/',post_id='404',
                       post_date=None,position=3,child='[]',source_url='post',original_name='Silent clip.mp4')

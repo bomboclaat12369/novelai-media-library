@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "id": "workbench-selected-archive-recovery-2.0.78",
+  "id": "workbench-older-video-review-2.0.79",
   "components": [
     "workbench"
   ],
   "publish": true,
-  "workbench_notes": "Recover selected missing archive files from their source posts without starting a full download. Use Don’t recover for deliberately removed files. Restore excluded IDs to review from Downloads whenever you want."
+  "workbench_notes": "Choose Review older videos in Downloads to scan existing collection folders for missing audio. Play clips in place and accept selected files as silent. Later scans reuse unchanged results and keep new-download reviews separate."
 }

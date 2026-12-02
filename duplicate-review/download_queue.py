@@ -123,6 +123,7 @@ class DownloadQueue:
                 CREATE TABLE IF NOT EXISTS archive_confirmations(media_key TEXT PRIMARY KEY,post TEXT,path TEXT,digest TEXT,
                     size INTEGER,stamp TEXT,quarantined INTEGER,position TEXT,evidence TEXT);
                 CREATE TABLE IF NOT EXISTS recovery_exclusions(media_key TEXT PRIMARY KEY,name TEXT,post TEXT,excluded INTEGER NOT NULL);
+                CREATE TABLE IF NOT EXISTS legacy_silent(path TEXT PRIMARY KEY,digest TEXT NOT NULL,stamp TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS source_details(
                     post_url TEXT, link_position INTEGER, child_position TEXT, media_key TEXT,
                     original_name TEXT, entry_url TEXT,
@@ -138,6 +139,7 @@ class DownloadQueue:
                 "archive_locations": (["media_key","path"], ["media_key","path","digest"], "download.archive_location"),
                 "archive_confirmations": (["media_key"],["media_key","post","path","digest","size","stamp","quarantined","position","evidence"],"download.archive_confirmation"),
                 "recovery_exclusions": (["media_key"],["media_key","name","post","excluded"],"download.recovery_exclusion"),
+                "legacy_silent": (["path"],["path","digest","stamp"],"download.legacy_accept_silent"),
             })
             if collection:
                 tracking.journal().observe(db, "download.collection", collection,

@@ -19,6 +19,18 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES + '/pl
     await page.waitForFunction(() => typeof data !== 'undefined' && data?.job);
     await page.getByRole('button',{name:'Downloads…',exact:true}).click();
     if(info.held_video) {
+      await page.getByRole('button',{name:'Review older videos…'}).click();
+      const old=page.getByRole('dialog',{name:'Review older videos',exact:true});
+      await old.getByText('Scan this collection’s folders to check existing videos for missing audio.').waitFor();
+      await old.getByRole('button',{name:'Scan collection folders'}).click();
+      const older=old.getByRole('checkbox',{name:'old recording.mp4'});
+      await older.waitFor();
+      await old.locator('video').first().evaluate(v=>v.load());
+      await page.waitForFunction(()=>document.querySelector('dialog[open] video')?.videoWidth===64);
+      await older.check();
+      await old.getByRole('button',{name:'Accept selected as silent'}).click();
+      await older.waitFor({state:'hidden'});
+      await old.getByRole('button',{name:'Close'}).click();
       const open=page.getByRole('button',{name:/Review videos without audio/});
       await open.click();
       const held=page.getByRole('dialog',{name:'Review videos without audio'});
