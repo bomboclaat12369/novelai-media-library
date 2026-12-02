@@ -42,6 +42,19 @@ def reviewed_move(directory, source, digest):
                           "ORDER BY created DESC,rowid DESC LIMIT 1", (str(source),digest)).fetchone()
 
 
+def confirmed_state(directory, record):
+    name,digest,size,stamp,held = record
+    if held:
+        return 'quarantined'
+    path = Path(name)
+    try:
+        if path.is_file() and path.resolve() == path and (file_stamp(path)==stamp or verified_file(path,digest,size)):
+            return 'located'
+    except OSError:
+        pass
+    return 'quarantined' if reviewed_move(directory,path,digest) else 'recovery'
+
+
 @contextmanager
 def single_worker(directory):
     """The OS drops this lock if Workbench or its extractor exits unexpectedly."""
@@ -98,6 +111,8 @@ class DownloadQueue:
                 CREATE TABLE IF NOT EXISTS keeper_index(digest TEXT, path TEXT, PRIMARY KEY(digest,path));
                 CREATE TABLE IF NOT EXISTS object_sites(digest TEXT PRIMARY KEY, external_path TEXT, stamp TEXT);
                 CREATE TABLE IF NOT EXISTS archive_locations(media_key TEXT, path TEXT, digest TEXT, PRIMARY KEY(media_key,path));
+                CREATE TABLE IF NOT EXISTS archive_confirmations(media_key TEXT PRIMARY KEY,post TEXT,path TEXT,digest TEXT,
+                    size INTEGER,stamp TEXT,quarantined INTEGER,position TEXT,evidence TEXT);
                 CREATE TABLE IF NOT EXISTS source_details(
                     post_url TEXT, link_position INTEGER, child_position TEXT, media_key TEXT,
                     original_name TEXT, entry_url TEXT,
@@ -111,6 +126,7 @@ class DownloadQueue:
                 "attempts": (["id"], ["id","post_url","happened","outcomes"], "download.attempt"),
                 "object_sites": (["digest"], ["digest","external_path","stamp"], "download.storage"),
                 "archive_locations": (["media_key","path"], ["media_key","path","digest"], "download.archive_location"),
+                "archive_confirmations": (["media_key"],["media_key","post","path","digest","size","stamp","quarantined","position","evidence"],"download.archive_confirmation"),
             })
             if collection:
                 tracking.journal().observe(db, "download.collection", collection,
@@ -170,6 +186,11 @@ class DownloadQueue:
                     return 'quarantined'
                 db.execute("UPDATE media SET status='recovery',error='Stored copy changed or missing' WHERE media_key=?", (key,))
                 return "recovery"
+            if status in ('queued','failed','archive_review','quarantined','located','recovery'):
+                confirmed = db.execute("SELECT path,digest,size,stamp,quarantined FROM archive_confirmations WHERE media_key=?",(key,)).fetchone()
+                if confirmed:
+                    status = confirmed_state(self.directory,confirmed)
+                    db.execute("UPDATE media SET status=? WHERE media_key=? AND status!=?",(status,key,status))
             return status
 
     def receive(self, key, transfer, validate):

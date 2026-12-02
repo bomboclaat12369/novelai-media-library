@@ -99,7 +99,22 @@ with tempfile.TemporaryDirectory() as temp:
         (root / 'Post 1' / 'scene (Local).jpg').write_bytes(b'sample')
         held = root / 'ImagePond' / 'Post 1'
         held.mkdir(parents=True)
-        (held / 'Holiday_aBcd345Z.jpg').write_bytes(b'sample')
+        from test_engine import artwork
+        artwork(9).save(held / 'Holiday_aBcd345Z.jpg')
+        with sqlite3.connect(archive) as extra:
+            extra.execute("INSERT INTO archive VALUES ('imagepondscene')")
+            extra.execute("INSERT INTO archive VALUES ('imagepondwave')")
+        extra.close()
+        artwork(10).save(held / 'Scene_hG69Ef3a.jpg')
+        other=held.parent/'Post 2'
+        other.mkdir()
+        artwork(11).save(other/'Wave_ceU92XaG.jpg')
+        import archive_post_review
+        open_review = archive_post_review.ArchivePostReview.open
+        def offline_review(view,post):
+            view.sources[post] = {}
+            return open_review(view,post)
+        archive_post_review.ArchivePostReview.open = offline_review
         bulk.current['config']['roots'] = [str(root)]
         bulk.persist()
         info = {'archive':str(archive)}

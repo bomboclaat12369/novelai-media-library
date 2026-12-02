@@ -13,6 +13,9 @@
   paths.style.cssText = 'display:block;width:100%;margin:8px 0;background:var(--panel);color:inherit';
   label.htmlFor = paths.id;
   const controls = el('div', undefined, 'row');
+  const postReview = archivePostReviewer(api, () => ({job,report}), showReport);
+  const reviewPost = button('Review matches by post', () => postReview.open());
+  reviewPost.hidden = true;
   const browse = button('Browse…', async () => {
     try {
       const result = await api('pick-archive', {});
@@ -25,7 +28,7 @@
   });
   const check = button('Preview archive', preview, 'primary');
   const close = button('Close', () => dialog.close());
-  controls.append(browse, check, close);
+  controls.append(browse, check, reviewPost, close);
   const status = el('p');
   status.setAttribute('role', 'status');
   const filter = el('select');
@@ -216,6 +219,7 @@
   function archivePaths() { return paths.value.split(/\r?\n/).map(s => s.trim()).filter(Boolean); }
   function clear() {
     report = null;
+    reviewPost.hidden = true;
     run.disabled = true;
     rows.replaceChildren();
     filter.hidden = more.hidden = true;
@@ -250,9 +254,15 @@
     try {
       const result = await api('download-preview', {job, archives});
       if (requested !== job || requested !== data?.job) return;
-      report = result;
       localStorage.setItem('download-archives-'+job, paths.value);
       refreshDownloads();
+      showReport(result);
+    } catch (e) { if (requested === job) status.textContent = e.message; }
+    finally { check.disabled = false; }
+  }
+  function showReport(result) {
+      report = result;
+      reviewPost.hidden = !result.groups?.length;
       status.textContent = result.archive_entries.toLocaleString() + ' distinct archive entries · ' +
         result.files.toLocaleString() + ' local media paths checked.' +
         (result.partial_streams ? ' ' + result.partial_streams + ' unfinished streams.' : '') +
@@ -264,8 +274,6 @@
       filter.hidden = false;
       filter.value = result.counts.unlocated ? 'unlocated' : 'located';
       choose();
-    } catch (e) { if (requested === job) status.textContent = e.message; }
-    finally { check.disabled = false; }
   }
   function choose() {
     filtered = report.rows.filter(row => row.status === filter.value);
@@ -288,6 +296,9 @@
       item.append(el('strong', row.key));
       for (const copy of row.copies) item.append(el('p', (copy.evidence || 'Archive ID in filename')+' · '+copy.path, 'muted'));
       for (const copy of row.candidates || []) item.append(el('p', 'Possible file · '+copy.path, 'muted'));
+      for (const id of new Set((row.candidates || []).map(copy=>copy.post))) {
+        if (report.groups?.some(group=>group.post===id)) item.append(button('Review post '+id,()=>postReview.open(id)));
+      }
       rows.append(item);
     }
     visible += 40;

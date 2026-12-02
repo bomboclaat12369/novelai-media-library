@@ -62,6 +62,16 @@ def make_server(engine, port=0, token=None):
     download_preview_lock = threading.Lock()
     from download_pilot import DownloadPilot
     downloads = DownloadPilot(engine.state_dir)
+    import archive_post_review
+    archive_view = None
+
+    def current_review(job, snapshot):
+        current = bulk.current or {}
+        view = archive_view
+        if (not view or view.job != job or current.get('id') != job or view.token != snapshot or
+                view.roots != tuple(Path(r).absolute() for r in current['config']['roots'])):
+            raise ValueError('The collection or archive preview changed. Preview the archive again.')
+        return view
     bulk_html = (Path(__file__).parent / 'bulk' / 'ui.html').read_text(encoding='utf-8')
     organizer_html = (Path(__file__).parent / 'organizer.html').read_text(encoding='utf-8')
     update_js = (Path(__file__).parent / 'update-ui.js').read_text(encoding='utf-8')
@@ -71,7 +81,7 @@ def make_server(engine, port=0, token=None):
     bulk_html = bulk_html.replace('</body>','<script nonce="__TOKEN__">'+bulk_review_js+'</script>'+update_tag+'</body>')
     organizer_html = organizer_html.replace('__UPDATER__',update_js)
     organizer_html = organizer_html.replace('__ORGANIZER_WORKFLOW__',(Path(__file__).parent/'missing-files.js').read_text(encoding='utf-8')+'\n'+(Path(__file__).parent/'organizer-match-workspace.js').read_text(encoding='utf-8')+'\n'+(Path(__file__).parent/'organizer-workflow.js').read_text(encoding='utf-8')+'\n'+(Path(__file__).parent/'organizer-search.js').read_text(encoding='utf-8'))
-    review_scripts = ('organizer-session.js', 'organizer-commit.js', 'organizer-selection.js', 'organizer-downloads.js',
+    review_scripts = ('organizer-session.js', 'organizer-commit.js', 'organizer-selection.js', 'archive-post-review.js','organizer-downloads.js',
                       'organizer-match-review.js', 'organizer-likely.js', 'organizer-splits.js',
                       'organizer-set-decisions.js', 'organizer-finish-shoot.js')
     review_js = '\n'.join((Path(__file__).parent/name).read_text(encoding='utf-8') for name in review_scripts)
@@ -139,6 +149,12 @@ def make_server(engine, port=0, token=None):
             if self.headers.get('X-Review-Token') != token and params.get('token', [''])[0] != token:
                 return self.send(403, {'error': 'Reopen the app using its launcher.'})
             try:
+                if url.path == '/api/organizer/archive-review-image':
+                    values = {k:v[0] for k,v in params.items()}
+                    view = current_review(values['job'],values['snapshot'])
+                    with image_slots:
+                        image = archive_post_review.thumbnail(view,values['post'],values['key'],int(values['index']),values['side'])
+                    return self.send(200,image,'image/jpeg')
                 if url.path == '/api/organizer/checkpoints':
                     return self.send(200,checkpoints.list())
                 if url.path == '/api/organizer/diagnostics':
@@ -236,13 +252,14 @@ def make_server(engine, port=0, token=None):
                 return self.send(400, {'error': str(e)})
 
         def do_POST(self):
-            if urlparse(self.path).path == '/api/organizer/download-preview':
+            if urlparse(self.path).path in ('/api/organizer/download-preview','/api/organizer/archive-review-open'):
                 # A read-only inventory can run alongside ordinary organizer review.
                 return self.handle_post()
             with operation_lock:
                 self.handle_post()
 
         def handle_post(self):
+            nonlocal archive_view
             if not self.allowed() or self.headers.get('X-Review-Token') != token:
                 return self.send(403, {'error': 'Local access only'})
             try:
@@ -269,11 +286,34 @@ def make_server(engine, port=0, token=None):
                         collection = str(current.get('collection_id') or body['job'])
                         listing = downloads.directory(collection) / 'source-preview' / 'report.sqlite3'
                         result = archive_preview(roots, archives, listing)
+                        archive_post_review.apply_decisions(listing.parent.parent,roots,result)
+                        archive_view = None
                         if not result['issues']:
+                            view = archive_post_review.ArchivePostReview(body['job'],roots,listing.parent.parent,result)
+                            view.report = result
+                            view.archives = tuple(archives)
+                            archive_view = view
+                            result.update(snapshot=view.token,groups=view.groups())
                             downloads.remember(body['job'], roots, archives, result)
                         return self.send(200, result)
                     finally:
                         download_preview_lock.release()
+                if path in ('/api/organizer/archive-review-open','/api/organizer/archive-review-confirm'):
+                    view = current_review(body['job'],body['snapshot'])
+                    post = body['post']
+                    if path.endswith('-open'):
+                        return self.send(200,view.open(post))
+                    with download_preview_lock, bulk.lock:
+                        view = current_review(body['job'],body['snapshot'])
+                        picked = view.confirm(post,body['selections'],str(bulk.current.get('collection_id') or body['job']))
+                        archive_post_review.apply_decisions(view.directory,view.roots,view.report)
+                        for rows in view.posts.values():
+                            for key in picked:
+                                rows.pop(key,None)
+                        view.posts = {p:r for p,r in view.posts.items() if r}
+                        view.report['groups'] = view.groups()
+                        downloads.remember(view.job,tuple(bulk.current['config']['roots']),view.archives,view.report)
+                        return self.send(200,view.report)
                 if path in ('/api/organizer/download-test', '/api/organizer/download-status',
                             '/api/organizer/download-thread','/api/organizer/download-pause',
                             '/api/organizer/source-preview-start','/api/organizer/source-preview-report','/api/organizer/source-preview-stop'):

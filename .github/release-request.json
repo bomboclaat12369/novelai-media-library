@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "id": "workbench-legacy-host-ids-2.0.74",
+  "id": "workbench-post-archive-review-2.0.75",
   "components": [
     "workbench"
   ],
   "publish": true,
-  "workbench_notes": "Archive preview recognizes distinctive historical ImagePond filenames and uses filenames from completed forum source previews to reconcile ImagePond and Pixhost records within their original posts. Uncertain matches stay in identity review. Existing quarantine decisions are respected."
+  "workbench_notes": "Review archive matches by source post. Compare Pixhost thumbnails and available source images with local files, uncheck exceptions, and confirm a batch. Workbench remembers confirmed identities and respects quarantine decisions on future scans."
 }

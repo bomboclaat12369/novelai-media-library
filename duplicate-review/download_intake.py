@@ -86,7 +86,9 @@ def pond_slug(path):
 
 def host_candidates(path, archive_keys, listed, competing, filename_keys):
     slug, title = pond_slug(path)
-    host_keys = {key for key in listed if key in archive_keys and key.startswith(("imagepond", "pixhost"))}
+    host_keys = {key for key in listed if key in archive_keys}
+    if len(filename_keys) == 1 and host_keys == {filename_keys[0][0]} and slug not in archive_keys:
+        return (), False, ""
     if not host_keys and slug not in archive_keys:
         return (), False, ""
     claimed = host_keys | {key for key, _ in filename_keys}
@@ -95,7 +97,7 @@ def host_candidates(path, archive_keys, listed, competing, filename_keys):
     if len(listed) == 1 and host_keys:
         key = next(iter(host_keys))
         pond_name = key.startswith("imagepond") and IMAGEPOND_NAME.fullmatch(path.stem)
-        strong = distinctive(path.stem) or bool(pond_name)
+        strong = key.startswith(("pixhost","imagepond")) and (distinctive(path.stem) or bool(pond_name))
         evidence = "Source post and filename"
     else:
         # The host truncates long filenames. Only use an exact, distinctive
@@ -181,6 +183,9 @@ def archive_preview(roots, archive_paths, report_path=None):
                             continue
                     if len(keys) > 1:
                         ambiguous.update(key for key, _ in keys)
+                        for key,position in keys:
+                            candidates[key].append((False,dict(path=str(path),post=source["post_id"],position=position,
+                                bytes=path.stat().st_size,quarantined=source["quarantine"],evidence="Ambiguous host ID")))
                     if len(keys) != 1:
                         continue
                     key, position = keys[0]
