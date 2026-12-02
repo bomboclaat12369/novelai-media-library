@@ -198,6 +198,14 @@ class DownloadQueue:
             target = self.directory / "files" / filename
             external = None
             if not target.exists():
+                if reviewed_move(self.directory,target,digest):
+                    # The same bytes can arrive under another provider ID. Keep
+                    # its occurrence and follow the original review (including Undo).
+                    with closing(self.connect()) as db, db:
+                        db.execute("UPDATE media SET status='complete',digest=?,size=?,error=NULL WHERE media_key=?",
+                                   (digest,size,key))
+                    path.unlink()
+                    return 'quarantined'
                 with closing(self.connect()) as db:
                     candidates = db.execute("SELECT path FROM keeper_index WHERE digest=? ORDER BY path", (digest,))
                     external = next((Path(p) for p, in candidates if verified_file(Path(p), digest, size)), None)

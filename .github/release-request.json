@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "id": "workbench-instagram-posts-and-reels-2.0.71",
+  "id": "workbench-download-keeper-replay-2.0.72",
   "components": [
     "workbench"
   ],
   "publish": true,
-  "workbench_notes": "Paste an Instagram profile in Workbench Downloads to test or sync posts and reels with your configured gallery-dl installation. Workbench verifies the owner, keeps carousel order and archive decisions, and resumes saved progress. Downloaded clips are available in Video set matching."
+  "workbench_notes": "Downloads preserve your duplicate decision when another post or host supplies the same bytes under a different ID. The new source stays attached to the chosen keeper and follows Undo. Includes Instagram posts and reels and batch duplicate review."
 }
