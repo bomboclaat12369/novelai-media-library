@@ -13,6 +13,7 @@ import time
 import uuid
 
 import download_instagram as instagram
+from imagepond_pacing import ImagePondPacing
 from download_post import FORUM_POST, FORUM_THREAD, run_post
 from download_queue import confirmation_label, confirmed_state, file_stamp, reviewed_move, single_worker, verified_file
 from download_thread import fetch_page, thread_url
@@ -27,7 +28,7 @@ def source_url(url):
     raise ValueError('Choose a forum post, forum thread or Instagram profile to preview.')
 
 
-def list_source(url, install, stopped):
+def list_source(url, install, stopped, pacing=None):
     user = instagram.account(url)
     if user:
         for feed in ('posts','reels'):
@@ -50,7 +51,7 @@ def list_source(url, install, stopped):
             seen.add(post)
             link = f'https://forums.socialmediagirls.com/posts/{post}/'
             yield {'post':link,'page':current_page,'slot':slot}
-            rows = run_post(None,link,{},cookies,None,list_only=True,should_pause=stopped)
+            rows = run_post(None,link,{},cookies,None,list_only=True,should_pause=stopped,pacing=pacing)
             for row in rows:
                 if row.get('status')=='paused':return
                 yield dict(row,post=link)
@@ -299,7 +300,8 @@ def start(directory,url,states,located,install):
 if __name__=='__main__':
     sys.stdout.reconfigure(encoding='utf-8')
     try:
-        for item in list_source(source_url(sys.argv[1]),Path(sys.argv[2]),Path(sys.argv[3]).exists):
+        stop = Path(sys.argv[3])
+        for item in list_source(source_url(sys.argv[1]),Path(sys.argv[2]),stop.exists,ImagePondPacing(stop.parent.parent)):
             print(json.dumps(item),flush=True)
     except Exception as error:
         # Never expose extractor diagnostics containing cookies or signed media URLs.

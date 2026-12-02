@@ -233,8 +233,11 @@ def make_server(engine, port=0, token=None):
                 if url.path == '/api/organizer/archive-review-image':
                     values = {k:v[0] for k,v in params.items()}
                     view = current_review(values['job'],values['snapshot'])
-                    with image_slots:
-                        image = archive_post_review.thumbnail(view,values['post'],values['key'],int(values['index']),values['side'])
+                    try:
+                        with image_slots:
+                            image = archive_post_review.thumbnail(view,values['post'],values['key'],int(values['index']),values['side'])
+                    except archive_post_review.PreviewCooldown as cooldown:
+                        return self.send(429,{'error':'ImagePond is rate-limited.','retry_after':cooldown.args[0]})
                     return self.send(200,image,'image/jpeg')
                 if url.path == '/api/organizer/checkpoints':
                     return self.send(200,checkpoints.list())

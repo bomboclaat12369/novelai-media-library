@@ -258,6 +258,10 @@
     reviewVideos.hidden = !state.held_videos;
     reviewVideos.textContent = 'Review videos without audio ('+(state.held_videos || 0)+')';
     progress.textContent = state.message;
+    if (state.imagepond_wait != null) {
+      const next = state.imagepond_wait ? ' Next request available in ' + state.imagepond_wait + 's.' : '';
+      progress.textContent += (state.message ? ' ' : '') + 'ImagePond allows one request per minute.' + next;
+    }
     run.disabled = state.running || (!noArchive.checked && (!report || !!report.issues.length));
     download.disabled = state.running;
     pause.hidden = !state.can_pause;

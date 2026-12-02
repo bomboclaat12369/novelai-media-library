@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "id": "workbench-source-checksum-evidence-2.0.81",
+  "id": "workbench-imagepond-pacing-2.0.82",
   "components": [
     "workbench"
   ],
   "publish": true,
-  "workbench_notes": "Archive and source previews identify exact matches verified by comparing the source and local SHA-256. Saved verification works locally on later visits. Files that change can return to review."
+  "workbench_notes": "After ImagePond rate-limits a request, downloads and source checks across collections share one request per minute and honor longer waits. Downloads shows the cooldown, which survives a restart. Source previews can be retried."
 }

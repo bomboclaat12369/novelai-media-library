@@ -10,6 +10,8 @@ import sqlite3
 import subprocess
 import uuid
 from urllib.request import build_opener, HTTPRedirectHandler, Request
+from urllib.error import HTTPError
+from imagepond_pacing import ImagePondPacing, PreviewCooldown, imagepond
 
 from archive_post_images import image_kind
 from download_queue import DownloadQueue, confirmation_label, confirmed_state, file_stamp
@@ -174,7 +176,19 @@ def thumbnail(review,post,key,index,side):
         url = review.sources[post][key]['url']
         if not image_kind(url):
             raise ValueError('No supported source image')
-        with build_opener(NoRedirect()).open(Request(url,headers={'User-Agent':'Mozilla/5.0'}),timeout=10) as result:
+        pacing = ImagePondPacing(review.directory) if imagepond(url) else None
+        if pacing and (delay := pacing.claim()):
+            raise PreviewCooldown(delay)
+        try:
+            response = build_opener(NoRedirect()).open(Request(url,headers={'User-Agent':'Mozilla/5.0'}),timeout=10)
+        except HTTPError as error:
+            if pacing and error.code == 429:
+                pacing.limited(error.headers.get('Retry-After'))
+                error.close()
+                raise PreviewCooldown(pacing.remaining()) from error
+            error.close()
+            raise
+        with response as result:
             limit = 12*1024*1024
             data = result.read(limit+1)
             if len(data)>limit:

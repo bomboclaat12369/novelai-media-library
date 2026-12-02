@@ -32,7 +32,10 @@ function archivePostReviewer(request, current, updateReport, afterClose) {
     image.alt = label;
     image.loading = 'lazy';
     image.style.cssText = 'width:100%;height:clamp(160px,24vh,300px);object-fit:contain;background:#101216';
-    image.onerror = () => image.replaceWith(el('p',label+' unavailable','muted'));
+    image.onerror = () => {
+      const retry = button('Retry '+label.toLowerCase(),()=>box.replaceWith(photo(url,label)));
+      image.replaceWith(el('p',label+' unavailable','muted'),retry);
+    };
     box.append(el('small',label),image);
     image.src = url;
     return box;

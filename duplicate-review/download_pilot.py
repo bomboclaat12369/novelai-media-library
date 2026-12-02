@@ -14,6 +14,7 @@ import uuid
 from download_post import FORUM_POST, FORUM_THREAD
 from download_queue import DownloadQueue, intake_directory, single_worker
 from download_thread import thread_status, thread_url
+from imagepond_pacing import ImagePondPacing
 from source_relocation import SourceMove, installation
 import download_instagram as instagram
 
@@ -99,6 +100,7 @@ class DownloadPilot:
                 thread["phase"] = "pausing"
         location = database.parent / "files"
         return {"running":running, "can_pause":bool(token), "threads":threads, "message":message, "attempts":attempts,"held_videos":held_videos,
+                "imagepond_wait":ImagePondPacing(database.parent).remaining(),
                 "excluded_count":excluded_count,"intake_folder":str(location) if location.is_dir() else None}
 
     def pause(self, collection):

@@ -14,6 +14,7 @@ import uuid
 from urllib.parse import urlsplit, urlunsplit
 
 from download_queue import DownloadQueue, PreparedVideo, single_worker
+from imagepond_pacing import ImagePondPacing, WaitStopped, imagepond
 
 
 FORUM_POST = re.compile(r"https://forums\.socialmediagirls\.com/posts/(\d+)/?")
@@ -123,7 +124,7 @@ def configure_gallery_logging():
     output.initialize_logging(logging.CRITICAL)
 
 
-def run_post(queue, url, archived, cookies, max_items=50, *, thread=None, should_pause=None, list_only=False, recovery_keys=None):
+def run_post(queue, url, archived, cookies, max_items=50, *, thread=None, should_pause=None, list_only=False, recovery_keys=None, pacing=None):
     configure_gallery_logging()
     from gallery_dl import config, extractor, formatter, job
     from gallery_dl.extractor.common import Message
@@ -137,6 +138,10 @@ def run_post(queue, url, archived, cookies, max_items=50, *, thread=None, should
     config.set(("extractor",), "directory", [])
     config.set(("extractor",), "filename", "media.{extension}")
     config.set(("extractor",), "async", False)
+    if pacing is None and queue is not None:
+        pacing = ImagePondPacing(queue.directory)
+    if pacing:
+        config.set(("extractor", "imagepond"), "sleep-429", 0)
     entry_url = thread or url
     if FORUM_THREAD.fullmatch(url):
         # Explicit page one prevents a latest-first traversal to a different page.
@@ -153,10 +158,14 @@ def run_post(queue, url, archived, cookies, max_items=50, *, thread=None, should
     outcomes = []
     capped = False
     paused = False
+    deferred = []
     def walk(extr, source_url, context, ancestors):
         nonlocal capped, paused
         child_index = 0
         extractor_logger = extr.log
+        if pacing:
+            extr.initialize()
+            pacing.bind(extr.session, should_pause)
         for kind, target, meta in extr:
             if paused or (should_pause and should_pause()):
                 paused = True
@@ -184,11 +193,11 @@ def run_post(queue, url, archived, cookies, max_items=50, *, thread=None, should
                     outcomes.append({"status":"unsupported", "source":safe, "position":position})
                     continue
                 subchild = child + ((child_index,) if context is not None else ())
-                try:
-                    walk(sub, safe, (position, subchild, when), ancestors | {safe})
-                except Exception as error:
-                    stop_on_storage_error(error)
-                    outcomes.append({"status":"failed", "source":safe, "position":position, "error":type(error).__name__})
+                child_work = (sub, safe, (position, subchild, when), ancestors | {safe})
+                if extr.category == "socialmediagirlsforum" and pacing and imagepond(safe) and pacing.remaining() is not None:
+                    deferred.append(child_work)
+                else:
+                    visit_child(child_work)
             elif kind == Message.Url:
                 if urlsplit(target).scheme not in ("http", "https"):
                     outcomes.append({"status":"unsupported", "source":source_url, "position":position})
@@ -238,6 +247,8 @@ def run_post(queue, url, archived, cookies, max_items=50, *, thread=None, should
                         status = queue.receive(key, transfer, validate_media) if before in ("queued", "failed") else before
                     outcomes.append({"key":key, "position":position, "child":subpos, "status":"reused" if before=="complete" else status})
                 except Exception as error:
+                    if isinstance(error, WaitStopped):
+                        raise
                     stop_on_storage_error(error)
                     reason = str(error) if isinstance(error, SourceTransferError) or type(error) is ValueError and str(error) in {
                         "The extractor could not finish this download.", "Transfer produced no staged media file.",
@@ -246,8 +257,28 @@ def run_post(queue, url, archived, cookies, max_items=50, *, thread=None, should
                         "Existing stored file failed its checksum."
                     } else type(error).__name__
                     outcomes.append({"key":key, "position":position, "status":"failed", "error":reason})
+    def visit_child(work):
+        try:
+            walk(*work)
+        except WaitStopped:
+            raise
+        except Exception as error:
+            stop_on_storage_error(error)
+            outcomes.append({"status":"failed", "source":work[1], "position":work[2][0], "error":type(error).__name__})
+
     try:
         walk(extractor.find(url), url, None, {url})
+        for work in deferred:
+            if paused or capped:
+                break
+            if should_pause and should_pause():
+                raise WaitStopped()
+            if max_items is not None and len(outcomes) >= max_items:
+                capped = True
+                break
+            visit_child(work)
+    except WaitStopped:
+        paused = True
     except Exception as error:
         stop_on_storage_error(error)
         outcomes.append({"status":"failed", "source":url, "error":type(error).__name__})
