@@ -104,11 +104,16 @@ with tempfile.TemporaryDirectory() as temp:
         with sqlite3.connect(archive) as extra:
             extra.execute("INSERT INTO archive VALUES ('imagepondscene')")
             extra.execute("INSERT INTO archive VALUES ('imagepondwave')")
+            extra.executemany("INSERT INTO archive VALUES (?)",[('pixhost314',),('pixhost315',)])
         extra.close()
         artwork(10).save(held / 'Scene_hG69Ef3a.jpg')
         other=held.parent/'Post 2'
         other.mkdir()
         artwork(11).save(other/'Wave_ceU92XaG.jpg')
+        linked = root/'Post 2640710'
+        linked.mkdir()
+        for n in (314,315):
+            artwork(n-300).save(linked/f'IMG_{n:04}.jpg')
         import archive_post_review
         open_review = archive_post_review.ArchivePostReview.open
         def offline_review(view,post):
@@ -139,6 +144,20 @@ with tempfile.TemporaryDirectory() as temp:
             source_preview.record(report_db,{'post':'https://www.instagram.com/p/test/','key':'old','name':'Known image','position':43},evidence)
             report_db.execute("UPDATE run SET phase='finished'")
         report_db.close()
+        real_start = source_preview.start
+        def start_preview(directory,url,states,located,install):
+            if url != 'https://forums.socialmediagirls.com/posts/2640710/':
+                return real_start(directory,url,states,located,install)
+            evidence = source_preview.Evidence(directory,states,located)
+            with sqlite3.connect(folder/'report.sqlite3') as listing:
+                source_preview.initialize(listing,'linked-preview',url)
+                for pos,n in enumerate((314,315),1):
+                    source_preview.record(listing,dict(post=url,key=f'pixhost{n}',name=f'IMG_{n:04}.jpg',position=pos),evidence)
+                source_preview.record(listing,dict(post=url,complete_names=True),evidence)
+                listing.execute("UPDATE run SET phase='finished'")
+            listing.close()
+            return source_preview.read_report(folder)
+        source_preview.start = start_preview
     if '--source-post' in sys.argv:
         from test_source_navigation import browser_inventory
         info=browser_inventory(bulk,org,ids)

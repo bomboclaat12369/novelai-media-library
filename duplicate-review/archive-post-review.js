@@ -1,4 +1,4 @@
-function archivePostReviewer(request, current, updateReport) {
+function archivePostReviewer(request, current, updateReport, afterClose) {
   const dialog = el('dialog');
   dialog.setAttribute('aria-label','Review matches by post');
   dialog.style.cssText = 'width:min(1480px,95vw);max-height:92vh;overflow:auto';
@@ -20,6 +20,7 @@ function archivePostReviewer(request, current, updateReport) {
   document.body.append(dialog);
   let serial = 0, selections = new Map(), context, saving = false;
   const reviewed = new Set();
+  let scopedPosts;
   function endpoint(key,index,side) {
     return '/api/organizer/archive-review-image?'+new URLSearchParams({
       job:context.job,snapshot:context.snapshot,post:post.value,key,index,side,token:TOKEN});
@@ -120,7 +121,7 @@ function archivePostReviewer(request, current, updateReport) {
       reviewed.add(post.value);
       const start = previous.indexOf(post.value)+1;
       const next = [...previous.slice(start),...previous.slice(0,start-1)]
-        .find(id=>!reviewed.has(id) && result.groups.some(g=>g.post===id));
+        .find(id=>!reviewed.has(id) && visibleGroups(result).some(g=>g.post===id));
       if (next && current().job===context.job) {
         fillPosts(result,next);
         load();
@@ -129,15 +130,21 @@ function archivePostReviewer(request, current, updateReport) {
     finally {saving=false;post.disabled=close.disabled=grid.inert=false;count();}
   }
   dialog.oncancel=e=>{if(saving)e.preventDefault();};
-  dialog.onclose=()=>{serial++;grid.replaceChildren();};
+  dialog.onclose=()=>{serial++;grid.replaceChildren();afterClose();};
   post.onchange=load;
-  function fillPosts(report,preferred) {
-    post.replaceChildren(...report.groups.map(g=>new Option('Post '+g.post+' · '+g.count+' to review',g.post)));
-    if (report.groups.some(g=>g.post===preferred)) post.value=preferred;
+  function visibleGroups(report) {
+    const groups=report.groups || [];
+    return scopedPosts ? groups.filter(g=>report.source_posts?.includes(g.post)) : groups;
   }
-  return {open(preferred) {
+  function fillPosts(report,preferred) {
+    const groups=visibleGroups(report);
+    post.replaceChildren(...groups.map(g=>new Option('Post '+g.post+' · '+g.count+' to review',g.post)));
+    if (groups.some(g=>g.post===preferred)) post.value=preferred;
+  }
+  return {isOpen:()=>dialog.open,open(preferred,sourceOnly=false) {
     const {job,report}=current();
-    if(!report?.groups?.length)return;
+    scopedPosts=sourceOnly;
+    if(!report || !visibleGroups(report)?.length)return;
     reviewed.clear();
     context={job,snapshot:report.snapshot};
     fillPosts(report,preferred);

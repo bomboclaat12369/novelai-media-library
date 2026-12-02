@@ -122,79 +122,114 @@ def same_upload(possible):
     return True
 
 
+class ArchiveInventory:
+    """Local paths and archive IDs from one collection scan, retained for subsequent listings."""
+
+    def __init__(self, roots, archives):
+        if not roots or not archives:
+            raise ValueError("Choose a collection and at least one archive.")
+        self.roots = tuple(roots)
+        self.archives = tuple(archives)
+        self.keys = set()
+        self.files = []
+        self.issues = []
+        self.signatures = {}
+        self.media_count = self.partials = 0
+        for archive in self.archives:
+            path = Path(archive).expanduser().resolve(strict=True)
+            self.signatures[path] = self.signature(path)
+            self.keys.update(read_archive(path))
+            for suffix in ("-wal", "-journal"):
+                sidecar = Path(str(path) + suffix)
+                self.signatures[sidecar] = self.signature(sidecar)
+        seen = set()
+        for root in dict.fromkeys(roots):
+            root = Path(root)
+            if not root.is_dir() or is_link(root):
+                self.issues.append(f"Folder unavailable or linked: {root}")
+                continue
+            for base, directories, files in os.walk(root, onerror=lambda e:self.issues.append(str(e))):
+                try:
+                    self.signatures[Path(base)] = self.signature(Path(base))
+                    directories[:] = [d for d in directories if not is_link(Path(base, d))]
+                except OSError as error:
+                    self.issues.append(str(error))
+                    directories.clear()
+                    continue
+                for name in files:
+                    path = Path(base, name)
+                    if path.suffix.lower() not in MEDIA or path in seen:
+                        continue
+                    seen.add(path)
+                    if STREAM_PART.search(name):
+                        self.partials += 1
+                        continue
+                    try:
+                        if not is_link(path):
+                            self.files.append((path, source_of(str(path))))
+                    except OSError as error:
+                        self.issues.append(str(error))
+        self.media_count = len(seen)
+
+    @staticmethod
+    def signature(path):
+        try:
+            stat = path.lstat()
+            return stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+        except FileNotFoundError:
+            return None
+
+    def current(self):
+        if all(self.signature(path) == stamp for path, stamp in self.signatures.items()):
+            return self
+        return ArchiveInventory(self.roots, self.archives)
+
+
 def archive_preview(roots, archive_paths, report_path=None):
-    if not roots or not archive_paths:
-        raise ValueError("Choose a collection and at least one archive.")
-    archive_keys = set()
-    for archive in archive_paths:
-        archive_keys.update(read_archive(archive))
+    return reconcile_archive(ArchiveInventory(roots, archive_paths), report_path)
+
+
+def reconcile_archive(inventory, report_path):
+    archive_keys = inventory.keys
     matches = defaultdict(list)
     candidates = defaultdict(list)
     enumerated_names = set()
     names = listed_names(report_path)
-    # ImagePond sometimes disambiguates a repeated title in the page URL.
-    # A title without that suffix cannot distinguish the two uploads.
     competing = {key.rsplit("-", 1)[0] for key in archive_keys if key.startswith("imagepond") and "-" in key}
     ambiguous = set()
-    seen_paths = set()
     seen_keys = set()
-    issues = []
-    partials = 0
-    def skip_error(error):
-        issues.append(str(error))
-    for root in dict.fromkeys(roots):
-        root = Path(root)
-        if not root.is_dir() or is_link(root):
-            issues.append(f"Folder unavailable or linked: {root}")
-            continue
-        for base, directories, files in os.walk(root, onerror=skip_error):
-            try:
-                directories[:] = [d for d in directories if not is_link(Path(base, d))]
-            except OSError as error:
-                skip_error(error)
-                directories.clear()
-            for name in files:
-                path = Path(base, name)
-                if path in seen_paths:
-                    continue
-                if path.suffix.lower() not in MEDIA:
-                    continue
-                seen_paths.add(path)
-                if STREAM_PART.search(name):
-                    partials += 1
-                    continue
-                try:
-                    if is_link(path):
-                        continue
-                    source = source_of(str(path))
-                    keys = [(key, pos) for key, pos in historical_keys(path, source) if key in archive_keys]
-                    if source["kind"] == "forum":
-                        numbered = re.fullmatch(r"(.+)\.\d+", path.stem)
-                        if numbered:
-                            enumerated_names.add((source["post_id"], (numbered[1]+path.suffix).casefold()))
-                        listed = names.get((source["post_id"], name.casefold()), ())
-                        claimed, strong, evidence = host_candidates(path, archive_keys, listed, competing, keys)
-                        if claimed:
-                            size = path.stat().st_size
-                            for k in claimed:
-                                candidates[k].append((strong, {"path":str(path), "post":source["post_id"],
-                                    "position":None, "bytes":size,
-                                    "quarantined":source["quarantine"], "evidence":evidence}))
-                            continue
-                    if len(keys) > 1:
-                        ambiguous.update(key for key, _ in keys)
-                        for key,position in keys:
-                            candidates[key].append((False,dict(path=str(path),post=source["post_id"],position=position,
-                                bytes=path.stat().st_size,quarantined=source["quarantine"],evidence="Ambiguous host ID")))
-                    if len(keys) != 1:
-                        continue
-                    key, position = keys[0]
+    issues = list(inventory.issues)
+    for path, source in inventory.files:
+        name = path.name
+        try:
+            keys = [(key, pos) for key, pos in historical_keys(path, source) if key in archive_keys]
+            if source["kind"] == "forum":
+                numbered = re.fullmatch(r"(.+)\.\d+", path.stem)
+                if numbered:
+                    enumerated_names.add((source["post_id"], (numbered[1]+path.suffix).casefold()))
+                listed = names.get((source["post_id"], name.casefold()), ())
+                claimed, strong, evidence = host_candidates(path, archive_keys, listed, competing, keys)
+                if claimed:
                     size = path.stat().st_size
-                    matches[key].append({"path": str(path), "post": source["post_id"],
-                                         "position": position, "bytes": size, "quarantined": source["quarantine"]})
-                    seen_keys.add(path)
-                except OSError as error:
-                    skip_error(error)
+                    for k in claimed:
+                        candidates[k].append((strong, {"path":str(path), "post":source["post_id"],
+                            "position":None, "bytes":size,
+                            "quarantined":source["quarantine"], "evidence":evidence}))
+                    continue
+            if len(keys) > 1:
+                ambiguous.update(key for key, _ in keys)
+                for key,position in keys:
+                    candidates[key].append((False,dict(path=str(path),post=source["post_id"],position=position,
+                        bytes=path.stat().st_size,quarantined=source["quarantine"],evidence="Ambiguous host ID")))
+            if len(keys) != 1:
+                continue
+            key, position = keys[0]
+            size = path.stat().st_size
+            matches[key].append({"path": str(path), "post": source["post_id"],
+                                 "position": position, "bytes": size, "quarantined": source["quarantine"]})
+            seen_keys.add(path)
+        except OSError as error:
+            issues.append(str(error))
     counts = Counter(dict.fromkeys(STATUS, 0))
     rows = []
     for key in sorted(archive_keys):
@@ -206,7 +241,7 @@ def archive_preview(roots, archive_paths, report_path=None):
             try:
                 consistent = any(strong for strong, _ in possible) and same_upload(possible)
             except OSError as error:
-                skip_error(error)
+                issues.append(str(error))
                 consistent = False
             for strong, copy in possible:
                 name = Path(copy["path"]).name.casefold()
@@ -230,5 +265,5 @@ def archive_preview(roots, archive_paths, report_path=None):
         if possible and not copies:
             row["candidates"] = [copy for _, copy in possible]
         rows.append(row)
-    return {"counts": dict(counts), "rows": rows, "files": len(seen_paths), "matched_files": len(seen_keys),
-            "archive_entries": len(archive_keys), "partial_streams": partials, "issues": issues}
+    return {"counts": dict(counts), "rows": rows, "files": inventory.media_count, "matched_files": len(seen_keys),
+            "archive_entries": len(archive_keys), "partial_streams": inventory.partials, "issues": issues}

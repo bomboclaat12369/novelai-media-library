@@ -165,6 +165,28 @@ def record(db,row,evidence):
         db.execute('INSERT OR IGNORE INTO issues VALUES(?,?,?)',(post,row.get('source',post),row.get('error') or row['status']))
 
 
+def sync_archive_results(directory, token, evidence, review_posts, selected=None):
+    """Refresh this listing's counts and find posts with reviewable source IDs."""
+    scoped = set()
+    with closing(sqlite3.connect(directory/'source-preview'/'report.sqlite3')) as db, db:
+        db.execute('BEGIN IMMEDIATE')
+        run = db.execute('SELECT token FROM run').fetchone()
+        if not run or run[0] != token:
+            return None
+        keys = selected if selected is not None else (
+            key for key,category in db.execute('SELECT id,category FROM assets')
+            if category != 'new' or key in evidence.archive or key in evidence.confirmations)
+        for key in keys:
+            category, reason = evidence.classify(key)
+            db.execute('UPDATE assets SET category=?,reason=? WHERE id=? AND (category!=? OR reason!=?)',
+                       (category,reason,key,category,reason))
+        for key,url in db.execute('SELECT DISTINCT id,post FROM occurrences'):
+            match = FORUM_POST.fullmatch(url)
+            if match and key in review_posts.get(match[1], ()):
+                scoped.add(match[1])
+    return sorted(scoped,key=int)
+
+
 def read_report(directory, category='new', offset=0):
     path=directory/'report.sqlite3'
     if not path.is_file():return None

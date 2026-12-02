@@ -5,12 +5,47 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from download_intake import archive_preview, read_archive
+from download_intake import ArchiveInventory, reconcile_archive, archive_preview, read_archive
+from unittest.mock import patch
 import download_source_preview as preview
 from contextlib import closing
 
 
 class HistoricalArchiveTests(unittest.TestCase):
+    def test_reuse_inventory_for_new_listing_and_detect_changed_inputs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            post = root/'images'/'Post 10'
+            post.mkdir(parents=True)
+            archive = root/'history.db'
+            report = root/'report.sqlite3'
+            with closing(sqlite3.connect(archive)) as db, db:
+                db.execute('CREATE TABLE archive(entry TEXT PRIMARY KEY)')
+                db.execute("INSERT INTO archive VALUES ('pixhost314')")
+            photo = post/'IMG_0314.jpg'
+            photo.write_bytes(b'original')
+            inventory = ArchiveInventory([post.parent],[archive])
+            self.assertEqual(reconcile_archive(inventory,report)['counts']['unmapped'],1)
+            url = 'https://forums.socialmediagirls.com/posts/10/'
+            with closing(sqlite3.connect(report)) as db, db:
+                preview.initialize(db,'one',url)
+                preview.record(db,dict(post=url,key='pixhost314',name=photo.name,position=1),preview.Evidence(root,{},[]))
+                preview.record(db,dict(post=url,complete_names=True),None)
+            expected = archive_preview([post.parent],[archive],report)
+            with patch('download_intake.read_archive',side_effect=AssertionError), patch('download_intake.os.walk',side_effect=AssertionError):
+                self.assertIs(inventory.current(),inventory)
+                self.assertEqual(reconcile_archive(inventory,report),expected)
+            self.assertEqual(expected['counts']['ambiguous'],1)
+            photo.rename(post/'renamed.jpg')
+            refreshed = inventory.current()
+            self.assertEqual(reconcile_archive(refreshed,report)['counts']['unmapped'],1)
+            with closing(sqlite3.connect(archive)) as db, db:
+                db.execute("INSERT INTO archive VALUES ('pixhost315')")
+            self.assertEqual(refreshed.current().keys,{'pixhost314','pixhost315'})
+            Path(str(archive)+'-wal').write_bytes(b'pending')
+            with self.assertRaisesRegex(ValueError,'active download'):
+                refreshed.current()
+
     def test_distinctive_host_filenames_and_scoped_source_evidence(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

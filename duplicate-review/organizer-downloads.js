@@ -13,7 +13,9 @@
   paths.style.cssText = 'display:block;width:100%;margin:8px 0;background:var(--panel);color:inherit';
   label.htmlFor = paths.id;
   const controls = el('div', undefined, 'row');
-  const postReview = archivePostReviewer(api, () => ({job,report}), showReport);
+  const postReview = archivePostReviewer(api, () => ({job,report}), showReport, () => {
+    if (sourceReport && dialog.open) loadSourceReport();
+  });
   const reviewPost = button('Review matches by post', () => postReview.open());
   reviewPost.hidden = true;
   const browse = button('Browse…', async () => {
@@ -106,9 +108,11 @@
   const previous=button('Previous results',()=>{previewOffset=Math.max(0,previewOffset-40);loadSourceReport();});
   const next=button('Next results',()=>{previewOffset+=40;loadSourceReport();});
   const stopPreview=button('Stop preview',()=>loadSourceReport('stop'));
+  const reviewSource=button('Review matching posts',()=>postReview.open(undefined,true),'primary');
+  reviewSource.hidden=true;
   const previewRows=el('div');
   const previewControls=el('div',undefined,'row');
-  previewControls.append(previewCategory,previous,next,stopPreview);
+  previewControls.append(reviewSource,previewCategory,previous,next,stopPreview);
   previewPanel.append(previewHeading,previewSummary,previewControls,previewRows);
   previewPanel.hidden=true;
   let previewTimer, previewSeq=0, previewOffset=0, sourceReport;
@@ -118,10 +122,13 @@
     const seq=++previewSeq, requested=job;
     if (action==='start') previewSource.disabled=true;
     try {
-      const {report:r}=await api('source-preview-'+action,{job,url:source.value.trim(),archives:archivePaths(),
+      const snapshot=postReview.isOpen() ? null : report?.snapshot;
+      const {report:r,archive}=await api('source-preview-'+action,{job,url:source.value.trim(),archives:archivePaths(),snapshot,
         no_archive:noArchive.checked,category:previewCategory.value,offset:previewOffset,token:sourceReport?.token});
       if (seq!==previewSeq || job!==requested || !dialog.open) return;
       sourceReport=r;
+      if (archive && snapshot===report?.snapshot) showReport(archive);
+      reviewSource.hidden=!(r && report?.source_token===r.token && report?.source_posts?.length);
       previewPanel.hidden=!r;
       previewSource.disabled=r?.phase==='running';
       if (!r) return;
@@ -219,6 +226,7 @@
   function archivePaths() { return paths.value.split(/\r?\n/).map(s => s.trim()).filter(Boolean); }
   function clear() {
     report = null;
+    reviewSource.hidden = true;
     reviewPost.hidden = true;
     run.disabled = true;
     rows.replaceChildren();
@@ -253,15 +261,18 @@
     status.textContent = 'Checking archive IDs and collection folders…';
     try {
       const result = await api('download-preview', {job, archives});
-      if (requested !== job || requested !== data?.job) return;
+      if (requested !== job || requested !== data?.job || noArchive.checked ||
+          JSON.stringify(archives)!==JSON.stringify(archivePaths())) return;
       localStorage.setItem('download-archives-'+job, paths.value);
       refreshDownloads();
       showReport(result);
+      if (result.source_token) loadSourceReport();
     } catch (e) { if (requested === job) status.textContent = e.message; }
     finally { check.disabled = false; }
   }
   function showReport(result) {
       report = result;
+      reviewSource.hidden=!(sourceReport && result.source_token===sourceReport.token && result.source_posts?.length);
       reviewPost.hidden = !result.groups?.length;
       status.textContent = result.archive_entries.toLocaleString() + ' distinct archive entries · ' +
         result.files.toLocaleString() + ' local media paths checked.' +
@@ -285,7 +296,7 @@
       check_file:'A matching file exists but needs inspection.',
       ambiguous:'These names need more evidence. Candidate paths stay in review.',
       unlocated:'These IDs have a known filename format, but no matching file was located. Files may have moved or been renamed.',
-      unmapped:'For ImagePond and Pixhost, finish a source preview for the relevant post or thread, then preview the archive again to check the original filenames.'
+      unmapped:'Preview the original post or thread to compare its source IDs and filenames with this archive.'
     }[filter.value];
     showMore();
   }

@@ -13,6 +13,24 @@ from download_thread import ThreadIndex
 
 
 class SourcePreviewTests(unittest.TestCase):
+    def test_reconciliation_skips_superseded_listing_and_scopes_matches_by_identity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder = root/'source-preview'
+            folder.mkdir()
+            url = 'https://forums.socialmediagirls.com/posts/9/'
+            evidence = preview.Evidence(root,{},[])
+            with closing(sqlite3.connect(folder/'report.sqlite3')) as db, db:
+                preview.initialize(db,'current',url)
+                preview.record(db,dict(post=url,key='pixhost9',name='IMG_0009.jpg',position=1),evidence)
+                db.execute("UPDATE run SET phase='finished'")
+            evidence = preview.Evidence(root,{'pixhost9':'archive_review'},[])
+            groups = {'8':{'pixhost9'},'9':{'unrelated'}}
+            self.assertIsNone(preview.sync_archive_results(root,'old',evidence,groups))
+            self.assertEqual(preview.read_report(folder)['counts']['new'],1)
+            self.assertEqual(preview.sync_archive_results(root,'current',evidence,groups),[])
+            self.assertEqual(preview.read_report(folder)['counts']['review'],1)
+
     def test_preview_counts_unique_ids_across_feeds_and_preserves_intake(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)

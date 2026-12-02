@@ -26,13 +26,18 @@ class DownloadPilot:
         self.preview = None
         self.message = {}
 
-    def remember(self, job, roots, archives, report):
+    @staticmethod
+    def report_evidence(report):
         states = {"located":"located", "quarantined":"quarantined", "unlocated":"recovery",
                   "unmapped":"archive_review", "ambiguous":"archive_review", "check_file":"recovery"}
+        located = [(r["key"], c["path"]) for r in report["rows"] if r["status"] == "located"
+                   for c in r["copies"] if not c["quarantined"]]
+        return {r["key"]: states[r["status"]] for r in report["rows"]}, located
+
+    def remember(self, job, roots, archives, report):
+        states, located = self.report_evidence(report)
         with self.lock:
-            located = [(r["key"], c["path"]) for r in report["rows"] if r["status"] == "located"
-                       for c in r["copies"] if not c["quarantined"]]
-            self.preview = (job, roots, tuple(archives), {r["key"]: states[r["status"]] for r in report["rows"]}, located)
+            self.preview = (job, roots, tuple(archives), states, located)
 
     def directory(self, collection):
         return intake_directory(self.state, collection)

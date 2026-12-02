@@ -63,6 +63,8 @@ def make_server(engine, port=0, token=None):
     from download_pilot import DownloadPilot
     downloads = DownloadPilot(engine.state_dir)
     import archive_post_review
+    import download_source_preview as source_preview
+    from download_intake import ArchiveInventory, reconcile_archive
     archive_view = None
 
     def current_review(job, snapshot):
@@ -72,6 +74,65 @@ def make_server(engine, port=0, token=None):
                 view.roots != tuple(Path(r).absolute() for r in current['config']['roots'])):
             raise ValueError('The collection or archive preview changed. Preview the archive again.')
         return view
+
+    def prepare_archive(job, inventory, directory):
+        result = reconcile_archive(inventory,directory/'source-preview'/'report.sqlite3')
+        archive_post_review.apply_decisions(directory,inventory.roots,result)
+        view = None
+        if not result['issues']:
+            view = archive_post_review.ArchivePostReview(job,inventory.roots,directory,result)
+            view.report = result
+            view.inventory = inventory
+            view.archives = inventory.archives
+            result.update(snapshot=view.token,groups=view.groups())
+        return view,result
+
+    def remember_archive(view):
+        inventory = view.inventory
+        downloads.remember(view.job,inventory.roots,inventory.archives,view.report)
+
+    def link_results(view, token, selected=None):
+        states,located = downloads.report_evidence(view.report)
+        evidence = source_preview.Evidence(view.directory,states,located)
+        scoped = source_preview.sync_archive_results(view.directory,token,evidence,view.posts,selected)
+        if scoped is None:
+            return False
+        view.report.update(source_token=token,source_posts=scoped)
+        return True
+
+    def listed_forum(report):
+        return report and report['phase'] != 'running' and report['source'].startswith('https://forums.socialmediagirls.com/')
+
+    def source_results(action, job, roots, collection, body):
+        nonlocal archive_view
+        result = downloads.source_report(action,job,roots,collection,body)
+        payload = {'report':result}
+        snapshot = body.get('snapshot')
+        if not snapshot or not listed_forum(result):
+            return payload
+        with download_preview_lock, bulk.lock:
+            view = archive_view
+            current = bulk.current or {}
+            if (not view or view.job != job or current.get('id') != job
+                    or tuple(current['config']['roots']) != view.inventory.roots
+                    or tuple(body.get('archives',())) != view.archives):
+                return payload
+            if snapshot == view.token and view.report.get('source_token') != result['token']:
+                updated, report = prepare_archive(job,view.inventory.current(),view.directory)
+                if not updated:
+                    raise ValueError('Archive refresh incomplete: '+ '; '.join(report['issues'][:3]))
+                if not link_results(updated,result['token']):
+                    payload['report'] = downloads.source_report('report',job,roots,collection,body)
+                    return payload
+                remember_archive(updated)
+                updated.previous_snapshot = snapshot
+                archive_view = updated
+            # A client may retry if the first response was lost.
+            if (archive_view.report.get('source_token') == result['token'] and
+                    snapshot == getattr(archive_view,'previous_snapshot',None)):
+                payload['archive'] = archive_view.report
+                payload['report'] = downloads.source_report('report',job,roots,collection,body)
+        return payload
     bulk_html = (Path(__file__).parent / 'bulk' / 'ui.html').read_text(encoding='utf-8')
     organizer_html = (Path(__file__).parent / 'organizer.html').read_text(encoding='utf-8')
     update_js = (Path(__file__).parent / 'update-ui.js').read_text(encoding='utf-8')
@@ -271,7 +332,6 @@ def make_server(engine, port=0, token=None):
                 if updater.restart:
                     raise ValueError('The app is restarting to apply an update.')
                 if path == '/api/organizer/download-preview':
-                    from download_intake import archive_preview
                     with bulk.lock:
                         current = bulk.current or {}
                         if not current.get('id') or body.get('job') != current['id']:
@@ -284,17 +344,12 @@ def make_server(engine, port=0, token=None):
                         if not isinstance(archives, list) or not 1 <= len(archives) <= 32:
                             raise ValueError('Choose between one and 32 archives for this collection.')
                         collection = str(current.get('collection_id') or body['job'])
-                        listing = downloads.directory(collection) / 'source-preview' / 'report.sqlite3'
-                        result = archive_preview(roots, archives, listing)
-                        archive_post_review.apply_decisions(listing.parent.parent,roots,result)
-                        archive_view = None
-                        if not result['issues']:
-                            view = archive_post_review.ArchivePostReview(body['job'],roots,listing.parent.parent,result)
-                            view.report = result
-                            view.archives = tuple(archives)
-                            archive_view = view
-                            result.update(snapshot=view.token,groups=view.groups())
-                            downloads.remember(body['job'], roots, archives, result)
+                        archive_view,result = prepare_archive(body['job'],ArchiveInventory(roots, archives),downloads.directory(collection))
+                        if archive_view:
+                            latest = source_preview.read_report(archive_view.directory/'source-preview')
+                            if listed_forum(latest):
+                                link_results(archive_view,latest['token'])
+                            remember_archive(archive_view)
                         return self.send(200, result)
                     finally:
                         download_preview_lock.release()
@@ -312,7 +367,11 @@ def make_server(engine, port=0, token=None):
                                 rows.pop(key,None)
                         view.posts = {p:r for p,r in view.posts.items() if r}
                         view.report['groups'] = view.groups()
-                        downloads.remember(view.job,tuple(bulk.current['config']['roots']),view.archives,view.report)
+                        remember_archive(view)
+                        if view.report.get('source_token'):
+                            latest = source_preview.read_report(view.directory/'source-preview')
+                            if latest and latest['token']==view.report['source_token']:
+                                link_results(view,latest['token'],picked)
                         return self.send(200,view.report)
                 if path in ('/api/organizer/download-test', '/api/organizer/download-status',
                             '/api/organizer/download-thread','/api/organizer/download-pause',
@@ -324,8 +383,8 @@ def make_server(engine, port=0, token=None):
                         roots = tuple(current['config']['roots'])
                         collection = str(current.get('collection_id') or current['id'])
                     if '/source-preview-' in path:
-                        result=downloads.source_report(path.rsplit('-',1)[1],current['id'],roots,collection,body)
-                        return self.send(200,{'report':result})
+                        action = path.rsplit('-',1)[1]
+                        return self.send(200,source_results(action,current['id'],roots,collection,body))
                     if path.endswith('-status'):
                         return self.send(200, downloads.status(collection))
                     if path.endswith('-pause'):

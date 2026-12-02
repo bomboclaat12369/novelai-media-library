@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "id": "workbench-post-archive-review-2.0.75",
+  "id": "workbench-linked-archive-preview-2.0.76",
   "components": [
     "workbench"
   ],
   "publish": true,
-  "workbench_notes": "Review archive matches by source post. Compare Pixhost thumbnails and available source images with local files, uncheck exceptions, and confirm a batch. Workbench remembers confirmed identities and respects quarantine decisions on future scans."
+  "workbench_notes": "Go straight from a forum source preview to its matching posts. Workbench reuses your archive scan, checks for folder and archive changes, and updates the source counts as you confirm matches."
 }
