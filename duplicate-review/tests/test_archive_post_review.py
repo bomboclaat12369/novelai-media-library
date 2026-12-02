@@ -9,11 +9,32 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from archive_post_images import PostImages
 from archive_post_review import ArchivePostReview, apply_decisions
 from download_intake import archive_preview
-from download_queue import DownloadQueue
+from download_queue import CHECKSUM_EVIDENCE, DownloadQueue, file_stamp
 from download_source_preview import Evidence
 
 
 class PostReviewTests(unittest.TestCase):
+    def test_saved_checksum_match_reopens_locally_and_detects_changed_bytes(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            directory=root/'intake'
+            photo=root/'Post 20'/'frame.jpg'
+            photo.parent.mkdir()
+            photo.write_bytes(b'original bytes')
+            digest=hashlib.sha256(photo.read_bytes()).hexdigest()
+            key='pixhost12345'
+            queue=DownloadQueue(directory)
+            with closing(queue.connect()) as db, db:
+                db.execute('INSERT INTO archive_confirmations VALUES(?,?,?,?,?,?,?,?,?)',
+                           (key,'20',str(photo),digest,photo.stat().st_size,file_stamp(photo),0,'4.1',CHECKSUM_EVIDENCE))
+            report={'rows':[dict(key=key,status='ambiguous')],'counts':{'ambiguous':1,'located':0}}
+            apply_decisions(directory,[root],report)
+            self.assertEqual(report['rows'][0]['copies'][0]['evidence'],CHECKSUM_EVIDENCE)
+            self.assertEqual(Evidence(directory,{},[]).classify(key),('known',CHECKSUM_EVIDENCE))
+            photo.write_bytes(b'changed')
+            self.assertEqual(Evidence(directory,{},[]).classify(key)[0],'review')
+
     def test_batch_restart_and_changed_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)/'images'

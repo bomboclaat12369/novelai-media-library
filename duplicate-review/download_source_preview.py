@@ -14,7 +14,7 @@ import uuid
 
 import download_instagram as instagram
 from download_post import FORUM_POST, FORUM_THREAD, run_post
-from download_queue import confirmed_state, file_stamp, reviewed_move, single_worker, verified_file
+from download_queue import confirmation_label, confirmed_state, file_stamp, reviewed_move, single_worker, verified_file
 from download_thread import fetch_page, thread_url
 
 
@@ -85,7 +85,7 @@ class Evidence:
                 if 'media' in tables:
                     self.media = {k:(s,d,n) for k,s,d,n in db.execute('SELECT media_key,status,digest,size FROM media')}
                 if 'archive_confirmations' in tables:
-                    self.confirmations = {r[0]:r[1:] for r in db.execute('SELECT media_key,path,digest,size,stamp,quarantined FROM archive_confirmations')}
+                    self.confirmations = {r[0]:r[1:] for r in db.execute('SELECT media_key,path,digest,size,stamp,quarantined,evidence FROM archive_confirmations')}
                 if 'objects' in tables:self.objects = dict(db.execute('SELECT digest,filename FROM objects'))
                 if 'object_sites' in tables:self.sites = {d:(p,s) for d,p,s in db.execute('SELECT * FROM object_sites')}
                 if 'archive_locations' in tables:
@@ -115,9 +115,10 @@ class Evidence:
         overridable=(None,'queued','failed','archive_review','quarantined','located','recovery','check_file')
         state = self.archive.get(key,status) if status in overridable else status
         if key in self.confirmations and status in overridable:
-            state = confirmed_state(self.directory,self.confirmations[key])
+            receipt = self.confirmations[key]
+            state = confirmed_state(self.directory,receipt[:-1])
             if state=='located':
-                return 'known','Confirmed in post review'
+                return 'known',confirmation_label(receipt[-1])
             if state=='recovery':
                 return 'review','Previously confirmed file needs locating'
         if state=='located':

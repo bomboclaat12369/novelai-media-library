@@ -12,7 +12,7 @@ import uuid
 from urllib.request import build_opener, HTTPRedirectHandler, Request
 
 from archive_post_images import image_kind
-from download_queue import DownloadQueue, confirmed_state, file_stamp
+from download_queue import DownloadQueue, confirmation_label, confirmed_state, file_stamp
 
 
 def positions(directory):
@@ -46,8 +46,8 @@ def apply_decisions(directory, roots, report):
     with closing(sqlite3.connect(database.as_uri()+'?mode=ro',uri=True)) as db:
         if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='archive_confirmations'").fetchone():
             return
-        for key,post,name,digest,size,stamp,held,position in db.execute(
-                'SELECT media_key,post,path,digest,size,stamp,quarantined,position FROM archive_confirmations'):
+        for key,post,name,digest,size,stamp,held,position,evidence in db.execute(
+                'SELECT media_key,post,path,digest,size,stamp,quarantined,position,evidence FROM archive_confirmations'):
             row = rows.get(key)
             if row is None:
                 continue
@@ -59,7 +59,7 @@ def apply_decisions(directory, roots, report):
             report['counts'][row['status']] -= 1
             report['counts'][status] += 1
             row.update(status=status,copies=[dict(path=name,post=post,bytes=size,position=position,
-                evidence='Confirmed in post review',quarantined=status=='quarantined')] if status!='unlocated' else [])
+                evidence=confirmation_label(evidence),quarantined=status=='quarantined')] if status!='unlocated' else [])
             if status!='unlocated':
                 row.pop('candidates',None)
             elif row.get('candidates'):

@@ -51,6 +51,13 @@ def reviewed_move(directory, source, digest):
                           "ORDER BY created DESC,rowid DESC LIMIT 1", (str(source),digest)).fetchone()
 
 
+CHECKSUM_EVIDENCE = 'Original source and local file matched by SHA-256'
+
+
+def confirmation_label(evidence):
+    return CHECKSUM_EVIDENCE if evidence == CHECKSUM_EVIDENCE else 'Confirmed in post review'
+
+
 def confirmed_state(directory, record):
     name,digest,size,stamp,held = record
     if held:
