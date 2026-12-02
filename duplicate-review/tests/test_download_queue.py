@@ -89,6 +89,22 @@ class ProviderTests(unittest.TestCase):
                 preview = run_post(None,a,{},cookie,None,list_only=True)
                 self.assertEqual([r['key'] for r in preview],['pixeldraina','pixeldrainb','pixeldrainc'])
                 self.assertEqual(counts,{},'Preview requested media bytes')
+                with tempfile.TemporaryDirectory() as isolated:
+                    recovery=DownloadQueue(isolated)
+                    selected={'pixeldrainb','pixeldrainc'}
+                    states={k:'recovery' for k in selected}
+                    recovery.observe('pixeldrainc',post_url=a,post_id='101',post_date=None,position=2,
+                                     child='[3]',source_url=a,initial='quarantined')
+                    picked=run_post(recovery,a,states,cookie,None,recovery_keys=selected)
+                    self.assertEqual([r['status'] for r in picked],['failed','protected'])
+                    self.assertEqual(recovery.stored('pixeldrainb'),'recovery')
+                    broken=False
+                    picked=run_post(recovery,a,states,cookie,None,recovery_keys=selected)
+                    self.assertEqual([r['status'] for r in picked],['complete','protected'])
+                    self.assertEqual(counts,{'/b':2})
+                    self.assertEqual(recovery.stored('pixeldrainc'),'quarantined')
+                    counts.clear()
+                    broken=True
                 with closing(sqlite3.connect(q.database)) as db:
                     self.assertEqual(db.execute('SELECT count(*) FROM occurrences').fetchone()[0],0)
                 one = run_post(q,a,{},cookie)

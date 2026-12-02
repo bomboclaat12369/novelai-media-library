@@ -74,11 +74,14 @@ class Evidence:
         self.objects = {}
         self.sites = {}
         self.confirmations = {}
+        self.excluded = set()
         database = directory/'downloads.sqlite3'
         if database.is_file():
             with readonly(database) as db:
                 db.execute('BEGIN')
                 tables = {r[0] for r in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
+                if 'recovery_exclusions' in tables:
+                    self.excluded = {key for key, in db.execute('SELECT media_key FROM recovery_exclusions WHERE excluded=1')}
                 if 'media' in tables:
                     self.media = {k:(s,d,n) for k,s,d,n in db.execute('SELECT media_key,status,digest,size FROM media')}
                 if 'archive_confirmations' in tables:
@@ -105,14 +108,18 @@ class Evidence:
             if reviewed_move(self.directory,path,digest):
                 return 'known','Prior duplicate decision'
             return 'review','Saved copy changed or missing'
+        if key in self.excluded:
+            return 'known','Excluded from recovery'
         # Match the downloader's precedence. A held stream, for example,
         # remains held even when the same ID appears in a historical archive.
-        overridable=(None,'queued','failed','archive_review','quarantined','located','recovery')
+        overridable=(None,'queued','failed','archive_review','quarantined','located','recovery','check_file')
         state = self.archive.get(key,status) if status in overridable else status
         if key in self.confirmations and status in overridable:
             state = confirmed_state(self.directory,self.confirmations[key])
             if state=='located':
                 return 'known','Confirmed in post review'
+            if state=='recovery':
+                return 'review','Previously confirmed file needs locating'
         if state=='located':
             for p in self.paths.get(key,()):
                 try:
@@ -124,7 +131,9 @@ class Evidence:
             return 'review','Archived copy needs locating'
         if state=='quarantined':return 'known','Prior quarantine decision'
         if state is None:return 'new','No matching archive or intake ID'
-        reasons={'recovery':'Review for recovery','archive_review':'Unresolved archive ID',
+        if state=='recovery' and (digest or status in ('quarantined','located')):
+            return 'review','Check the previously recorded copy'
+        reasons={'recovery':'Review for recovery','archive_review':'Unresolved archive ID','check_file':'Archived file needs inspection',
                  'failed':'Previous transfer failed','queued':'Previously queued','review_streams':'Check video streams'}
         return 'review',reasons.get(state,'Existing record needs review')
 
@@ -175,7 +184,7 @@ def sync_archive_results(directory, token, evidence, review_posts, selected=None
             return None
         keys = selected if selected is not None else (
             key for key,category in db.execute('SELECT id,category FROM assets')
-            if category != 'new' or key in evidence.archive or key in evidence.confirmations)
+            if category != 'new' or key in evidence.archive or key in evidence.confirmations or key in evidence.excluded)
         for key in keys:
             category, reason = evidence.classify(key)
             db.execute('UPDATE assets SET category=?,reason=? WHERE id=? AND (category!=? OR reason!=?)',
@@ -190,7 +199,7 @@ def sync_archive_results(directory, token, evidence, review_posts, selected=None
 def read_report(directory, category='new', offset=0):
     path=directory/'report.sqlite3'
     if not path.is_file():return None
-    if category not in ('new','known','review','issues'):raise ValueError('Choose a preview category.')
+    if category not in ('new','known','review','issues','recovery'):raise ValueError('Choose a preview category.')
     offset=max(0,int(offset))
     with readonly(path) as db:
         db.row_factory=sqlite3.Row
@@ -201,8 +210,12 @@ def read_report(directory, category='new', offset=0):
         result=dict(run)
         counts=dict(db.execute('SELECT category,count(*) FROM assets GROUP BY category'))
         counts['issues']=db.execute('SELECT count(*) FROM issues').fetchone()[0]
+        result['recovery_count']=db.execute("SELECT count(*) FROM assets WHERE category='review' AND reason='Review for recovery'").fetchone()[0]
         if category=='issues':
             rows=db.execute('SELECT * FROM issues ORDER BY rowid LIMIT 40 OFFSET ?',(offset,))
+        elif category=='recovery':
+            rows=db.execute("""SELECT * FROM assets WHERE category='review' AND reason='Review for recovery'
+                ORDER BY rowid LIMIT 40 OFFSET ?""",(offset,))
         else:
             rows=db.execute("""SELECT a.*,(SELECT count(*) FROM occurrences o WHERE o.id=a.id) AS appearances
                 FROM assets a WHERE category=? ORDER BY a.rowid LIMIT 40 OFFSET ?""",(category,offset))

@@ -29,7 +29,7 @@ class DownloadPilot:
     @staticmethod
     def report_evidence(report):
         states = {"located":"located", "quarantined":"quarantined", "unlocated":"recovery",
-                  "unmapped":"archive_review", "ambiguous":"archive_review", "check_file":"recovery"}
+                  "unmapped":"archive_review", "ambiguous":"archive_review", "check_file":"check_file"}
         located = [(r["key"], c["path"]) for r in report["rows"] if r["status"] == "located"
                    for c in r["copies"] if not c["quarantined"]]
         return {r["key"]: states[r["status"]] for r in report["rows"]}, located
@@ -70,11 +70,13 @@ class DownloadPilot:
         database = self.directory(collection) / "downloads.sqlite3"
         attempts = []
         threads = []
-        held_videos = 0
+        held_videos = excluded_count = 0
         if database.is_file():
             with closing(sqlite3.connect(database.as_uri()+"?mode=ro", uri=True)) as db:
                 if db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='media'").fetchone():
                     held_videos, = db.execute("SELECT COUNT(*) FROM media WHERE status='review_streams'").fetchone()
+                if db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='recovery_exclusions'").fetchone():
+                    excluded_count, = db.execute("SELECT COUNT(*) FROM recovery_exclusions WHERE excluded=1").fetchone()
                 threads = thread_status(db) + instagram.statuses(db)
                 if db.execute("SELECT 1 FROM sqlite_schema WHERE name='attempts'").fetchone():
                     for url, stamp, raw in db.execute("SELECT post_url,happened,outcomes FROM attempts ORDER BY id DESC LIMIT 5"):
@@ -96,7 +98,7 @@ class DownloadPilot:
                 thread["phase"] = "pausing"
         location = database.parent / "files"
         return {"running":running, "can_pause":bool(token), "threads":threads, "message":message, "attempts":attempts,"held_videos":held_videos,
-                "intake_folder":str(location) if location.is_dir() else None}
+                "excluded_count":excluded_count,"intake_folder":str(location) if location.is_dir() else None}
 
     def pause(self, collection):
         with self.lock:
@@ -110,7 +112,7 @@ class DownloadPilot:
             (directory / ("pause-" + uuid.UUID(token).hex)).touch()
         return self.status(collection)
 
-    def start(self, job, roots, collection, url, archives, *, whole_thread=False, no_archive=False, catalog=None):
+    def start(self, job, roots, collection, url, archives, *, whole_thread=False, no_archive=False, catalog=None, recovery=None):
         ig_user = instagram.account(url)
         if ig_user:
             url = instagram.profile(ig_user)
@@ -136,6 +138,8 @@ class DownloadPilot:
             self.message[collection] = "Downloading thread…" if whole_thread else "Checking one post and up to three media items…"
             if ig_user:
                 self.message[collection] = "Downloading Instagram posts and reels…" if whole_thread else "Testing one post item and one reel…"
+            if recovery:
+                self.message[collection] = f"Recovering {len(recovery['items'])} selected files…"
         def work():
             message = "The source pilot stopped before completion."
             try:
@@ -159,14 +163,19 @@ class DownloadPilot:
                             "--state",str(self.directory(collection)),"--collection",collection,"--install",str(install),url]
                     if token:
                         args.extend(["--token",token])
-                result = subprocess.run(args, input=json.dumps(states), text=True, stdout=subprocess.DEVNULL,
-                                        stderr=subprocess.DEVNULL, timeout=None if whole_thread or ig_user else 300,
+                if recovery:
+                    args=[sys.executable if ig_user else str(python),'-B',str(Path(__file__).with_name('download_recovery.py')),
+                          str(queue.directory),collection,str(install)]
+                result = subprocess.run(args, input=json.dumps(recovery or states), text=True, stdout=subprocess.DEVNULL,
+                                        stderr=subprocess.DEVNULL, timeout=None if whole_thread or ig_user or recovery else 300,
                                         creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
                 message = "Source pilot finished." if result.returncode == 0 else "Source pilot stopped. Check the forum session and FFmpeg installation."
                 if whole_thread:
                     message = "" if result.returncode == 0 else "Download stopped. Check the forum session, available disk space and FFmpeg before resuming."
                 if ig_user:
                     message = "Instagram check finished. See the item outcomes below." if result.returncode == 0 else "Instagram stopped. Check the target owner, Instagram session, available disk space and FFmpeg before retrying."
+                if recovery:
+                    message = "Selected recovery finished." if result.returncode==0 else "Some selected files still need review. Check the source results and recent attempts."
             except (OSError, subprocess.TimeoutExpired):
                 message = "The source pilot could not finish. Completed files remain in the intake."
             finally:

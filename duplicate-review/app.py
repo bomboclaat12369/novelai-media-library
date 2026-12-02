@@ -65,6 +65,7 @@ def make_server(engine, port=0, token=None):
     import archive_post_review
     import download_source_preview as source_preview
     import download_stream_review as stream_review
+    import download_recovery
     from download_queue import DownloadQueue
     from download_intake import ArchiveInventory, reconcile_archive
     archive_view = None
@@ -379,6 +380,22 @@ def make_server(engine, port=0, token=None):
                             source_preview.sync_archive_results(queue.directory,recent['token'],evidence,{},
                                                                [s['key'] for s in body['selections']])
                     return self.send(200,stream_review.listing(queue,body.get('offset',0)))
+                if path in ('/api/organizer/recovery-exclusions','/api/organizer/recovery-restore'):
+                    queue=DownloadQueue(stream_directory(body.get('job')))
+                    if path.endswith('-restore'):
+                        download_recovery.restore(queue,body.get('key'))
+                    return self.send(200,download_recovery.exclusions(queue,body.get('offset',0)))
+                if path in ('/api/organizer/download-recover','/api/organizer/recovery-exclude'):
+                    with download_preview_lock, bulk.lock:
+                        view=current_review(body['job'],body['snapshot'])
+                        recovery=download_recovery.plan(view,body['token'],body.get('keys'))
+                        current=bulk.current
+                        if path.endswith('-exclude'):
+                            download_recovery.exclude(DownloadQueue(view.directory),recovery)
+                            return self.send(200,downloads.status(str(current.get('collection_id') or view.job)))
+                        result=downloads.start(view.job,view.inventory.roots,str(current.get('collection_id') or view.job),
+                                               recovery['source'],list(view.archives),catalog=current.get('source_catalog'),recovery=recovery)
+                    return self.send(200,result)
                 if path in ('/api/organizer/archive-review-open','/api/organizer/archive-review-confirm'):
                     view = current_review(body['job'],body['snapshot'])
                     post = body['post']

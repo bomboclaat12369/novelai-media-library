@@ -114,14 +114,15 @@ def register(q,row,archive):
                    tuple(row[k] for k in ('user','post','media','num','date','ext')))
 
 
-def save_post(q,install,rows,transfer):
+def save_post(q,install,rows,transfer,*,recover=False):
     if not rows:
         return
     outcomes = []
     pending = []
     for row in rows:
         state = q.stored(row['key'])
-        if state in ('queued','failed'):
+        eligible = (state=='recovery' and q.recovery_allowed(row['key'])) if recover else state in ('queued','failed')
+        if eligible:
             pending.append(row)
         else:
             outcomes.append({'key':row['key'],'position':row['num'],'status':'reused' if state=='complete' else state})
@@ -147,7 +148,7 @@ def save_post(q,install,rows,transfer):
                     part.rename(scratch/part.name)
                 return path.rename(scratch/path.name)
             try:
-                result = q.receive(row['key'],staged,validate_media)
+                result = q.receive(row['key'],staged,validate_media,recover=recover)
             except Exception as error:
                 stop_on_storage_error(error)
                 result = getattr(error,'queue_status','failed')
@@ -159,6 +160,7 @@ def save_post(q,install,rows,transfer):
             q.record_attempt(rows[0]['url'],outcomes)
             raise ValueError('Instagram transfer stopped. Check the session before resuming.')
     q.record_attempt(rows[0]['url'],outcomes)
+    return outcomes
 
 
 def run(q,install,user,archive,token=None,listing=discover,transfer=transfer_post):

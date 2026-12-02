@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "id": "workbench-video-audio-review-2.0.77",
+  "id": "workbench-selected-archive-recovery-2.0.78",
   "components": [
     "workbench"
   ],
   "publish": true,
-  "workbench_notes": "Review downloaded videos without audio in Downloads. Play the saved clip and accept selected videos as silent. Workbench checks for a matching DASH audio file first and combines verified pairs without re-encoding."
+  "workbench_notes": "Recover selected missing archive files from their source posts without starting a full download. Use Don’t recover for deliberately removed files. Restore excluded IDs to review from Downloads whenever you want."
 }

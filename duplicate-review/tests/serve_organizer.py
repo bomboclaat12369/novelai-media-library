@@ -104,7 +104,7 @@ with tempfile.TemporaryDirectory() as temp:
         with sqlite3.connect(archive) as extra:
             extra.execute("INSERT INTO archive VALUES ('imagepondscene')")
             extra.execute("INSERT INTO archive VALUES ('imagepondwave')")
-            extra.executemany("INSERT INTO archive VALUES (?)",[('pixhost314',),('pixhost315',)])
+            extra.executemany("INSERT INTO archive VALUES (?)",[('pixhost314',),('pixhost315',),('goonboxMissing2',)])
         extra.close()
         artwork(10).save(held / 'Scene_hG69Ef3a.jpg')
         other=held.parent/'Post 2'
@@ -155,18 +155,44 @@ with tempfile.TemporaryDirectory() as temp:
         report_db.close()
         real_start = source_preview.start
         def start_preview(directory,url,states,located,install):
-            if url != 'https://forums.socialmediagirls.com/posts/2640710/':
+            recovery_url='https://forums.socialmediagirls.com/posts/2640711/'
+            if url not in ('https://forums.socialmediagirls.com/posts/2640710/',recovery_url):
                 return real_start(directory,url,states,located,install)
             evidence = source_preview.Evidence(directory,states,located)
             with sqlite3.connect(folder/'report.sqlite3') as listing:
-                source_preview.initialize(listing,'linked-preview',url)
-                for pos,n in enumerate((314,315),1):
-                    source_preview.record(listing,dict(post=url,key=f'pixhost{n}',name=f'IMG_{n:04}.jpg',position=pos),evidence)
+                source_preview.initialize(listing,'linked-preview-'+url.split('/')[-2],url)
+                pairs=[('goonboxMissing','Lost one.png'),('goonboxMissing2','Lost two.png')] if url==recovery_url else [
+                    (f'pixhost{n}',f'IMG_{n:04}.jpg') for n in (314,315)]
+                for pos,(key,name) in enumerate(pairs,1):
+                    source_preview.record(listing,dict(post=url,key=key,name=name,position=pos),evidence)
                 source_preview.record(listing,dict(post=url,complete_names=True),evidence)
                 listing.execute("UPDATE run SET phase='finished'")
             listing.close()
             return source_preview.read_report(folder)
         source_preview.start = start_preview
+        from download_pilot import DownloadPilot
+        import download_recovery
+        real_download=DownloadPilot.start
+        def fixture_download(pilot,job,roots,collection,url,archives,**options):
+            recovery=options.get('recovery')
+            if not recovery:
+                return real_download(pilot,job,roots,collection,url,archives,**options)
+            def forum(q,post,states,cookies,limit,*,thread,recovery_keys):
+                outcomes=[]
+                for key in recovery_keys:
+                    q.observe(key,post_url=post,post_id='2640711',post_date=None,position=1,child='[]',
+                              source_url=post,initial=states[key])
+                    def transfer(s):
+                        path=s/'recovered.png'
+                        artwork(89).save(path)
+                        return path
+                    status=q.receive(key,transfer,lambda path:'.png',recover=True)
+                    outcomes.append(dict(key=key,status=status))
+                q.record_attempt(post,outcomes)
+                return outcomes
+            download_recovery.execute(DownloadQueue(pilot.directory(collection)),Path(temp),recovery,forum=forum)
+            return pilot.status(collection)
+        DownloadPilot.start=fixture_download
     if '--source-post' in sys.argv:
         from test_source_navigation import browser_inventory
         info=browser_inventory(bulk,org,ids)

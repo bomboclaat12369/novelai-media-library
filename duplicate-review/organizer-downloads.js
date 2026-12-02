@@ -110,6 +110,59 @@
   previewCategory.setAttribute('aria-label','Source preview results');
   const groups={new:'New to your archives and intake',known:'Already accounted for',review:'Needs review',issues:'Listing issues'};
   for (const [key,label] of Object.entries(groups)) previewCategory.add(new Option(label,key));
+  const recoveryOption=new Option('Available for recovery','recovery');
+  previewCategory.add(recoveryOption);
+  const recoverySelection=new Set();
+  let recovering=false,workerRunning=false;
+  async function decideRecovery(excludeFiles) {
+    if(recovering || !recoverySelection.size || !report?.snapshot)return;
+    const requested=job;
+    recovering=true;
+    recover.disabled=exclude.disabled=true;
+    try {
+      const state=await api(excludeFiles?'recovery-exclude':'download-recover',{job,snapshot:report.snapshot,token:sourceReport.token,keys:[...recoverySelection]});
+      if(job===requested){recoverySelection.clear();present(state);loadSourceReport();}
+    } catch(e){if(job===requested)progress.textContent=e.message;}
+    finally {recovering=false;recover.disabled=exclude.disabled=!recoverySelection.size || workerRunning;}
+  }
+  const recover=button('Recover selected files',()=>decideRecovery(false),'primary');
+  const exclude=button('Don’t recover selected',()=>decideRecovery(true));
+  recover.hidden=exclude.hidden=true;
+  const excludedPanel=el('dialog');
+  excludedPanel.setAttribute('aria-label','Excluded from recovery');
+  excludedPanel.style.cssText='width:min(720px,93vw);max-height:80vh;overflow:auto';
+  const excludedRows=el('div'),excludedStatus=el('p');
+  let excludedOffset=0;
+  const excludedPrev=button('Previous files',()=>showExcluded(excludedOffset-40));
+  const excludedNext=button('Next files',()=>showExcluded(excludedOffset+40));
+  excludedPanel.append(el('h2','Excluded from recovery'),excludedStatus,excludedPrev,excludedNext,
+    button('Close',()=>excludedPanel.close()),excludedRows);
+  document.body.append(excludedPanel);
+  const excludedList=button('Excluded from recovery',()=>{
+    excludedPanel.showModal();
+    showExcluded(0);
+  });
+  excludedList.hidden=true;
+  controls.insertBefore(excludedList,close);
+  async function showExcluded(offset,key) {
+    excludedPanel.inert=true;
+    try {
+      const result=await api(key?'recovery-restore':'recovery-exclusions',{job,key,offset});
+      excludedOffset=result.offset;
+      excludedRows.replaceChildren();
+      excludedPrev.disabled=!excludedOffset;
+      excludedNext.disabled=excludedOffset+result.items.length>=result.total;
+      excludedStatus.textContent=result.total+' excluded. Restoring a file makes it eligible for review again.';
+      for(const item of result.items){
+        const row=el('section',undefined,'match');
+        row.append(el('strong',item.name),el('span',item.key+' · '+item.post),
+          button('Restore to review',()=>showExcluded(excludedOffset,item.key)));
+        excludedRows.append(row);
+      }
+      if(key){refreshDownloads();if(sourceReport)loadSourceReport();}
+    } catch(e){excludedStatus.textContent=e.message;}
+    finally {excludedPanel.inert=false;}
+  }
   const previous=button('Previous results',()=>{previewOffset=Math.max(0,previewOffset-40);loadSourceReport();});
   const next=button('Next results',()=>{previewOffset+=40;loadSourceReport();});
   const stopPreview=button('Stop preview',()=>loadSourceReport('stop'));
@@ -117,7 +170,7 @@
   reviewSource.hidden=true;
   const previewRows=el('div');
   const previewControls=el('div',undefined,'row');
-  previewControls.append(reviewSource,previewCategory,previous,next,stopPreview);
+  previewControls.append(reviewSource,previewCategory,recover,exclude,previous,next,stopPreview);
   previewPanel.append(previewHeading,previewSummary,previewControls,previewRows);
   previewPanel.hidden=true;
   let previewTimer, previewSeq=0, previewOffset=0, sourceReport;
@@ -137,19 +190,36 @@
       previewPanel.hidden=!r;
       previewSource.disabled=r?.phase==='running';
       if (!r) return;
+      recoverySelection.clear();
+      recover.hidden=exclude.hidden=r.category!=='recovery';
+      recover.disabled=exclude.disabled=true;
+      recoveryOption.textContent='Available for recovery ('+r.recovery_count+')';
       previewHeading.textContent='Source preview · '+r.source;
       const phase={running:'Checking source…',finished:'Preview complete',partial:'Incomplete preview',
         stopped:'Preview stopped',interrupted:'Preview interrupted'}[r.phase];
       previewSummary.textContent=[phase,r.posts+' posts',...Object.entries(groups).map(([k,v])=>(r.counts[k]||0)+' '+v.toLowerCase()),r.note].filter(Boolean).join(' · ');
-      for (const option of previewCategory.options) option.textContent=groups[option.value]+' ('+(r.counts[option.value]||0)+')';
+      for (const option of previewCategory.options) if(option!==recoveryOption) option.textContent=groups[option.value]+' ('+(r.counts[option.value]||0)+')';
       previous.disabled=!previewOffset;
-      next.disabled=previewOffset+r.rows.length>=(r.counts[r.category]||0);
+      next.disabled=previewOffset+r.rows.length>=(r.category==='recovery'?r.recovery_count:r.counts[r.category]||0);
       stopPreview.hidden=r.phase!=='running';
       stopPreview.disabled=action==='stop' || r.stopping;
       previewRows.replaceChildren();
+      const missing=(r.category==='recovery' && report?.snapshot) ?
+        new Set(report.rows.filter(row=>row.status==='unlocated' && !row.candidates?.length).map(row=>row.key)) : null;
+      if(r.category==='recovery' && !report?.snapshot)previewRows.append(el('p','Preview this collection’s archives to choose files for recovery.'));
       for (const row of r.rows) {
         const entry=el('div',undefined,'match');
         entry.style.cssText='display:block;overflow-wrap:anywhere';
+        if(missing?.has(row.id) && r.phase!=='running'){
+          const check=el('input');
+          check.type='checkbox';
+          check.setAttribute('aria-label','Recover '+(row.name || row.id));
+          check.onchange=()=>{
+            if(check.checked)recoverySelection.add(row.id);else recoverySelection.delete(row.id);
+            recover.disabled=exclude.disabled=recovering || workerRunning || !recoverySelection.size;
+          };
+          entry.append(check);
+        }
         const post=el('a',row.post);
         post.href=row.post;post.target='_blank';post.rel='noopener noreferrer';
         entry.append(el('strong',row.name || row.source || row.id),el('div',[row.reason,row.id,row.day,row.position && 'Position '+row.position,
@@ -178,6 +248,12 @@
   let timer;
   function present(state) {
     clearTimeout(timer);
+    const completed=workerRunning && !state.running;
+    workerRunning=state.running;
+    recover.disabled=exclude.disabled=recovering || workerRunning || !recoverySelection.size;
+    excludedList.hidden=!state.excluded_count;
+    excludedList.textContent='Excluded from recovery ('+(state.excluded_count || 0)+')';
+    if(completed && sourceReport && dialog.open)loadSourceReport();
     reviewVideos.hidden = !state.held_videos;
     reviewVideos.textContent = 'Review videos without audio ('+(state.held_videos || 0)+')';
     progress.textContent = state.message;
@@ -201,7 +277,8 @@
     const states = {complete:'Saved to intake', reused:'Already verified', failed:'Failed',
       quarantined:'In quarantine', located:'Located by archive ID', recovery:'Review for recovery',
       archive_review:'Archive entry needs review', unsupported:'Unsupported source', review_streams:'Review video without audio',
-      limited:'More items remain beyond the pilot limit'};
+      protected:'Skipped because a prior file or decision was found',excluded:'Excluded from recovery',
+      check_file:'Inspect archived file',limited:'More items remain beyond the pilot limit'};
     for (const attempt of state.attempts) {
       recent.append(el('strong', attempt.post));
       for (const item of attempt.outcomes) recent.append(el('p',
@@ -233,6 +310,8 @@
   function archivePaths() { return paths.value.split(/\r?\n/).map(s => s.trim()).filter(Boolean); }
   function clear() {
     report = null;
+    recoverySelection.clear();
+    recover.hidden=exclude.hidden=true;
     reviewSource.hidden = true;
     reviewPost.hidden = true;
     run.disabled = true;

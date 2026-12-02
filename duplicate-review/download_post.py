@@ -123,7 +123,7 @@ def configure_gallery_logging():
     output.initialize_logging(logging.CRITICAL)
 
 
-def run_post(queue, url, archived, cookies, max_items=50, *, thread=None, should_pause=None, list_only=False):
+def run_post(queue, url, archived, cookies, max_items=50, *, thread=None, should_pause=None, list_only=False, recovery_keys=None):
     configure_gallery_logging()
     from gallery_dl import config, extractor, formatter, job
     from gallery_dl.extractor.common import Message
@@ -195,6 +195,12 @@ def run_post(queue, url, archived, cookies, max_items=50, *, thread=None, should
                     continue
                 metadata = {**meta, "category":extr.category, "subcategory":extr.subcategory}
                 key = extr.category + formatter.parse(extr.archive_fmt).format_map(metadata)
+                if recovery_keys is not None:
+                    if key not in recovery_keys:
+                        continue
+                    if not queue.recovery_allowed(key):
+                        outcomes.append({"key":key,"position":position,"status":"protected"})
+                        continue
                 subpos = child + ((child_index,) if context is not None else ())
                 name = ".".join(str(metadata.get(k) or "") for k in ("filename","extension"))
                 if list_only:
@@ -226,7 +232,10 @@ def run_post(queue, url, archived, cookies, max_items=50, *, thread=None, should
                     return staged
                 try:
                     before = queue.stored(key)
-                    status = queue.receive(key, transfer, validate_media) if before in ("queued", "failed") else before
+                    if recovery_keys is not None:
+                        status = queue.receive(key,transfer,validate_media,recover=True)
+                    else:
+                        status = queue.receive(key, transfer, validate_media) if before in ("queued", "failed") else before
                     outcomes.append({"key":key, "position":position, "child":subpos, "status":"reused" if before=="complete" else status})
                 except Exception as error:
                     stop_on_storage_error(error)
