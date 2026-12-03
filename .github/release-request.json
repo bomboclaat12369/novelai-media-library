@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "id": "workbench-thread-image-queue-2.0.89",
+  "id": "workbench-resume-download-2.0.90",
   "components": [
     "workbench"
   ],
   "publish": true,
-  "workbench_notes": "Forum downloads save available images across posts during ImagePond waits, preserve original post positions and resume queued links. The main progress counter shows identified images remaining, separating saved, skipped and attention-needed images from post discovery."
+  "workbench_notes": "Resume uses each source’s saved archive selection and refreshes missing archive evidence automatically, including after a Workbench update. A source explicitly started without an archive remembers that choice."
 }

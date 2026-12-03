@@ -45,6 +45,12 @@ class DownloadPilot:
     def directory(self, collection):
         return intake_directory(self.state, collection)
 
+    @staticmethod
+    def save_resume_archives(db, url, archives):
+        db.execute("""CREATE TABLE IF NOT EXISTS download_resume_archives(
+            url TEXT PRIMARY KEY, archives TEXT NOT NULL)""")
+        db.execute("INSERT OR REPLACE INTO download_resume_archives VALUES(?,?)",(url,json.dumps(archives)))
+
     def archive_evidence(self, job, roots, archives, no_archive):
         if no_archive is True and archives == []:
             return {}, []
@@ -84,6 +90,11 @@ class DownloadPilot:
                 if db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='recovery_exclusions'").fetchone():
                     excluded_count, = db.execute("SELECT COUNT(*) FROM recovery_exclusions WHERE excluded=1").fetchone()
                 threads = thread_status(db) + instagram.statuses(db)
+                if db.execute("SELECT 1 FROM sqlite_schema WHERE name='download_resume_archives'").fetchone():
+                    saved = dict(db.execute("SELECT url,archives FROM download_resume_archives"))
+                    for thread in threads:
+                        if thread["url"] in saved:
+                            thread["resume_archives"] = json.loads(saved[thread["url"]])
                 if db.execute("SELECT 1 FROM sqlite_schema WHERE name='attempts'").fetchone():
                     for url, stamp, raw in db.execute("SELECT post_url,happened,outcomes FROM attempts ORDER BY id DESC LIMIT 5"):
                         rows = json.loads(raw)
@@ -162,6 +173,8 @@ class DownloadPilot:
                     keepers.update({c["path"]:c["sha"] for c in item.get("copies", []) if not c["quarantine"]})
                 queue.index_keepers((digest, path) for path, digest in keepers.items())
                 with closing(queue.connect()) as db, db:
+                    if whole_thread:
+                        self.save_resume_archives(db,url,archives)
                     db.executemany("INSERT OR REPLACE INTO archive_locations VALUES(?,?,?)",
                                    ((key, path, keepers[path]) for key, path in located if path in keepers))
                 args = [str(python), "-B", str(Path(__file__).with_name("download_post.py")), "--state",

@@ -32,6 +32,7 @@
       const result = await api('pick-archive', {});
       if (result.path) {
         noArchive.checked = false;
+        archiveEdited=true;
         paths.value = [...new Set([...archivePaths(), result.path])].join('\n');
         clear();
       }
@@ -90,18 +91,62 @@
       if (requested === job) present(state);
     } catch (e) { if (requested === job) progress.textContent = e.message; }
   });
-  async function startThread(url) {
-    if (!archivesReady()) return;
-    const requested = job;
+  let startingJob, archiveEdited=false;
+  async function startThread(url, resumeRun) {
+    if (startingJob === job) return;
+    if (resumeRun && Array.isArray(resumeRun.resume_archives) && !archiveEdited) {
+      const saved = resumeRun.resume_archives;
+      if (JSON.stringify(archivePaths()) !== JSON.stringify(saved)) clear();
+      paths.value = saved.join('\n');
+      noArchive.checked = saved.length===0;
+    }
+    if ((!resumeRun || !archivePaths().length) && !archivesReady()) {
+      if (resumeRun) progress.textContent='This older download has no saved archive choice. Choose its archive below, then click Resume again.';
+      return;
+    }
+    const requested = startingJob = job;
     download.disabled = true;
     try {
-      const state = await api('download-thread', {job,url,archives:archivePaths(),no_archive:noArchive.checked});
+      const archives = archivePaths();
+      const no_archive = noArchive.checked;
+      const stillCurrent = () => job===requested && data?.job===requested && dialog.open &&
+        noArchive.checked===no_archive && JSON.stringify(archivePaths())===JSON.stringify(archives);
+      async function recheck() {
+        progress.textContent='Checking the saved archive before resuming…';
+        await preview(true);
+        if (!stillCurrent()) return false;
+        if (!report || report.issues.length) {
+          archivePanel.open=true;
+          progress.textContent=status.textContent;
+          return false;
+        }
+        return true;
+      }
+      const needsCheck = resumeRun && !no_archive && (!report || report.issues.length);
+      if (needsCheck && !await recheck()) return;
+      const start = () => api('download-thread',{job:requested,url,archives,no_archive});
+      progress.textContent=resumeRun?'Resuming download…':'Starting download…';
+      let state;
+      try { state=await start(); }
+      catch (e) {
+        // The service may have restarted while this tab kept its preview.
+        if (!resumeRun || no_archive || needsCheck || !stillCurrent() ||
+            !e.message.includes('Preview this collection')) throw e;
+        if (!await recheck()) return;
+        state=await start();
+      }
       if (requested === job) {
         progress.textContent='';
+        archiveEdited=false;
         pilot.open=archivePanel.open=false;
         present(state);
       }
-    } catch (e) { if (requested === job) { progress.textContent = e.message; download.disabled = false; } }
+    } catch (e) {
+      if (requested===job) progress.textContent=e.message;
+    } finally {
+      if (startingJob===requested) startingJob=undefined;
+      if (requested===job) download.disabled=workerRunning;
+    }
   }
   const progress = el('p', '', 'muted');
   progress.setAttribute('role', 'status');
@@ -344,7 +389,7 @@
     return box;
   }
   function resume(thread) {
-    return button(thread.phase==='finished' ? 'Retry failed items' : (thread.instagram?'Resume profile':'Resume thread'),()=>startThread(thread.url));
+    return button(thread.phase==='finished' ? 'Retry failed items' : (thread.instagram?'Resume profile':'Resume thread'),()=>startThread(thread.url,thread));
   }
   let dashboardKey, activityKey;
   function dashboard(state) {
@@ -517,6 +562,7 @@
     dashboardKey=undefined;
     if (job !== data.job) {
       job = data.job;
+      archiveEdited=false;
       clear();
       paths.value = localStorage.getItem('download-archives-'+job) || '';
       noArchive.checked = false;
@@ -538,7 +584,7 @@
     refreshDownloads();
     loadSourceReport();
   }
-  async function preview() {
+  async function preview(resuming=false) {
     const archives = archivePaths();
     if (!archives.length) { paths.focus(); return; }
     const requested = job;
@@ -550,7 +596,7 @@
       if (requested !== job || requested !== data?.job || noArchive.checked ||
           JSON.stringify(archives)!==JSON.stringify(archivePaths())) return;
       localStorage.setItem('download-archives-'+job, paths.value);
-      refreshDownloads();
+      if (resuming!==true) refreshDownloads();
       showReport(result);
       if (result.source_token) loadSourceReport();
     } catch (e) { if (requested === job) status.textContent = e.message; }
@@ -602,7 +648,7 @@
     more.hidden = visible >= filtered.length;
   }
   filter.onchange = choose;
-  paths.oninput = () => { noArchive.checked = false; clear(); };
-  noArchive.onchange = () => { if (noArchive.checked) { paths.value=''; clear(); } refreshDownloads(); };
+  paths.oninput = () => { archiveEdited=true; noArchive.checked = false; clear(); };
+  noArchive.onchange = () => { archiveEdited=true; if (noArchive.checked) { paths.value=''; clear(); } refreshDownloads(); };
   clear();
 })();

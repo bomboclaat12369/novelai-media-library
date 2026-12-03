@@ -139,9 +139,27 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES + '/pl
         page:4,next_page:5,phase:'running',posts:60,checked:8,failed:47,current_post:{id:'456',position:1,links_left:2,records:0}}],
       attempts:[{post:'https://forums.socialmediagirls.com/posts/123/',count:1,counts:{failed:1},
         outcomes:[{position:1,status:'failed',key:'fixture123',error:'Media host: HTTP 404'}]}]};
-    await page.route('**/api/organizer/download-status',r=>r.fulfill({json:active}));
+    let paused=true;
+    const starts=[];
+    await page.route('**/api/organizer/download-status',r=>r.fulfill({json:paused?
+      {...active,running:false,can_pause:false,threads:[{...active.threads[0],phase:'paused',resume_archives:[info.archive]}]}:active}));
+    await page.route('**/api/organizer/download-thread',r=>{
+      starts.push(r.request().postDataJSON());
+      paused=false;
+      return r.fulfill({json:active});
+    });
+    await page.evaluate(()=>Object.keys(localStorage).filter(k=>k.startsWith('download-archives-')).forEach(k=>localStorage.removeItem(k)));
+    await page.reload();
     await page.getByRole('button',{name:'Downloads…',exact:true}).click();
     const panel=page.locator('.dl-hero');
+    const scansBeforeResume=additionalScans;
+    await panel.getByRole('button',{name:'Resume thread',exact:true}).click();
+    await panel.getByRole('button',{name:'Pause download',exact:true}).waitFor();
+    assert.equal(additionalScans,scansBeforeResume+1);
+    assert.equal(starts.length,1);
+    assert.equal(starts[0].url,active.threads[0].url);
+    assert.deepEqual(starts[0].archives,[info.archive]);
+    assert.equal(starts[0].no_archive,false);
     await panel.getByText(/20 identified images · 55 of 60 discovered posts processed · 3 source links to check/).waitFor();
     const remaining = panel.locator('.dl-metric').filter({hasText:'Images remaining'}).locator('b');
     assert.equal(await remaining.textContent(),'9');

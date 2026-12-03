@@ -97,6 +97,23 @@ class ThreadCheckpointTests(unittest.TestCase):
                     dict(found=2,remaining=0,saved=2,skipped=0,attention=0,pending_sources=0))
                 self.assertEqual(db.execute("SELECT count(*) FROM occurrences WHERE media_key='shared.png'").fetchone(),(2,))
 
+    def test_archive_choice_survives_restart_and_is_scoped_to_source_and_collection(self):
+        from download_pilot import DownloadPilot
+        with tempfile.TemporaryDirectory() as root:
+            pilot = DownloadPilot(root)
+            for collection in ("first","second"):
+                queue = DownloadQueue(pilot.directory(collection))
+                for source in (URL,URL.replace("123","456")):
+                    index=ThreadIndex(queue,source)
+                    index.download("fixture",lambda u,p:(["11"],None),lambda p:[{"status":"paused"}],lambda:False)
+            with closing(DownloadQueue(pilot.directory("first")).connect()) as db, db:
+                pilot.save_resume_archives(db, URL, ["combined.sqlite3"])
+                pilot.save_resume_archives(db, URL.replace("123","456"), [])
+            reopened=DownloadPilot(root)
+            self.assertEqual({r["url"]:r["resume_archives"] for r in reopened.status("first")["threads"]},
+                             {URL:["combined.sqlite3"], URL.replace("123","456"):[]})
+            self.assertTrue(all("resume_archives" not in r for r in reopened.status("second")["threads"]))
+
     def test_interrupted_storage_does_not_mark_post_checked(self):
         with tempfile.TemporaryDirectory() as root:
             queue = DownloadQueue(root)
