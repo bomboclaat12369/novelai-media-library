@@ -144,11 +144,32 @@ def imagepond_original_key(url):
     return f"directlinkmedia.imagepond.net/{stem}.{extension.lower()}"
 
 
+def can_check_locally(db, key, archives):
+    if key in archives:
+        return True
+    row = db.execute("SELECT status FROM media WHERE media_key=?",(key,)).fetchone()
+    return bool(row and row[0] in ("complete","recovery","review_streams","quarantined"))
+
+
 def local_file_link(queue, db, post, link, archives, thread, *, redirect=None):
     """Resolve an individual provider file from the archive or a recorded source identity."""
     target = link["target"]
     if link["direct"]:
-        return None
+        # Older checkpoints stored the exact gallery-dl key only for recognized photos.
+        key = link.get("media_key") or link.get("image_key")
+        if not key or not key.startswith("socialmediagirlsforum") or not can_check_locally(db,key,archives):
+            return None
+        meta = link["meta"]
+        post_url = f"https://forums.socialmediagirls.com/posts/{post}/"
+        name = ".".join(str(meta.get(k) or "") for k in ("filename","extension"))
+        queue.observe_in(db,key,post_url=post_url,post_id=post,post_date=meta["post"].get("date"),
+                         position=link["position"],child="[]",source_url=public_source(target),
+                         initial=archives.get(key,"queued"),original_name=name,entry_url=thread)
+        status = queue.stored_in(db,key)
+        if status in ("queued","failed"):
+            return None
+        return {"status":"reused" if status=="complete" else status,"key":key,"position":link["position"],"child":[],
+                "local_match":"Matched recorded forum file ID locally"}
     pond = re.fullmatch(r"https://(?:www\.)?imagepond\.net/(?:i|img|image|video)/([A-Za-z0-9_.~-]+)/?",target)
     pix = re.fullmatch(r"https://(?:www\.)?pixhost\.(?:cc|to|org)/show/\d+/(\d+)_[^/?#]+",target)
     original = imagepond_original_key(target)
@@ -173,8 +194,7 @@ def local_file_link(queue, db, post, link, archives, thread, *, redirect=None):
         key = canonical
     if not key or not key.startswith(provider) or (key!=direct_key and direct_key in archives):
         return None
-    existing = db.execute("SELECT status FROM media WHERE media_key=?",(key,)).fetchone()
-    if key not in archives and (not existing or existing[0] not in ("complete","recovery","review_streams","quarantined")):
+    if not can_check_locally(db,key,archives):
         return None
     # File availability and user decisions are independent of the URL match.
     name = link.get("original_name")
@@ -376,6 +396,8 @@ def run_post(queue, url, archived, cookies, max_items=50, *, thread=None, should
                 outcomes.append({"status":"listed","position":position,"target":target,"source":public_source(target),
                                  "direct":kind == Message.Url,"meta":fields,"image_key":key if picture else None,
                                  "original_name":embeds.original(key)[0] if embeds and key else None})
+                if kind == Message.Url:
+                    outcomes[-1]["media_key"] = key
                 if target != original_link:
                     outcomes[-1]["forum_link"] = original_link
                 if IMAGEPOND_PLAYER.fullmatch(target) or linked_media_category(target):
@@ -438,7 +460,7 @@ def run_post(queue, url, archived, cookies, max_items=50, *, thread=None, should
                     outcomes.append({"key":key,"position":position,"child":subpos,"name":name,"date":when})
                     continue
                 queue.observe(key, post_url=url, post_id=post_id, post_date=when, position=position,
-                              child=json.dumps(subpos), source_url=source_url, initial=archived.get(key, "queued"),
+                              child=json.dumps(subpos), source_url=source_url if context else public_source(target), initial=archived.get(key, "queued"),
                               original_name=name,
                               entry_url=entry_url)
                 stage = "Checking saved file"

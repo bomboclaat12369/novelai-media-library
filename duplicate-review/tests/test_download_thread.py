@@ -149,6 +149,38 @@ class ThreadCheckpointTests(unittest.TestCase):
                 self.assertEqual(db.execute("SELECT json_extract(message,'$.forum_link') FROM thread_links "
                     "WHERE position=1").fetchone(),(wrapped,))
 
+    def test_inline_forum_files_resolve_during_cooldown_with_original_positions(self):
+        from download_post import local_file_link
+        from imagepond_pacing import ImagePondPacing
+        from thread_images import POST_BASE
+        with tempfile.TemporaryDirectory() as root:
+            q = DownloadQueue(Path(root)/"intake")
+            gate = ImagePondPacing(q.directory)
+            gate.limited("120")
+            post = "11"
+            post_url = POST_BASE+post+"/"
+            keys = ["socialmediagirlsforum11/a","socialmediagirlsforum11/b"]
+            q.observe(keys[0],post_url=post_url,post_id=post,post_date="2026-01-02",
+                      position=1,child="[]",source_url=post_url,initial="located")
+            def discover(_):
+                return [dict(status="listed",direct=True,position=i,
+                             target=f"https://media.imagepond.net/media/file.{ext}?token=ephemeral",
+                             source=f"https://media.imagepond.net/media/file.{ext}",
+                             **({"image_key":key} if i==1 else {"media_key":key,"image_key":None}),
+                             meta={"post":{"id":post,"date":"2026-01-02"},"filename":"file","extension":ext})
+                        for i,(key,ext) in enumerate(zip(keys,("jpg","mp4")),1)]
+            def resolve(db,owner,link):
+                return local_file_link(q,db,owner,link,dict(zip(keys,("located","recovery"))),URL)
+            index = ThreadIndex(q,URL)
+            phase = index.download("run",lambda u,p:([post],None),discover,lambda:False,
+                                   transfer=lambda *a:self.fail("Contacted the host"),pacing=gate,resolve_local=resolve)
+            self.assertEqual(phase,"finished")
+            with closing(q.connect()) as db:
+                rows = db.execute("SELECT link_position,child_position,source_url,post_date FROM occurrences ORDER BY link_position").fetchall()
+                self.assertEqual(rows,[(1,"[]","https://media.imagepond.net/media/file.jpg","2026-01-02"),
+                                       (2,"[]","https://media.imagepond.net/media/file.mp4","2026-01-02")])
+                self.assertEqual(thread_status(db)[0]["local_matches"],2)
+
     def test_archive_choice_survives_restart_and_is_scoped_to_source_and_collection(self):
         from download_pilot import DownloadPilot
         with tempfile.TemporaryDirectory() as root:

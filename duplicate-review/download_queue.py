@@ -195,10 +195,14 @@ class DownloadQueue:
                        (initial, key))
         db.execute("INSERT OR IGNORE INTO occurrences VALUES(?,?,?,?,?,?,?)",
                    (post_url, post_id, post_date, position, child, source_url, key))
-        db.execute("INSERT INTO source_details VALUES(?,?,?,?,?,?) "
-                   "ON CONFLICT(post_url,link_position,child_position,media_key) DO UPDATE SET original_name=excluded.original_name "
-                   "WHERE source_details.original_name IS NULL AND excluded.original_name IS NOT NULL",
-                   (post_url, position, child, key, original_name, entry_url or post_url))
+        slot = (post_url,position,child,key)
+        if child == "[]" and source_url != post_url:
+            db.execute("""UPDATE occurrences SET source_url=? WHERE post_url=? AND link_position=? AND child_position=?
+                AND media_key=? AND source_url=post_url""",(source_url,*slot))
+        db.execute("INSERT OR IGNORE INTO source_details VALUES(?,?,?,?,?,?)",(*slot,original_name,entry_url or post_url))
+        if original_name:
+            db.execute("""UPDATE source_details SET original_name=? WHERE post_url=? AND link_position=? AND child_position=?
+                AND media_key=? AND original_name IS NULL""",(original_name,*slot))
 
     def stored(self, key):
         with closing(self.connect()) as db, db:

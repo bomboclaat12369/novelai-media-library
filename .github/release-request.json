@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "id": "workbench-silent-video-staging-2.0.94",
+  "id": "workbench-direct-archive-links-2.0.95",
   "components": [
     "workbench"
   ],
   "publish": true,
-  "workbench_notes": "Send validated silent videos to batch review when gallery-dl uses Windows long paths. On retry, revalidate a retained video that failed during saving without downloading it again."
+  "workbench_notes": "Count archived inline forum media immediately, even while its image host is cooling down. Preserve the direct source URL, original post and link position. Resumes existing photo checkpoints and records direct video IDs for future runs."
 }
