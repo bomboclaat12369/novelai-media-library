@@ -7,7 +7,8 @@ from pathlib import Path
 import re
 from urllib.parse import urljoin
 
-from download_post import FORUM_THREAD, imagepond_original_key
+from download_post import FORUM_THREAD, IMAGEPOND_PLAYER, forum_link_target, imagepond_original_key, linked_media_category, public_source
+from imagepond_pacing import imagepond
 import tracking
 from thread_images import ThreadWork, image_counts
 
@@ -140,6 +141,30 @@ class ThreadIndex:
             if last:
                 db.execute('UPDATE download_threads SET next_page=? WHERE url=?',(last,self.url))
 
+    def revisit_supported_links(self, db):
+        # Keep old outcomes as evidence. Reopen only links for which the installed reader changed.
+        rows = db.execute("""SELECT post,position,message,state,image_key FROM thread_links WHERE url=?
+            AND state IN ('unsupported','failed') AND json_extract(message,'$.linked_reader') IS NULL""",
+                          (self.url,)).fetchall()
+        for post,position,raw,state,image_key in rows:
+            link = json.loads(raw)
+            original = link["target"]
+            target = forum_link_target(original)
+            key = imagepond_original_key(target)
+            cdn = state == "unsupported" and key and not image_key
+            if not (cdn or IMAGEPOND_PLAYER.fullmatch(target) or linked_media_category(target)):
+                continue
+            link.update(target=target,source=public_source(target),linked_reader=1)
+            if key:
+                link["image_key"] = key
+            if target != original:
+                link["forum_link"] = original
+            db.execute("""UPDATE thread_links SET pond=?,source=?,message=?,image_key=?,state='queued'
+                WHERE url=? AND post=? AND position=?""",
+                       (int(imagepond(target)),link["source"],json.dumps(link),link.get("image_key"),self.url,post,position))
+            db.execute("""UPDATE thread_results SET result=CASE WHEN result='failed' THEN 'retry_failed' ELSE 'listed' END
+                WHERE url=? AND post=? AND result IN ('checked','failed')""",(self.url,post))
+
     def checking_link(self, token, post, position, links_left=None):
         with closing(self.queue.connect()) as db, db:
             db.execute("""INSERT OR REPLACE INTO thread_link_progress(url,token,post,position,links_left)
@@ -150,16 +175,7 @@ class ThreadIndex:
         """Resume discovered links and posts. Retry old failures once per completed run."""
         with closing(self.queue.connect()) as db, db:
             self.use_source_preview(db)
-            # Earlier versions marked direct CDN originals unsupported without identifying the photo.
-            unhandled = db.execute("""SELECT post,position,message FROM thread_links WHERE url=? AND state='unsupported'
-                AND image_key IS NULL AND source LIKE 'https://media.imagepond.net/media/%'""",(self.url,)).fetchall()
-            for post,position,message in unhandled:
-                key = imagepond_original_key(json.loads(message)["target"])
-                if key:
-                    db.execute("UPDATE thread_links SET image_key=?,state='queued' WHERE url=? AND post=? AND position=?",
-                               (key,self.url,post,position))
-                    db.execute("""UPDATE thread_results SET result=CASE WHEN result='failed' THEN 'listed_partial' ELSE 'listed' END
-                        WHERE url=? AND post=? AND result IN ('checked','failed')""",(self.url,post))
+            self.revisit_supported_links(db)
             previous = db.execute("SELECT phase FROM thread_runs WHERE url=?", (self.url,)).fetchone()
             if previous == ("finished",):
                 failures=db.execute("UPDATE thread_results SET result='retry_failed' WHERE url=? AND result='failed'",(self.url,)).rowcount

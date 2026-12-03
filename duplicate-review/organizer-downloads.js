@@ -504,7 +504,7 @@
       entry.append(summary);
       for (const item of attempt.outcomes) entry.append(el('p',
         [item.position && 'Position ' + [item.position, ...(item.child || [])].join('.'), item.key || item.source,
-          states[item.status] || item.status, item.local_match, item.reason || item.error].filter(Boolean).join(' · ')));
+          states[item.status] || item.status, item.local_match || item.redirect_match, item.reason || item.error].filter(Boolean).join(' · ')));
       if (attempt.count > attempt.outcomes.length) entry.append(el('p', 'Showing the first '+attempt.outcomes.length+' of '+attempt.count+' outcomes.'));
       recent.append(entry);
     }

@@ -125,6 +125,30 @@ class ThreadCheckpointTests(unittest.TestCase):
                 self.assertEqual(db.execute("SELECT post_id,link_position,media_key FROM occurrences").fetchall(),
                                  [("11",1,key)])
 
+    def test_previous_unsupported_forum_wrapper_reopens_without_replaying_its_neighbors(self):
+        from base64 import urlsafe_b64encode
+        from imagepond_pacing import ImagePondPacing
+        target = "https://turbo.cr/v/oldclip"
+        wrapped = "/goto/link-confirmation?url=" + urlsafe_b64encode(target.encode()).decode()
+        with tempfile.TemporaryDirectory() as root:
+            queue = DownloadQueue(root)
+            index = ThreadIndex(queue,URL)
+            gate = ImagePondPacing(queue.directory)
+            calls = []
+            def discover(post):
+                return [dict(status="listed",target=u,source=u.split("?")[0],direct=False,position=i,
+                             image_key=None,meta={"post":{"id":post}}) for i,u in enumerate((wrapped,"https://unused.invalid/"),1)]
+            def transfer(post,link):
+                calls.append((post,link["position"],link["target"]))
+                return [{"status":"complete" if link["target"]==target else "unsupported"}]
+            for epoch in range(3):
+                self.assertEqual(index.download(str(epoch),lambda u,p:(["11"],None),discover,lambda:False,
+                                               transfer=transfer,pacing=gate),"finished")
+            self.assertEqual(calls,[("11",1,wrapped),("11",2,"https://unused.invalid/"),("11",1,target)])
+            with closing(queue.connect()) as db:
+                self.assertEqual(db.execute("SELECT json_extract(message,'$.forum_link') FROM thread_links "
+                    "WHERE position=1").fetchone(),(wrapped,))
+
     def test_archive_choice_survives_restart_and_is_scoped_to_source_and_collection(self):
         from download_pilot import DownloadPilot
         with tempfile.TemporaryDirectory() as root:

@@ -1,8 +1,10 @@
 """Single-post pilot using the user's existing gallery-dl environment and a private Workbench intake."""
 import argparse
+from contextlib import closing
 import errno
 from datetime import date
 from functools import lru_cache
+from html.parser import HTMLParser
 import json
 from pathlib import Path
 import re
@@ -11,11 +13,12 @@ import subprocess
 import sqlite3
 import sys
 import uuid
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import urljoin, urlsplit, urlunsplit
 
+import tracking
 from download_queue import DownloadQueue, PreparedVideo, single_worker
 from imagepond_pacing import ImagePondPacing, WaitStopped, imagepond
-from archive_post_images import PostImages, imagepond_key
+from archive_post_images import PostImages, forum_link_target, imagepond_key
 from download_failures import failure_fields
 from thread_images import photo_filename
 
@@ -58,6 +61,80 @@ def public_source(url):
     return urlunsplit((parts.scheme, parts.hostname or "", parts.path, "", ""))
 
 
+LINKED_MEDIA_PATHS = {
+    "turbo.cr": ("turbo", r"/(?:v|d|embed|a)/[\w-]+/?"),
+    "gofile.io": ("gofile", r"/d/[\w-]+/?"),
+    "erome.com": ("erome", r"/a/[\w-]+/?"),
+    "cyberdrop.cr": ("cyberdrop", r"/[efa]/[\w-]+/?"),
+}
+
+
+def linked_media_category(url):
+    parsed = urlsplit(url)
+    entry = LINKED_MEDIA_PATHS.get((parsed.hostname or "").removeprefix("www."))
+    if entry and parsed.scheme == "https" and re.fullmatch(entry[1], parsed.path, re.ASCII):
+        return entry[0]
+    return None
+
+
+IMAGEPOND_PLAYER = re.compile(r"https://(?:www\.)?imagepond\.net/videos/([A-Za-z0-9_-]+)/?")
+LINKED_CATEGORIES = {category for category, _ in LINKED_MEDIA_PATHS.values()}
+
+
+class VideoPage(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.video = self.in_title = False
+        self.title = ""
+        self.sources = set()
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "title":
+            self.in_title = True
+        if tag == "video":
+            self.video = True
+        if self.video and tag in ("video", "source"):
+            value = dict(attrs).get("src")
+            if value:
+                self.sources.add(value)
+
+    def handle_data(self, data):
+        if self.in_title:
+            self.title += data
+
+    def handle_endtag(self, tag):
+        if tag == "video":
+            self.video = False
+        elif tag == "title":
+            self.in_title = False
+
+
+def player_items(host, target, identifier):
+    from gallery_dl.extractor.common import Message
+    response = host.request(target)
+    final = IMAGEPOND_PLAYER.fullmatch(response.url)
+    if not final or final[1] != identifier:
+        raise SourceTransferError("The ImagePond video link opened a different page.")
+    page = VideoPage()
+    page.feed(response.text)
+    originals = set()
+    for src in page.sources:
+        media = urljoin(response.url, src)
+        parts = urlsplit(media)
+        if parts.scheme == "https" and parts.netloc == "media.imagepond.net" and parts.path.lower().endswith(".mp4"):
+            originals.add(media)
+    if len(originals) != 1:
+        raise SourceTransferError("The ImagePond player did not identify one original MP4.")
+    media, = originals
+    name = Path(page.title.strip()).name
+    if not name.lower().endswith(".mp4"):
+        name = Path(urlsplit(media).path).name
+    meta = {"id":"videos/"+identifier, "filename":name[:-4], "extension":"mp4",
+            "_http_headers":{"Referer":target}}
+    yield Message.Directory, "", meta
+    yield Message.Url, media, meta
+
+
 def imagepond_original_key(url):
     # These literal file paths map directly to gallery-dl's domain/path/filename archive format.
     match = re.fullmatch(r"https://media\.imagepond\.net/(media/(?:images/)?[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(?i:jpe?g|png|gif|webp|avif))", url)
@@ -67,7 +144,7 @@ def imagepond_original_key(url):
     return f"directlinkmedia.imagepond.net/{stem}.{extension.lower()}"
 
 
-def local_file_link(queue, db, post, link, archives, thread):
+def local_file_link(queue, db, post, link, archives, thread, *, redirect=None):
     """Resolve an individual provider file from the archive or a recorded source identity."""
     target = link["target"]
     if link["direct"]:
@@ -79,6 +156,8 @@ def local_file_link(queue, db, post, link, archives, thread):
         provider, direct_key = "imagepond", imagepond_key(target)
     elif pix:
         provider, direct_key = "pixhost", "pixhost" + pix[1]
+    elif player := IMAGEPOND_PLAYER.fullmatch(target):
+        provider, direct_key = "imagepondvideos/", "imagepondvideos/" + player[1]
     elif original:
         provider, direct_key = "directlinkmedia.imagepond.net/", original
     else:
@@ -87,6 +166,11 @@ def local_file_link(queue, db, post, link, archives, thread):
     if len(prior)>1:
         return None
     key = prior[0][0] if prior else direct_key
+    if redirect:
+        canonical = imagepond_key(redirect[0])
+        if not pond or not canonical or canonical not in archives or (prior and key != canonical):
+            return None
+        key = canonical
     if not key or not key.startswith(provider) or (key!=direct_key and direct_key in archives):
         return None
     existing = db.execute("SELECT status FROM media WHERE media_key=?",(key,)).fetchone()
@@ -107,8 +191,19 @@ def local_file_link(queue, db, post, link, archives, thread):
     status = queue.stored_in(db,key)
     if status in ("failed","queued"):
         return None
-    return {"status":"reused" if status=="complete" else status,"key":key,"position":pos,"child":[1],
-            "local_match":"Matched recorded file URL locally" if prior else "Matched archive ID locally"}
+    outcome = {"status":"reused" if status=="complete" else status,"key":key,"position":pos,"child":[1]}
+    if redirect:
+        tracking.journal().observe(db,"download.provider_redirect",target,
+            {"source":target,"destination":redirect[0],"http_status":redirect[1],"media_key":key})
+        outcome.update(redirect_url=redirect[0],redirect_match="Permanent redirect matched archive ID")
+    else:
+        outcome["local_match"] = "Matched recorded file URL locally" if prior else "Matched archive ID locally"
+    return outcome
+
+
+class ArchivedRedirect(Exception):
+    def __init__(self, outcome):
+        self.outcome = outcome
 
 
 def validate_media(path, *, check_parts=True):
@@ -256,6 +351,9 @@ def run_post(queue, url, archived, cookies, max_items=50, *, thread=None, should
                 position, child, when = int(meta["num"]), (), when
             else:
                 position, child, when = context
+            original_link = target
+            if kind == Message.Queue and extr.category == "socialmediagirlsforum":
+                target = forum_link_target(target)
             if list_links:
                 # Freeze only the root message fields used for archive IDs and transfers.
                 # The extractor reuses its metadata dict and the post HTML can be very large.
@@ -278,6 +376,10 @@ def run_post(queue, url, archived, cookies, max_items=50, *, thread=None, should
                 outcomes.append({"status":"listed","position":position,"target":target,"source":public_source(target),
                                  "direct":kind == Message.Url,"meta":fields,"image_key":key if picture else None,
                                  "original_name":embeds.original(key)[0] if embeds and key else None})
+                if target != original_link:
+                    outcomes[-1]["forum_link"] = original_link
+                if IMAGEPOND_PLAYER.fullmatch(target) or linked_media_category(target):
+                    outcomes[-1]["linked_reader"] = 1
                 continue
             if kind == Message.Queue:
                 if embeds is not None and (key := imagepond_key(target)):
@@ -291,13 +393,18 @@ def run_post(queue, url, archived, cookies, max_items=50, *, thread=None, should
                 safe = public_source(target)
                 sub = extractor.find(target) if urlsplit(target).scheme == "https" else None
                 supported = sub and (sub.category in HOST_CATEGORIES - {"socialmediagirlsforum"} or
-                                     sub.category == "directlink" and imagepond_original_key(target))
+                                     sub.category == "directlink" and imagepond_original_key(target) or
+                                     sub.category == linked_media_category(target))
                 if not supported or safe in ancestors or len(ancestors) >= 6:
                     detail = ("The page links back to an earlier gallery." if safe in ancestors else
                               "The link exceeds the gallery nesting limit." if len(ancestors)>=6 else
                               "Workbench has no supported extractor for this link.")
                     outcomes.append({"status":"unsupported", "source":safe, "position":position,"detail":detail})
                     continue
+                player = IMAGEPOND_PLAYER.fullmatch(target)
+                if player and sub.category == "imagepond" and sub.subcategory == "user":
+                    # Older gallery-dl treats /videos/ID as a username and requests /user/videos/ID.
+                    sub.items = lambda h=sub,t=target,i=player[1]: player_items(h,t,i)
                 subchild = child + ((child_index,) if context is not None else ())
                 child_work = (sub, safe, (position, subchild, when), ancestors | {safe})
                 if extr.category == "socialmediagirlsforum" and pacing and imagepond(safe) and pacing.remaining():
@@ -312,6 +419,13 @@ def run_post(queue, url, archived, cookies, max_items=50, *, thread=None, should
                     continue
                 metadata = {**meta, "category":extr.category, "subcategory":extr.subcategory}
                 key = extr.category + formatter.parse(extr.archive_fmt).format_map(metadata)
+                ext = str(metadata.get("extension") or "").lower()
+                if extr.category in LINKED_CATEGORIES and ext and not (
+                    photo_filename("file."+ext) or ext in {"mp4","m4v","mov","mkv","webm","avi","mpeg","mpg","wmv","ts"}
+                ):
+                    outcomes.append({"status":"unsupported","source":source_url,"position":position,
+                                     "detail":"The linked file is not an image or video supported by Workbench."})
+                    continue
                 if recovery_keys is not None:
                     if key not in recovery_keys:
                         continue
@@ -386,14 +500,38 @@ def run_post(queue, url, archived, cookies, max_items=50, *, thread=None, should
     def visit_child(work, links_left=None):
         if on_link and not work[2][1]:
             on_link(post_id, work[2][0], links_left)
+        host, source, context, _ = work
+        hooks = None
+        if (saved_link and queue and thread and not list_only and recovery_keys is None and
+                host.category == "imagepond" and host.subcategory == "file" and source == saved_link["target"] and not context[1]):
+            host.initialize()
+            def check_redirect(response, *args, **kwargs):
+                if not response.is_permanent_redirect or urlsplit(response.url).path != urlsplit(source).path or not imagepond(response.url):
+                    return
+                destination = urljoin(response.url,response.headers["Location"])
+                if imagepond_key(destination) not in archived:
+                    return
+                with closing(queue.connect()) as db, db:
+                    outcome = local_file_link(queue,db,post_id,saved_link,archived,thread,
+                                              redirect=(destination,response.status_code))
+                if outcome:
+                    response.close()
+                    raise ArchivedRedirect(outcome)
+            hooks = host.session.hooks.setdefault("response",[])
+            hooks.append(check_redirect)
         try:
             walk(*work)
+        except ArchivedRedirect as resolved:
+            outcomes.append(resolved.outcome)
         except WaitStopped:
             raise
         except Exception as error:
             stop_on_storage_error(error)
             outcomes.append({"status":"failed", "source":work[1], "position":work[2][0],"child":work[2][1],
-                             "stage":"Reading linked source","error":type(error).__name__,**failure_fields(error)})
+                             "stage":"Reading linked source","error":str(error) if isinstance(error,SourceTransferError) else type(error).__name__,**failure_fields(error)})
+        finally:
+            if hooks is not None:
+                hooks.remove(check_redirect)
 
     try:
         root = extractor.find(url)

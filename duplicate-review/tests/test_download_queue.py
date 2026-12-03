@@ -73,6 +73,117 @@ class ProviderTests(unittest.TestCase):
                 ("directlinkmedia.imagepond.net/media/images/fixture.jpeg",2),(None,3),(None,4),(None,5)])
             self.assertTrue(all(r["status"]=="unsupported" for r in media[2:]))
 
+    def test_imagepond_player_uses_original_mp4_and_preserves_archive_decisions(self):
+        from types import SimpleNamespace
+        from gallery_dl import extractor
+        post = "https://forums.socialmediagirls.com/posts/123/"
+        page = "https://www.imagepond.net/videos/old_player"
+        link = dict(direct=False,position=8,target=page,source=page,meta={"post":{"id":"123","date":"2026-01-02"},"num":8})
+        player = '<title>Original clip.mp4</title><video poster="https://media.imagepond.net/thumb.jpg"></video>'
+        media = '<noscript><video src="https://media.imagepond.net/media/clip.mp4"></video></noscript>'
+        find = extractor.find
+        pages = []
+        def fixture(url):
+            host = find(url)
+            if url == page:
+                def request(target):
+                    pages.append(target)
+                    return SimpleNamespace(url=target,text=player+media)
+                host.request = request
+            return host
+        with tempfile.TemporaryDirectory() as tmp, patch.object(extractor,"find",side_effect=fixture):
+            queue = DownloadQueue(Path(tmp)/"queue")
+            key = "imagepondvideos/old_player"
+            rows = run_post(queue,post,{key:"quarantined"},Path(tmp)/"cookies",None,saved_link=link)
+            self.assertEqual([(r["key"],r["status"]) for r in rows],[(key,"quarantined")])
+            with closing(queue.connect()) as db:
+                self.assertEqual(db.execute("SELECT post_id,link_position,child_position,source_url,original_name "
+                    "FROM occurrences JOIN source_details USING(post_url,link_position,child_position,media_key)").fetchone(),
+                    ("123",8,"[1]",page,"Original clip.mp4"))
+            media = '<video src="https://wrong.example/other.mp4"></video>'
+            failed = run_post(queue,post,{},Path(tmp)/"cookies",None,saved_link=link)
+            self.assertEqual(failed[0]["status"],"failed")
+            self.assertIn("one original MP4",failed[0]["error"])
+            self.assertEqual(pages,[page,page])
+
+    def test_wrapped_provider_files_and_linked_albums_keep_post_positions(self):
+        from base64 import urlsafe_b64encode
+        from types import SimpleNamespace
+        from gallery_dl import extractor
+        from gallery_dl.extractor.common import Message
+        post = "https://forums.socialmediagirls.com/posts/123/"
+        turbo = "https://turbo.cr/embed/clip"
+        wrapper = "/goto/link-confirmation?url="+urlsafe_b64encode(turbo.encode()).decode().rstrip("=")
+        targets = [wrapper,"https://gofile.io/d/folder","https://www.erome.com/a/album","https://cyberdrop.cr/f/file",
+                   "https://www.erome.com/some-user","/goto/link-confirmation?url=bad!"]
+        find = extractor.find
+        def fixture(url):
+            host = find(url)
+            if url == post:
+                host.items = lambda: iter((Message.Queue,t,{"num":i,"post":{"id":"123"}}) for i,t in enumerate(targets,1))
+            elif url == turbo:
+                host.request = lambda *a,**kw: SimpleNamespace(text='<p id="fileSizeBytes">22</p>')
+                host.request_json = lambda *a,**kw: {"url":"https://example.invalid/clip.mp4","filename":"clip.mp4"}
+            elif url in targets[1:4]:
+                host._init = lambda:None
+                host.items = lambda: iter((Message.Url,"https://example.invalid/file."+ext,
+                    {"id":"file","filename":"file","extension":ext,"album_id":"album","num":i})
+                    for i,ext in enumerate(("jpg","zip"),1))
+            return host
+        with tempfile.TemporaryDirectory() as tmp, patch.object(extractor,"find",side_effect=fixture):
+            cookies = Path(tmp)/"cookies"
+            listed = run_post(None,post,{},cookies,None,list_links=True)
+            self.assertEqual((listed[0]["target"],listed[0]["forum_link"]),(turbo,wrapper))
+            rows = run_post(None,post,{},cookies,None,list_only=True)
+            self.assertEqual([(r["position"],r["key"]) for r in rows if r.get("key")],
+                             [(1,"turbo_clip"),(2,"gofilefile"),(3,"eromealbum_1"),(4,"cyberdropalbum_file")])
+            self.assertEqual([r["position"] for r in rows if r.get("status")=="unsupported"],[2,3,4,5,6])
+
+    def test_archived_permanent_redirect_skips_destination_but_temporary_redirect_follows_it(self):
+        from io import BytesIO
+        from requests import Response
+        from requests.adapters import BaseAdapter
+        from gallery_dl import extractor
+        host = "https://www.imagepond.net"
+        destination = host+"/i/chv_123"
+        post = "https://forums.socialmediagirls.com/posts/123/"
+        thread = "https://forums.socialmediagirls.com/threads/fixture.1/"
+        calls = []
+        class FixtureAdapter(BaseAdapter):
+            def send(self,request,**kwargs):
+                calls.append(request.url)
+                response = Response()
+                response.url, response.request = request.url,request
+                if request.url == destination:
+                    response.status_code = 200
+                    response._content = (b'<meta property="og:type" content="image">'
+                                         b'<meta property="og:image" content="https://media.imagepond.net/media/a.jpg">')
+                else:
+                    response.status_code = 301 if "permanent." in request.url else 302
+                    response.headers["Location"] = "/i/chv_123"
+                    response._content = b""
+                response.raw = BytesIO(response._content)
+                return response
+            def close(self): pass
+        find = extractor.find
+        def fixture(url):
+            ext = find(url)
+            if url.startswith(host):
+                ext.initialize()
+                ext.session.mount(host+"/",FixtureAdapter())
+            return ext
+        key = "imagepondchv_123"
+        with tempfile.TemporaryDirectory() as tmp, patch.object(extractor,"find",side_effect=fixture):
+            q = DownloadQueue(tmp)
+            for pos,kind in enumerate(("permanent","temporary"),1):
+                alias = host+"/image/"+kind+".old"
+                link = dict(direct=False,position=pos,source=alias,target=alias,meta={"post":{"id":"123"},"num":pos})
+                before = len(calls)
+                result = run_post(q,post,{key:"archive_review"},Path(tmp)/"cookies",None,thread=thread,saved_link=link)
+                self.assertEqual([(r["status"],r.get("key")) for r in result],[("archive_review",key)])
+                self.assertEqual(calls[before:],[alias] if pos==1 else [alias,destination])
+                self.assertEqual(result[0].get("redirect_url"),destination if pos==1 else None)
+
     def test_goonbox_optional_metadata_warning_preserves_original(self):
         from gallery_dl import extractor
         from gallery_dl.extractor.common import Message

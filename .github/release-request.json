@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "id": "workbench-imagepond-originals-2.0.92",
+  "id": "workbench-linked-player-2.0.93",
   "components": [
     "workbench"
   ],
   "publish": true,
-  "workbench_notes": "Download original photos linked directly from the ImagePond media server. Recognize their historical gallery-dl archive IDs and keep their forum post positions. Includes the archive-first and rate-limit improvements from 2.0.91."
+  "workbench_notes": "Skip the second ImagePond page request when a permanent redirect points to an exact archived ID. Save the original MP4 from ImagePond player pages. Follow forum link confirmations for supported Turbo, GoFile, Erome and Cyberdrop media and albums. Resume revisits links older versions could not read, with their original post positions."
 }

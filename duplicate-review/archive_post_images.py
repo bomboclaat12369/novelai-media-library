@@ -33,6 +33,20 @@ def image_kind(url):
     return None
 
 
+def forum_link_target(url):
+    if not url.startswith(('/goto/link-confirmation?', 'https://forums.socialmediagirls.com/goto/link-confirmation?')):
+        return url
+    try:
+        encoded, = parse_qs(urlsplit(url).query)['url']
+        value = base64.b64decode(encoded + '='*(-len(encoded)%4), altchars=b'-_', validate=True).decode()
+        parsed = urlsplit(value)
+        if parsed.scheme == 'https' and parsed.hostname and not parsed.username and not parsed.password and not parsed.port:
+            return value
+    except (ValueError, KeyError):
+        pass
+    return url
+
+
 class PostImages(HTMLParser):
     def __init__(self):
         super().__init__()
@@ -44,13 +58,7 @@ class PostImages(HTMLParser):
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
         if tag == 'a':
-            self.link = attrs.get('href') or ''
-            if self.link.startswith('/goto/link-confirmation?'):
-                try:
-                    value = parse_qs(urlsplit(self.link).query)['url'][0]
-                    self.link = base64.urlsafe_b64decode(value + '='*(-len(value)%4)).decode()
-                except (ValueError, KeyError):
-                    self.link = ''
+            self.link = forum_link_target(attrs.get('href') or '')
         elif tag == 'img':
             url = attrs.get('data-src') or attrs.get('data-url') or attrs.get('src') or ''
             kind = image_kind(url)
