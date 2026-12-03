@@ -176,6 +176,13 @@ class ThreadIndex:
         with closing(self.queue.connect()) as db, db:
             self.use_source_preview(db)
             self.revisit_supported_links(db)
+            for post,pos,key in db.execute("""SELECT DISTINCT l.post,l.position,m.media_key FROM thread_links l
+                JOIN occurrences o ON o.post_id=l.post AND o.link_position=l.position
+                JOIN media m ON m.media_key=o.media_key WHERE l.url=? AND l.state='failed'
+                AND m.status='failed' AND m.error='ValueError'""",(self.url,)).fetchall():
+                if self.queue.retained_validated_video(db,key):
+                    db.execute("UPDATE thread_links SET state='queued' WHERE url=? AND post=? AND position=?",(self.url,post,pos))
+                    db.execute("UPDATE thread_results SET result='retry_failed' WHERE url=? AND post=? AND result='failed'",(self.url,post))
             previous = db.execute("SELECT phase FROM thread_runs WHERE url=?", (self.url,)).fetchone()
             if previous == ("finished",):
                 failures=db.execute("UPDATE thread_results SET result='retry_failed' WHERE url=? AND result='failed'",(self.url,)).rowcount

@@ -485,6 +485,7 @@ def run_post(queue, url, archived, cookies, max_items=50, *, thread=None, should
                     stop_on_storage_error(error)
                     reason = str(error) if isinstance(error, SourceTransferError) or type(error) is ValueError and str(error) in {
                         "The extractor could not finish this download.", "Transfer produced no staged media file.",
+                        "Prepared video left its staging folder.", "Unrecognized media extension.",
                         "Transfer produced an empty file.", "Media has no image or video stream.",
                         "Video has no audio stream. Review whether this source is intentionally silent.",
                         "Existing stored file failed its checksum."

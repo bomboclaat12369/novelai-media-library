@@ -1,6 +1,7 @@
 from contextlib import closing
 import importlib.util
 import json
+import os
 import sqlite3
 import struct
 import sys
@@ -13,7 +14,7 @@ from unittest.mock import Mock, patch
 import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from download_queue import DownloadQueue
+from download_queue import DownloadQueue, PreparedVideo
 from download_post import run_post
 
 
@@ -25,6 +26,38 @@ def tiny_png(color):
 
 
 class QueueTests(unittest.TestCase):
+    @unittest.skipUnless(os.name=="nt","Windows extended paths")
+    def test_gallery_long_path_silent_video_stays_in_review(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            q = DownloadQueue(tmp)
+            q.observe("v",post_url="p",post_id="1",post_date=None,position=1,child="[]",source_url="p")
+            def transfer(scratch):
+                video = scratch / "media.mp4"
+                video.write_bytes(b"silent")
+                return Path("\\\\?\\" + str(video))
+            self.assertEqual(q.receive("v",transfer,lambda p:PreparedVideo(p,".mp4","No audio")),"review_streams")
+
+    def test_only_reuse_staged_bytes_after_documented_save_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            q = DownloadQueue(tmp)
+            q.observe("v",post_url="p",post_id="1",post_date=None,position=1,child="[]",source_url="p")
+            def transfer(scratch):
+                video = scratch / "media.mp4"
+                video.write_bytes(b"silent")
+                return video
+            with self.assertRaisesRegex(ValueError,"staging folder"):
+                q.receive("v",transfer,lambda p:PreparedVideo(Path(tmp)/"missing.mp4",".mp4","No audio"))
+            with closing(q.connect()) as db:
+                self.assertIsNone(q.retained_validated_video(db,"v"))
+            q.record_attempt("p",[{"key":"v","stage":"Validating media","status":"failed"}])
+            with closing(q.connect()) as db:
+                self.assertIsNone(q.retained_validated_video(db,"v"))
+            q.record_attempt("p",[{"key":"v","stage":"Saving media","status":"failed"}])
+            def validate(path):
+                self.assertEqual(path.read_bytes(),b"silent")
+                return PreparedVideo(path,".mp4","No audio")
+            self.assertEqual(q.receive("v",lambda _:self.fail("Downloaded retained video"),validate),"review_streams")
+
     def test_restart_and_missing_copy_keeps_recovery_decision(self):
         with tempfile.TemporaryDirectory() as tmp:
             q = DownloadQueue(tmp)

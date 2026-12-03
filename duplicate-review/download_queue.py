@@ -5,6 +5,7 @@ import hashlib
 import os
 from pathlib import Path
 import re
+import shutil
 import sqlite3
 import tempfile
 import tracking
@@ -246,6 +247,26 @@ class DownloadQueue:
                     return False
         return True
 
+    def retained_validated_video(self, db, key):
+        if db.execute("SELECT status,error FROM media WHERE media_key=?", (key,)).fetchone() != ("failed","ValueError"):
+            return None
+        tag = hashlib.sha256(key.encode()).hexdigest()[:16]
+        folders = list(self.directory.glob(f"incoming-{tag}-*"))
+        if len(folders) != 1 or folders[0].resolve() != folders[0] or not folders[0].is_dir():
+            return None
+        files = list(folders[0].iterdir())
+        if len(files) != 1:
+            return None
+        candidate = files[0]
+        if (candidate.resolve() != candidate or not candidate.is_file() or candidate.stem != "media"
+                or candidate.suffix.lower() not in (".mp4",".webm",".mov",".mkv",".avi",".wmv",".ts")):
+            return None
+        last = db.execute("""SELECT json_extract(j.value,'$.stage'),json_extract(j.value,'$.status')
+            FROM attempts a, json_each(a.outcomes) j WHERE a.post_url IN
+            (SELECT post_url FROM occurrences WHERE media_key=?) AND json_extract(j.value,'$.key')=?
+            ORDER BY a.id DESC LIMIT 1""", (key,key)).fetchone()
+        return candidate if last == ("Saving media","failed") else None
+
     def receive(self, key, transfer, validate, *, legacy_hold=False, recover=False):
         """One worker per collection. Only a validated, immutable byte sequence can complete an item."""
         status = self.stored(key)
@@ -258,11 +279,22 @@ class DownloadQueue:
                 return status
         elif status not in ("queued", "failed"):
             return status
-        # Failed transfers retain partial streams for inspection; the next attempt uses a clean directory.
+        retained = None
+        if status == "failed" and not recover and not legacy_hold:
+            with closing(self.connect()) as db:
+                retained = self.retained_validated_video(db,key)
+        # Partial transfers stay separate. Only a known save-stage failure may reuse completed bytes.
         tag = hashlib.sha256(key.encode()).hexdigest()[:16]
         scratch = Path(tempfile.mkdtemp(dir=self.directory, prefix=f"incoming-{tag}-"))
         try:
-            path = Path(transfer(Path(scratch)))
+            if retained is None:
+                path = Path(transfer(scratch))
+            else:
+                path = scratch / retained.name
+                try:
+                    os.link(retained,path)
+                except OSError:
+                    shutil.copyfile(retained,path)
             if not path.is_file() or path.is_symlink() or not path.parent.samefile(scratch):
                 raise ValueError("Transfer produced no staged media file.")
             if not path.stat().st_size:
@@ -271,7 +303,7 @@ class DownloadQueue:
             review = None
             if isinstance(prepared, PreparedVideo):
                 path, extension, review = prepared.path, prepared.extension, prepared.review
-                if path.resolve() != path or path.parent != scratch:
+                if not path.is_file() or path.is_symlink() or path.resolve() != path or not path.parent.samefile(scratch):
                     raise ValueError("Prepared video left its staging folder.")
             else:
                 extension = prepared or path.suffix.lower()
@@ -316,6 +348,9 @@ class DownloadQueue:
                 status = 'review_streams' if review else 'complete'
                 db.execute("UPDATE media SET status=?,digest=?,size=?,error=? WHERE media_key=?",
                            (status, digest, size, review, key))
+                if retained is not None:
+                    tracking.journal().observe(db,'download.validated_staging_reuse',key,
+                        {'path':str(retained),'sha256':digest,'bytes':size})
                 if isinstance(prepared,PreparedVideo) and prepared.components:
                     tracking.journal().observe(db,'download.stream_components',key,
                         {'output_sha256':digest,'components':prepared.components})
