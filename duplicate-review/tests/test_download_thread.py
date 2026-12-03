@@ -97,6 +97,34 @@ class ThreadCheckpointTests(unittest.TestCase):
                     dict(found=2,remaining=0,saved=2,skipped=0,attention=0,pending_sources=0))
                 self.assertEqual(db.execute("SELECT count(*) FROM occurrences WHERE media_key='shared.png'").fetchone(),(2,))
 
+    def test_resume_revisits_only_formerly_unsupported_original_cdn_photo(self):
+        from download_post import imagepond_original_key, local_file_link
+        from imagepond_pacing import ImagePondPacing
+        source = "https://media.imagepond.net/media/images/recovered.jpg"
+        thumbnail = source.replace("/images/","/thumbnails/")
+        with tempfile.TemporaryDirectory() as root:
+            queue = DownloadQueue(root)
+            index = ThreadIndex(queue, URL)
+            gate = ImagePondPacing(queue.directory)
+            def discover(post):
+                return [dict(status="listed",target=url,source=url,direct=False,position=pos,image_key=None,
+                             meta={"post":{"id":post,"date":"2026-01-02"}})
+                        for pos,url in enumerate((source,thumbnail),1)]
+            def run(resolver, transfer):
+                return index.download("test",lambda url,page:(["11"],None),discover,lambda:False,
+                                      transfer=transfer,pacing=gate,resolve_local=resolver)
+            self.assertEqual(run(None,lambda post,link:[{"status":"unsupported"}]),"finished")
+            key = imagepond_original_key(source)
+            resolve = lambda db,post,link:local_file_link(queue,db,post,link,{key:"archive_review"},URL)
+            def unexpected(post,link):
+                self.fail("Already archived file or thumbnail was transferred")
+            self.assertEqual(run(resolve,unexpected),"finished")
+            with closing(queue.connect()) as db:
+                self.assertEqual(db.execute("SELECT position,state FROM thread_links ORDER BY position").fetchall(),
+                                 [(1,"matched_local"),(2,"unsupported")])
+                self.assertEqual(db.execute("SELECT post_id,link_position,media_key FROM occurrences").fetchall(),
+                                 [("11",1,key)])
+
     def test_archive_choice_survives_restart_and_is_scoped_to_source_and_collection(self):
         from download_pilot import DownloadPilot
         with tempfile.TemporaryDirectory() as root:

@@ -47,6 +47,32 @@ class QueueTests(unittest.TestCase):
 
 @unittest.skipUnless(importlib.util.find_spec("gallery_dl"), "Run with the historical gallery-dl interpreter for provider coverage")
 class ProviderTests(unittest.TestCase):
+    def test_imagepond_original_links_retain_historical_key_and_reject_thumbnails(self):
+        from gallery_dl import extractor
+        from gallery_dl.extractor.common import Message
+        from download_post import imagepond_original_key
+        post = "https://forums.socialmediagirls.com/posts/123/"
+        cdn = "https://media.imagepond.net/media/"
+        targets = [cdn+"1000346816.jpg", cdn+"images/fixture.JPEG", cdn+"thumbnails/fixture.jpg",
+                   cdn+"images/fixture.jpg?variant=small", "https://example.invalid/photo.jpg"]
+        find = extractor.find
+        def fixture(url):
+            ext = find(url)
+            if url == post:
+                ext.items = lambda: iter((Message.Queue,target,{"post":{"id":"123"},"num":n})
+                                         for n,target in enumerate(targets,1))
+            return ext
+        with tempfile.TemporaryDirectory() as tmp, patch.object(extractor,"find",side_effect=fixture):
+            cookies = Path(tmp)/"cookies.txt"
+            cookies.write_text("# Netscape HTTP Cookie File\\n")
+            listing = run_post(None,post,{},cookies,None,list_links=True)
+            self.assertEqual([r["image_key"] for r in listing],[imagepond_original_key(t) for t in targets])
+            media = run_post(None,post,{},cookies,None,list_only=True)
+            self.assertEqual([(r.get("key"),r["position"]) for r in media],[
+                ("directlinkmedia.imagepond.net/media/1000346816.jpg",1),
+                ("directlinkmedia.imagepond.net/media/images/fixture.jpeg",2),(None,3),(None,4),(None,5)])
+            self.assertTrue(all(r["status"]=="unsupported" for r in media[2:]))
+
     def test_goonbox_optional_metadata_warning_preserves_original(self):
         from gallery_dl import extractor
         from gallery_dl.extractor.common import Message

@@ -2,11 +2,12 @@
 from contextlib import closing
 from html.parser import HTMLParser
 import json
+import json
 from pathlib import Path
 import re
 from urllib.parse import urljoin
 
-from download_post import FORUM_THREAD
+from download_post import FORUM_THREAD, imagepond_original_key
 import tracking
 from thread_images import ThreadWork, image_counts
 
@@ -149,6 +150,16 @@ class ThreadIndex:
         """Resume discovered links and posts. Retry old failures once per completed run."""
         with closing(self.queue.connect()) as db, db:
             self.use_source_preview(db)
+            # Earlier versions marked direct CDN originals unsupported without identifying the photo.
+            unhandled = db.execute("""SELECT post,position,message FROM thread_links WHERE url=? AND state='unsupported'
+                AND image_key IS NULL AND source LIKE 'https://media.imagepond.net/media/%'""",(self.url,)).fetchall()
+            for post,position,message in unhandled:
+                key = imagepond_original_key(json.loads(message)["target"])
+                if key:
+                    db.execute("UPDATE thread_links SET image_key=?,state='queued' WHERE url=? AND post=? AND position=?",
+                               (key,self.url,post,position))
+                    db.execute("""UPDATE thread_results SET result=CASE WHEN result='failed' THEN 'listed_partial' ELSE 'listed' END
+                        WHERE url=? AND post=? AND result IN ('checked','failed')""",(self.url,post))
             previous = db.execute("SELECT phase FROM thread_runs WHERE url=?", (self.url,)).fetchone()
             if previous == ("finished",):
                 failures=db.execute("UPDATE thread_results SET result='retry_failed' WHERE url=? AND result='failed'",(self.url,)).rowcount

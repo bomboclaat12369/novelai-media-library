@@ -58,6 +58,15 @@ def public_source(url):
     return urlunsplit((parts.scheme, parts.hostname or "", parts.path, "", ""))
 
 
+def imagepond_original_key(url):
+    # These literal file paths map directly to gallery-dl's domain/path/filename archive format.
+    match = re.fullmatch(r"https://media\.imagepond\.net/(media/(?:images/)?[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(?i:jpe?g|png|gif|webp|avif))", url)
+    if not match:
+        return None
+    stem, extension = match[1].rsplit(".", 1)
+    return f"directlinkmedia.imagepond.net/{stem}.{extension.lower()}"
+
+
 def local_file_link(queue, db, post, link, archives, thread):
     """Resolve an individual provider file from the archive or a recorded source identity."""
     target = link["target"]
@@ -65,10 +74,15 @@ def local_file_link(queue, db, post, link, archives, thread):
         return None
     pond = re.fullmatch(r"https://(?:www\.)?imagepond\.net/(?:i|img|image|video)/([A-Za-z0-9_.~-]+)/?",target)
     pix = re.fullmatch(r"https://(?:www\.)?pixhost\.(?:cc|to|org)/show/\d+/(\d+)_[^/?#]+",target)
-    if not (pond or pix):
+    original = imagepond_original_key(target)
+    if pond:
+        provider, direct_key = "imagepond", imagepond_key(target)
+    elif pix:
+        provider, direct_key = "pixhost", "pixhost" + pix[1]
+    elif original:
+        provider, direct_key = "directlinkmedia.imagepond.net/", original
+    else:
         return None
-    provider = "imagepond" if pond else "pixhost"
-    direct_key = imagepond_key(target) if pond else provider+pix[1]
     prior = db.execute("""SELECT DISTINCT media_key FROM occurrences WHERE source_url=? LIMIT 2""",(target,)).fetchall()
     if len(prior)>1:
         return None
@@ -254,6 +268,8 @@ def run_post(queue, url, archived, cookies, max_items=50, *, thread=None, should
                 picture = photo_filename(name) if kind == Message.Url else bool(
                     key and "/video/" not in target and (embeds and key in embeds.items or
                     any(part in target for part in ("/image/","/img/"))))
+                if kind == Message.Queue and (original := imagepond_original_key(target)):
+                    key, picture = original, True
                 if kind == Message.Queue and not picture:
                     host = extractor.find(target) if urlsplit(target).scheme == "https" else None
                     if (host and host.category in HOST_CATEGORIES and host.basecategory == "imagehost"
@@ -274,7 +290,9 @@ def run_post(queue, url, archived, cookies, max_items=50, *, thread=None, should
                     continue
                 safe = public_source(target)
                 sub = extractor.find(target) if urlsplit(target).scheme == "https" else None
-                if not sub or sub.category not in HOST_CATEGORIES - {"socialmediagirlsforum"} or safe in ancestors or len(ancestors) >= 6:
+                supported = sub and (sub.category in HOST_CATEGORIES - {"socialmediagirlsforum"} or
+                                     sub.category == "directlink" and imagepond_original_key(target))
+                if not supported or safe in ancestors or len(ancestors) >= 6:
                     detail = ("The page links back to an earlier gallery." if safe in ancestors else
                               "The link exceeds the gallery nesting limit." if len(ancestors)>=6 else
                               "Workbench has no supported extractor for this link.")

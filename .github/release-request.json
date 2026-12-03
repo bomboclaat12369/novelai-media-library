@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "id": "workbench-archive-first-2.0.91",
+  "id": "workbench-imagepond-originals-2.0.92",
   "components": [
     "workbench"
   ],
   "publish": true,
-  "workbench_notes": "Check individual archived file links locally before contacting their host, retain original post positions and review decisions, and show how many links avoided a request. ImagePond now shares a cooldown only after a rate-limit response. Retrying a failed post preserves its unchanged successful links."
+  "workbench_notes": "Download original photos linked directly from the ImagePond media server. Recognize their historical gallery-dl archive IDs and keep their forum post positions. Includes the archive-first and rate-limit improvements from 2.0.91."
 }
