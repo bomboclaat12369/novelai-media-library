@@ -6,7 +6,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from download_queue import DownloadQueue
-from download_thread import ThreadIndex, page_posts
+from download_thread import ThreadIndex, page_posts, thread_status
 
 URL = "https://forums.socialmediagirls.com/threads/example.123/"
 
@@ -35,6 +35,26 @@ class ThreadCheckpointTests(unittest.TestCase):
             self.assertEqual(run(), "finished")
             self.assertEqual(processed[-2:], ["14","13"])
             self.assertEqual(fetched,[1,2])
+
+    def test_live_link_and_media_count_while_post_remains_queued(self):
+        with tempfile.TemporaryDirectory() as root:
+            q = DownloadQueue(root)
+            index = ThreadIndex(q,URL)
+            def snapshot():
+                with closing(q.connect()) as db:
+                    return thread_status(db)[0]
+            def process(post):
+                self.assertEqual(snapshot()["current_post"], {"id":post,"position":None,"links_left":None,"records":0})
+                index.checking_link("test",post,7,2)
+                index.checking_link("old-token",post,42)
+                q.observe("fixture", post_url=f"https://forums.socialmediagirls.com/posts/{post}/",
+                          post_id=post, post_date=None, position=7, child="[]", source_url=URL)
+                info = snapshot()
+                self.assertEqual(info["checked"],0 if post=="11" else 1)
+                self.assertEqual(info["current_post"], {"id":post,"position":7,"links_left":2,"records":1})
+                return [{"status":"complete"}]
+            index.download("test",lambda u,p:(["11","12"],None),process,lambda:False)
+            self.assertNotIn("current_post",snapshot())
 
     def test_interrupted_storage_does_not_mark_post_checked(self):
         with tempfile.TemporaryDirectory() as root:

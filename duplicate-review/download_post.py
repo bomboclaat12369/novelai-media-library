@@ -126,7 +126,7 @@ def configure_gallery_logging():
     output.initialize_logging(logging.CRITICAL)
 
 
-def run_post(queue, url, archived, cookies, max_items=50, *, thread=None, should_pause=None, list_only=False, recovery_keys=None, pacing=None, forum_listing=None):
+def run_post(queue, url, archived, cookies, max_items=50, *, thread=None, should_pause=None, list_only=False, recovery_keys=None, pacing=None, forum_listing=None, on_link=None):
     configure_gallery_logging()
     from gallery_dl import config, extractor, formatter, job
     from gallery_dl.extractor.common import Message
@@ -223,6 +223,8 @@ def run_post(queue, url, archived, cookies, max_items=50, *, thread=None, should
                 else:
                     visit_child(child_work)
             elif kind == Message.Url:
+                if context is None and on_link:
+                    on_link(post_id, position, None)
                 if urlsplit(target).scheme not in ("http", "https"):
                     outcomes.append({"status":"unsupported", "source":source_url, "position":position})
                     continue
@@ -297,7 +299,9 @@ def run_post(queue, url, archived, cookies, max_items=50, *, thread=None, should
         if context and child_index == 0 and not paused and not capped:
             outcomes.append({"status":"failed","source":source_url,"position":context[0],"child":context[1],
                              "stage":"Reading linked source","error":"The linked source listed no media items."})
-    def visit_child(work):
+    def visit_child(work, links_left=None):
+        if on_link and not work[2][1]:
+            on_link(post_id, work[2][0], links_left)
         try:
             walk(*work)
         except WaitStopped:
@@ -309,7 +313,7 @@ def run_post(queue, url, archived, cookies, max_items=50, *, thread=None, should
 
     try:
         walk(extractor.find(url), url, None, {url})
-        for work in deferred:
+        for offset, work in enumerate(deferred):
             if paused or capped:
                 break
             if should_pause and should_pause():
@@ -317,7 +321,7 @@ def run_post(queue, url, archived, cookies, max_items=50, *, thread=None, should
             if max_items is not None and len(outcomes) >= max_items:
                 capped = True
                 break
-            visit_child(work)
+            visit_child(work, len(deferred) - offset)
     except WaitStopped:
         paused = True
     except Exception as error:
@@ -363,7 +367,8 @@ if __name__ == "__main__":
             phase = index.download(args.thread_token,
                 lambda url, page: fetch_page(url, page, args.cookies),
                 lambda post: run_post(queue, f"https://forums.socialmediagirls.com/posts/{post}/", keys,
-                                      args.cookies, None, thread=index.url, should_pause=marker.exists),
+                                      args.cookies, None, thread=index.url, should_pause=marker.exists,
+                                      on_link=lambda post_id, pos, left: index.checking_link(args.thread_token, post_id, pos, left)),
                 marker.exists)
             marker.unlink(missing_ok=True)
             if phase == "source_error":

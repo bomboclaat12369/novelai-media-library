@@ -77,6 +77,7 @@ class DownloadPilot:
         held_videos = excluded_count = 0
         if database.is_file():
             with closing(sqlite3.connect(database.as_uri()+"?mode=ro", uri=True)) as db:
+                db.execute("BEGIN")
                 if db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='media'").fetchone():
                     intake_counts = dict(db.execute("SELECT status,count(*) FROM media GROUP BY status"))
                     held_videos = intake_counts.get("review_streams", 0)

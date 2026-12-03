@@ -270,9 +270,10 @@
   const meter = el('progress');
   const meterLabel = el('p', '', 'dl-caption');
   const liveNote = el('p', '', 'dl-note');
+  const currentPost = el('strong', '', 'dl-current-post');
   const intakeSummary = el('p', '', 'dl-caption');
   const lastIssue = el('p', '', 'dl-note');
-  hero.append(heroHead,metrics,meter,meterLabel,intakeSummary,liveNote,lastIssue);
+  hero.append(heroHead,metrics,meter,meterLabel,currentPost,intakeSummary,liveNote,lastIssue);
   const archivePanel = el('details', undefined, 'dl-fold');
   archivePanel.append(el('summary','Download archive'),roots,label,paths,controls,noArchiveLabel,status,filter,explanation,rows,more);
   const activity = el('details', undefined, 'dl-fold');
@@ -366,11 +367,21 @@
       const done = current.checked + current.failed;
       metrics.append(metric(current.instagram?'Items found':'Posts found',current.posts,''),
         metric('Checked',current.checked,'ok'),metric('Failed',current.failed,'warn'),
-        metric('Remaining',Math.max(0,current.posts-done),''));
+        metric(current.instagram?'Items remaining':'Posts queued',Math.max(0,current.posts-done),''));
       meter.max = Math.max(1,current.posts);
       meter.value = done;
       meterLabel.textContent = done.toLocaleString()+' of '+current.posts.toLocaleString()+' discovered '+unit+' processed';
+      if (!current.instagram && current.next_page != null) meterLabel.textContent += ' · More pages to check';
       meter.setAttribute('aria-label',meterLabel.textContent);
+    }
+    const post = currentPhase==='running' && current?.current_post;
+    currentPost.hidden = !post;
+    if (post) {
+      const link = post.position ? ' · Checking link #'+post.position : '';
+      const left = post.links_left == null ? '' : ' · '+post.links_left+
+        (post.links_left===1?' link left in this post':' links left in this post');
+      currentPost.textContent = 'Post #'+post.id+link+left+' · '+post.records.toLocaleString()+
+        (post.records===1?' media item recorded':' media items recorded');
     }
     for (const child of [...command.children]) if (child!==pause) child.remove();
     if (current && !state.running && (current.phase!=='finished' || current.failed)) command.append(resume(current));

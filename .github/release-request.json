@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "id": "workbench-download-failure-reasons-2.0.87",
+  "id": "workbench-download-item-progress-2.0.88",
   "components": [
     "workbench"
   ],
   "publish": true,
-  "workbench_notes": "Review recorded download failures by item and post, with separate groups for unavailable sources, issues to investigate and unsupported links. Includes earlier attempts. Fixes a Goonbox metadata error that prevented some accessible items from being listed."
+  "workbench_notes": "Follow the current forum post, source link and recorded media as a download runs. The dashboard distinguishes queued posts on discovered pages from links within a post and indicates when more pages are waiting to be indexed."
 }

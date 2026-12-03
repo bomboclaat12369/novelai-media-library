@@ -9,7 +9,7 @@ import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -66,6 +66,30 @@ class ProviderTests(unittest.TestCase):
             cookie.write_text('# Netscape HTTP Cookie File\n')
             rows=run_post(None,post,{},cookie,None,list_only=True)
             self.assertEqual([(r['key'],r['name'],r['position']) for r in rows],[('goonboxabc','photo.jpg',2)])
+
+    def test_count_only_remaining_deferred_links_after_checking_other_hosts(self):
+        from gallery_dl import extractor
+        from gallery_dl.extractor.common import Message
+        post = "https://forums.socialmediagirls.com/posts/123/"
+        gallery = "https://pixeldrain.com/l/fixture"
+        find = extractor.find
+        urls = ["https://imagepond.net/first", gallery, "https://imagepond.net/last"]
+        def fixture(url):
+            if url == post:
+                ext = find(post)
+                ext.items = lambda: iter((Message.Queue,link,{"post":{"id":"123"},"num":i})
+                                         for i,link in enumerate(urls,1))
+            else:
+                ext = find(gallery)
+                ext.items = lambda: iter(())
+            return ext
+        links = []
+        with tempfile.TemporaryDirectory() as tmp, patch.object(extractor,"find",side_effect=fixture):
+            cookie = Path(tmp)/"cookies.txt"
+            cookie.write_text("# Netscape HTTP Cookie File\n")
+            run_post(None,post,{},cookie,None,list_only=True,pacing=Mock(),
+                     on_link=lambda post, pos, left: links.append((pos,left)))
+        self.assertEqual(links,[(2,None),(1,2),(3,1)])
 
     def test_two_posts_shared_gallery_restart_and_exact_duplicate(self):
         from gallery_dl import extractor
@@ -127,7 +151,9 @@ class ProviderTests(unittest.TestCase):
                     broken=True
                 with closing(sqlite3.connect(q.database)) as db:
                     self.assertEqual(db.execute('SELECT count(*) FROM occurrences').fetchone()[0],0)
-                one = run_post(q,a,{},cookie)
+                links = []
+                one = run_post(q,a,{},cookie,on_link=lambda post, pos, left: links.append((post,pos,left)))
+                self.assertEqual(links,[("101",2,None)])
                 self.assertEqual([r["status"] for r in one], ["complete","failed","complete"], one)
                 broken = False
                 two = run_post(DownloadQueue(tmp),b,{},cookie)

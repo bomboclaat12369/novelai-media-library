@@ -77,6 +77,8 @@ class ThreadIndex:
                 CREATE INDEX IF NOT EXISTS thread_post_order ON thread_posts(url,page,slot);
                 CREATE TABLE IF NOT EXISTS thread_results(
                     url TEXT NOT NULL, post TEXT NOT NULL, result TEXT NOT NULL, PRIMARY KEY(url,post));
+                CREATE TABLE IF NOT EXISTS thread_link_progress(
+                    url TEXT PRIMARY KEY, token TEXT NOT NULL, post TEXT NOT NULL, position INTEGER NOT NULL, links_left INTEGER);
                 CREATE TABLE IF NOT EXISTS thread_runs(url TEXT PRIMARY KEY, token TEXT, phase TEXT);
             """)
             tracking.journal().install(db,{
@@ -130,6 +132,12 @@ class ThreadIndex:
             if last:
                 db.execute('UPDATE download_threads SET next_page=? WHERE url=?',(last,self.url))
 
+    def checking_link(self, token, post, position, links_left=None):
+        with closing(self.queue.connect()) as db, db:
+            db.execute("""INSERT OR REPLACE INTO thread_link_progress(url,token,post,position,links_left)
+                SELECT url,token,?,?,? FROM thread_runs WHERE url=? AND token=? AND phase='running'""",
+                (post,position,links_left,self.url,token))
+
     def download(self, token, fetch, process, paused):
         """Finish discovered posts before requesting another page. Retry old failures once per run."""
         with closing(self.queue.connect()) as db, db:
@@ -141,6 +149,7 @@ class ThreadIndex:
                     db.execute("""UPDATE download_threads SET next_page=MAX(1,last_page)
                         WHERE url=? AND next_page IS NULL""",(self.url,))
             db.execute("UPDATE thread_runs SET phase='interrupted' WHERE phase='running'")
+            db.execute("DELETE FROM thread_link_progress WHERE url=?", (self.url,))
             db.execute("INSERT OR REPLACE INTO thread_runs VALUES(?,?,'running')", (self.url, token))
         phase = "interrupted"
         try:
@@ -179,12 +188,29 @@ class ThreadIndex:
 def thread_status(db):
     if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='thread_runs'").fetchone():
         return []
-    return [dict(zip(("url","page","next_page","token","phase","posts","checked","failed"), row)) for row in
+    threads = [dict(zip(("url","page","next_page","token","phase","posts","checked","failed"), row)) for row in
             db.execute("""SELECT t.url,t.last_page,t.next_page,r.token,r.phase,
                 (SELECT count(*) FROM thread_posts p WHERE p.url=t.url),
                 (SELECT count(*) FROM thread_results f WHERE f.url=t.url AND f.result='checked'),
                 (SELECT count(*) FROM thread_results f WHERE f.url=t.url AND f.result='failed')
                 FROM download_threads t JOIN thread_runs r ON t.url=r.url ORDER BY r.rowid DESC""")]
+    has_cursor = db.execute("SELECT 1 FROM sqlite_schema WHERE name='thread_link_progress'").fetchone()
+    for run in threads:
+        if run["phase"] != "running":
+            continue
+        post = db.execute("""SELECT p.post FROM thread_posts p LEFT JOIN thread_results r
+            ON p.url=r.url AND p.post=r.post WHERE p.url=? AND (r.result IS NULL OR r.result='retry')
+            ORDER BY p.page,p.slot LIMIT 1""",(run["url"],)).fetchone()
+        if not post:
+            continue
+        post_id = post[0]
+        cursor = has_cursor and db.execute("""SELECT position,links_left FROM thread_link_progress
+            WHERE url=? AND token=? AND post=?""",(run["url"],run["token"],post_id)).fetchone()
+        records, = db.execute("SELECT COUNT(*) FROM occurrences WHERE post_url=?",
+                              (f"https://forums.socialmediagirls.com/posts/{post_id}/",)).fetchone()
+        run["current_post"] = {"id":post_id, "position":cursor[0] if cursor else None,
+                               "links_left":cursor[1] if cursor else None, "records":records}
+    return threads
 
 
 if __name__ == "__main__":
