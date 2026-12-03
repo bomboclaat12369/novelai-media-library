@@ -135,6 +135,7 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES + '/pl
     // Open an active collection the same way a user returning to a long job would.
     const active={running:true, can_pause:true, message:'Downloading thread…', imagepond_wait:38,
       intake_counts:{complete:12},threads:[{url:'https://forums.socialmediagirls.com/threads/fixture.123/',
+        local_matches:2,album_local_matches:7,
         images:{found:20,remaining:9,saved:8,attention:2,skipped:1,pending_sources:3},
         page:4,next_page:5,phase:'running',posts:60,checked:8,failed:47,current_post:{id:'456',position:1,links_left:2,records:0}}],
       attempts:[{post:'https://forums.socialmediagirls.com/posts/123/',count:1,counts:{failed:1},
@@ -160,7 +161,7 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES + '/pl
     assert.equal(starts[0].url,active.threads[0].url);
     assert.deepEqual(starts[0].archives,[info.archive]);
     assert.equal(starts[0].no_archive,false);
-    await panel.getByText(/20 identified images · 55 of 60 discovered posts processed · 3 source links to check/).waitFor();
+    await panel.getByText(/20 identified images · 55 of 60 discovered posts processed · 2 links matched locally · 7 album files matched locally · 3 source links to check/).waitFor();
     const remaining = panel.locator('.dl-metric').filter({hasText:'Images remaining'}).locator('b');
     assert.equal(await remaining.textContent(),'9');
     await panel.getByText('Post #456 · Checking link #1 · 2 links left in this post · 0 media items recorded').waitFor();

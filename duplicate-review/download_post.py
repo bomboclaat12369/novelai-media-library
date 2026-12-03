@@ -151,7 +151,7 @@ def can_check_locally(db, key, archives):
     return bool(row and row[0] in ("complete","recovery","review_streams","quarantined"))
 
 
-def local_file_link(queue, db, post, link, archives, thread, *, redirect=None):
+def local_file_link(queue, db, post, link, archives, thread, *, redirect=None, child_prefix=()):
     """Resolve an individual provider file from the archive or a recorded source identity."""
     target = link["target"]
     if link["direct"]:
@@ -204,20 +204,24 @@ def local_file_link(queue, db, post, link, archives, thread, *, redirect=None):
             AND s.original_name IS NOT NULL LIMIT 1""",(target,key)).fetchone()
         name = found[0] if found else None
     pos = link["position"]
+    child = [*child_prefix,1]
     post_url = f"https://forums.socialmediagirls.com/posts/{post}/"
     queue.observe_in(db,key,post_url=post_url,post_id=post,post_date=link["meta"]["post"].get("date"),
-                     position=pos,child="[1]",source_url=target,initial=archives.get(key,"queued"),
+                     position=pos,child=json.dumps(child),source_url=target,initial=archives.get(key,"queued"),
                      original_name=name,entry_url=thread)
     status = queue.stored_in(db,key)
     if status in ("failed","queued"):
         return None
-    outcome = {"status":"reused" if status=="complete" else status,"key":key,"position":pos,"child":[1]}
+    outcome = {"status":"reused" if status=="complete" else status,"key":key,"position":pos,"child":child}
     if redirect:
         tracking.journal().observe(db,"download.provider_redirect",target,
             {"source":target,"destination":redirect[0],"http_status":redirect[1],"media_key":key})
         outcome.update(redirect_url=redirect[0],redirect_match="Permanent redirect matched archive ID")
     else:
         outcome["local_match"] = "Matched recorded file URL locally" if prior else "Matched archive ID locally"
+        if thread and child_prefix:
+            db.execute("INSERT OR IGNORE INTO album_archive_matches VALUES(?,?,?,?,?,?)",
+                       (thread,post,pos,json.dumps(child),key,target))
     return outcome
 
 
@@ -428,7 +432,7 @@ def run_post(queue, url, archived, cookies, max_items=50, *, thread=None, should
                     # Older gallery-dl treats /videos/ID as a username and requests /user/videos/ID.
                     sub.items = lambda h=sub,t=target,i=player[1]: player_items(h,t,i)
                 subchild = child + ((child_index,) if context is not None else ())
-                child_work = (sub, safe, (position, subchild, when), ancestors | {safe})
+                child_work = (sub, safe, (position, subchild, when), ancestors | {safe}, target)
                 if extr.category == "socialmediagirlsforum" and pacing and imagepond(safe) and pacing.remaining():
                     deferred.append(child_work)
                 else:
@@ -523,10 +527,19 @@ def run_post(queue, url, archived, cookies, max_items=50, *, thread=None, should
     def visit_child(work, links_left=None):
         if on_link and not work[2][1]:
             on_link(post_id, work[2][0], links_left)
-        host, source, context, _ = work
+        host, source, context, ancestors, target = work
+        pos, prefix, when = context
+        link = saved_link if saved_link and not prefix else {
+            "position":pos,"target":target,"direct":False,"meta":{"post":{"date":when}}}
+        archive_check = queue is not None and not list_only and not list_links and recovery_keys is None
+        if archive_check and (prefix or not saved_link):
+            with closing(queue.connect()) as db, db:
+                outcome = local_file_link(queue,db,post_id,link,archived,thread,child_prefix=prefix)
+            if outcome:
+                outcomes.append(outcome)
+                return
         hooks = None
-        if (saved_link and queue and thread and not list_only and recovery_keys is None and
-                host.category == "imagepond" and host.subcategory == "file" and source == saved_link["target"] and not context[1]):
+        if archive_check and host.category == "imagepond" and host.subcategory == "file" and source == target:
             host.initialize()
             def check_redirect(response, *args, **kwargs):
                 if not response.is_permanent_redirect or urlsplit(response.url).path != urlsplit(source).path or not imagepond(response.url):
@@ -535,7 +548,7 @@ def run_post(queue, url, archived, cookies, max_items=50, *, thread=None, should
                 if imagepond_key(destination) not in archived:
                     return
                 with closing(queue.connect()) as db, db:
-                    outcome = local_file_link(queue,db,post_id,saved_link,archived,thread,
+                    outcome = local_file_link(queue,db,post_id,link,archived,thread,child_prefix=prefix,
                                               redirect=(destination,response.status_code))
                 if outcome:
                     response.close()
@@ -543,7 +556,7 @@ def run_post(queue, url, archived, cookies, max_items=50, *, thread=None, should
             hooks = host.session.hooks.setdefault("response",[])
             hooks.append(check_redirect)
         try:
-            walk(*work)
+            walk(host,source,context,ancestors)
         except ArchivedRedirect as resolved:
             outcomes.append(resolved.outcome)
         except WaitStopped:

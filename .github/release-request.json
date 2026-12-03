@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "id": "workbench-direct-archive-links-2.0.95",
+  "id": "workbench-album-archive-matches-2.0.96",
   "components": [
     "workbench"
   ],
   "publish": true,
-  "workbench_notes": "Count archived inline forum media immediately, even while its image host is cooling down. Preserve the direct source URL, original post and link position. Resumes existing photo checkpoints and records direct video IDs for future runs."
+  "workbench_notes": "Match previously archived files inside linked galleries before opening their individual pages. Preserve the post, full order within nested albums and prior file decisions. Downloads shows how many album files matched locally."
 }

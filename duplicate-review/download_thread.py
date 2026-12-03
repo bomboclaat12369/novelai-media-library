@@ -214,7 +214,10 @@ def thread_status(db):
                 FROM download_threads t JOIN thread_runs r ON t.url=r.url ORDER BY r.rowid DESC""")]
     has_cursor = db.execute("SELECT 1 FROM sqlite_schema WHERE name='thread_link_progress'").fetchone()
     has_links = bool(db.execute("SELECT 1 FROM sqlite_schema WHERE name='thread_links'").fetchone())
+    album_matches = db.execute("SELECT 1 FROM sqlite_schema WHERE name='album_archive_matches'").fetchone()
     for run in threads:
+        if album_matches:
+            run["album_local_matches"], = db.execute("SELECT count(*) FROM album_archive_matches WHERE thread=?",(run["url"],)).fetchone()
         run["images"] = image_counts(db,run["url"],has_links)
         if has_links:
             run["local_matches"], = db.execute("SELECT COUNT(*) FROM thread_links WHERE url=? AND state='matched_local'",

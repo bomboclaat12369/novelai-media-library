@@ -124,6 +124,9 @@ class DownloadQueue:
                     child_position TEXT, source_url TEXT, media_key TEXT REFERENCES media(media_key),
                     PRIMARY KEY(post_url,link_position,child_position,media_key));
                 CREATE INDEX IF NOT EXISTS occurrence_source ON occurrences(source_url,media_key);
+                CREATE TABLE IF NOT EXISTS album_archive_matches(
+                    thread TEXT,post TEXT,position INTEGER,child TEXT,media_key TEXT,source_url TEXT,
+                    PRIMARY KEY(thread,post,position,child,media_key));
                 CREATE TABLE IF NOT EXISTS attempts(
                     id INTEGER PRIMARY KEY, post_url TEXT NOT NULL, happened TEXT DEFAULT CURRENT_TIMESTAMP,
                     outcomes TEXT NOT NULL);
@@ -144,6 +147,8 @@ class DownloadQueue:
             tracking.journal().install(db, {
                 "media": (["media_key"], ["media_key","status","digest","size","error"], "download.media"),
                 "occurrences": (slot, slot + ["post_id","post_date","source_url"], "download.occurrence"),
+                "album_archive_matches": (["thread","post","position","child","media_key"],
+                    ["thread","post","position","child","media_key","source_url"], "download.album_archive_match"),
                 "source_details": (slot, slot + ["original_name","entry_url"], "download.source"),
                 "attempts": (["id"], ["id","post_url","happened","outcomes"], "download.attempt"),
                 "object_sites": (["digest"], ["digest","external_path","stamp"], "download.storage"),

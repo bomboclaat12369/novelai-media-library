@@ -420,6 +420,7 @@
       meterLabel.textContent = images.found.toLocaleString()+' identified images · '+
         postsDone.toLocaleString()+' of '+current.posts.toLocaleString()+' discovered posts processed';
       if (current.local_matches) meterLabel.textContent += ' · '+current.local_matches.toLocaleString()+' links matched locally';
+      if (current.album_local_matches) meterLabel.textContent += ' · '+current.album_local_matches.toLocaleString()+' album files matched locally';
       if (images.pending_sources) meterLabel.textContent += ' · '+images.pending_sources.toLocaleString()+' source links to check';
       if (current.next_page != null || postsDone<current.posts) meterLabel.textContent += ' · More images may be found';
       meter.setAttribute('aria-label','Progress through identified images');

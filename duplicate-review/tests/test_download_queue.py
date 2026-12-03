@@ -217,6 +217,41 @@ class ProviderTests(unittest.TestCase):
                 self.assertEqual(calls[before:],[alias] if pos==1 else [alias,destination])
                 self.assertEqual(result[0].get("redirect_url"),destination if pos==1 else None)
 
+    def test_archived_album_files_keep_nested_paths_without_opening_file_pages(self):
+        from gallery_dl import extractor
+        from gallery_dl.extractor.common import Message
+        post = "https://forums.socialmediagirls.com/posts/123/"
+        root = "https://forums.socialmediagirls.com/threads/fixture.1/"
+        domain = "https://www.imagepond.net"
+        album, nested = domain+"/a/album",domain+"/a/nested"
+        a,b = domain+"/i/first",domain+"/i/second"
+        find = extractor.find
+        visits = []
+        def fixture(url):
+            ext = find(url)
+            if url in (album,nested):
+                def items():
+                    visits.append(url)
+                    for child in ((a,nested,a) if url==album else (b,)):
+                        yield Message.Queue,child,{}
+                ext.items = items
+            elif url in (a,b):
+                ext.items = lambda:self.fail("Opened an already archived album file")
+            return ext
+        with tempfile.TemporaryDirectory() as tmp, patch.object(extractor,"find",side_effect=fixture):
+            queue = DownloadQueue(tmp)
+            link = dict(position=4,direct=False,target=album,source=album,meta={"post":{"id":"123","date":"2026-01-02"},"num":4})
+            archived = {"imagepondfirst":"quarantined","imagepondsecond":"archive_review"}
+            for _ in range(2):
+                rows=run_post(queue,post,archived,Path(tmp)/"cookies",None,thread=root,saved_link=link)
+                self.assertEqual([(r["status"],r["child"]) for r in rows],
+                                 [("quarantined",[1,1]),("archive_review",[2,1,1]),("quarantined",[3,1])])
+            self.assertEqual(visits,[album,nested]*2)
+            with closing(queue.connect()) as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM album_archive_matches WHERE thread=?",(root,)).fetchone(),(3,))
+                self.assertEqual(db.execute("SELECT child_position,source_url FROM occurrences WHERE post_id='123' "
+                    "AND link_position=4 ORDER BY child_position").fetchall(),[("[1, 1]",a),("[2, 1, 1]",b),("[3, 1]",a)])
+
     def test_goonbox_optional_metadata_warning_preserves_original(self):
         from gallery_dl import extractor
         from gallery_dl.extractor.common import Message
