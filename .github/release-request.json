@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "id": "workbench-historical-imgbb-ids-2.0.85",
+  "id": "workbench-download-status-2.0.86",
   "components": [
     "workbench"
   ],
   "publish": true,
-  "workbench_notes": "Workbench recognizes historical ImgBB images by the exact image ID saved in their filename. Archive and source previews preserve their post folder and quarantine status. Duplicate files and conflicting IDs stay in review."
+  "workbench_notes": "Downloads now puts the current source, progress, saved files, failures, host cooldown and pause or resume control at the top. Expand recent posts for individual file details. Source setup and archive review have their own sections."
 }

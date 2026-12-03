@@ -49,6 +49,7 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES + '/pl
       await held.getByRole('button',{name:'Close'}).click();
       await open.waitFor({state:'hidden'});
     }
+    await page.getByText('Download archive',{exact:true}).click();
     await page.getByLabel('Gallery-dl archives').fill(info.archive);
     await page.getByRole('button',{name:'Preview archive',exact:true}).click();
     await page.getByText('goonboxMissing',{exact:true}).waitFor();
@@ -71,7 +72,8 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES + '/pl
     await page.getByText(/Confirmed in post review .*Holiday_aBcd345Z/).waitFor();
     await page.getByLabel('Archive evidence').selectOption('ambiguous');
     await page.getByText('imagepondscene',{exact:true}).waitFor();
-    await page.getByText('Download from a source',{exact:true}).click();
+    if (!await page.getByLabel('Forum post or thread URL').isVisible())
+      await page.getByText('Download from a source',{exact:true}).click();
     await page.getByText('New image 0',{exact:true}).waitFor();
     await page.getByRole('button',{name:'Next results'}).click();
     await page.getByText('New image 41',{exact:true}).waitFor();
@@ -130,7 +132,34 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES + '/pl
     await excluded.getByRole('button',{name:'Close'}).click();
     await page.getByRole('checkbox',{name:'Recover Lost two.png'}).waitFor();
     await page.getByRole('dialog').getByRole('button',{name:'Close',exact:true}).click();
+    // Open an active collection the same way a user returning to a long job would.
+    const active={running:true, can_pause:true, message:'Downloading thread…', imagepond_wait:38,
+      intake_counts:{complete:12},threads:[{url:'https://forums.socialmediagirls.com/threads/fixture.123/',
+        page:4,phase:'running',posts:60,checked:8,failed:47}],
+      attempts:[{post:'https://forums.socialmediagirls.com/posts/123/',count:1,counts:{failed:1},
+        outcomes:[{position:1,status:'failed',key:'fixture123',error:'Media host: HTTP 404'}]}]};
+    await page.route('**/api/organizer/download-status',r=>r.fulfill({json:active}));
     await page.getByRole('button',{name:'Downloads…',exact:true}).click();
+    const panel=page.locator('.dl-hero');
+    await panel.getByText('55 of 60 discovered posts processed').waitFor();
+    await panel.getByText(/12 files saved/).waitFor();
+    await panel.getByText(/38s/).waitFor();
+    assert.equal(await panel.locator('progress').evaluate(p=>p.value/p.max),55/60);
+    await panel.getByRole('button',{name:'Pause download'}).waitFor();
+    await page.setViewportSize({width:390,height:780});
+    assert.ok(await page.locator('dialog.downloads').evaluate(d=>d.scrollWidth<=d.clientWidth+1));
+    await page.getByText('Recent activity and errors',{exact:true}).click();
+    await page.getByText('Post 123',{exact:true}).click();
+    await page.getByText(/Position 1 .*fixture123/).waitFor();
+    if(process.env.WORKBENCH_DOWNLOAD_SCREENSHOT){
+      await page.setViewportSize({width:1060,height:880});
+      await page.getByText('Recent activity and errors',{exact:true}).click();
+      await page.locator('dialog.downloads').evaluate(d=>{
+        for(const section of d.querySelectorAll('.dl-fold'))section.open=false;
+        d.scrollTop=0;
+      });
+      await page.locator('dialog.downloads').screenshot({path:process.env.WORKBENCH_DOWNLOAD_SCREENSHOT});
+    }
     await page.getByRole('button',{name:'Review downloaded copies…'}).click();
     await page.waitForURL(url => url.pathname === '/');
     assert.deepEqual(errors,[]);

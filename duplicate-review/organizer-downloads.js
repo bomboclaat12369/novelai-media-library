@@ -3,8 +3,11 @@
   const open = button('Downloads…', show);
   $('collectionFolders').after(open);
   const dialog = el('dialog');
-  dialog.style.cssText = 'width:min(850px,93vw);height:auto;max-height:88vh;overflow:auto';
+  dialog.className = 'downloads';
+  dialog.setAttribute('aria-labelledby','downloadsTitle');
   const title = el('h2', 'Downloads');
+  title.id = 'downloadsTitle';
+  const collectionName = el('span', '', 'dl-collection');
   const roots = el('p', '', 'muted');
   const label = el('label', 'Gallery-dl archives (one path per line)');
   const paths = el('textarea');
@@ -36,7 +39,7 @@
   });
   const check = button('Preview archive', preview, 'primary');
   const close = button('Close', () => dialog.close());
-  controls.append(browse, check, reviewPost, reviewVideos, olderVideos, close);
+  controls.append(browse, check, reviewPost);
   const status = el('p');
   status.setAttribute('role', 'status');
   const filter = el('select');
@@ -64,6 +67,15 @@
   noArchive.type = 'checkbox';
   const noArchiveLabel = el('label');
   noArchiveLabel.append(noArchive, ' This collection has no download archive');
+  function archivesReady() {
+    if (noArchive.checked || (report && !report.issues.length)) return true;
+    archivePanel.open = true;
+    status.textContent = report?.issues.length ? 'Resolve the archive scan issues before downloading.' :
+      archivePaths().length ? 'Click Preview archive to check the selected archive.' :
+      'Choose your collection’s download archive, or select “This collection has no download archive”.';
+    (archivePaths().length ? check : browse).focus();
+    return false;
+  }
   const download = button('Download thread', () => startThread(source.value.trim()), 'primary');
   function sourceControls() {
     const instagram = /^https:\/\/(www\.)?instagram\.com\//i.test(source.value.trim());
@@ -79,15 +91,16 @@
     } catch (e) { if (requested === job) progress.textContent = e.message; }
   });
   async function startThread(url) {
-    if (!noArchive.checked && !report) {
-      progress.textContent = 'Preview the collection’s archives above first.';
-      return;
-    }
+    if (!archivesReady()) return;
     const requested = job;
     download.disabled = true;
     try {
       const state = await api('download-thread', {job,url,archives:archivePaths(),no_archive:noArchive.checked});
-      if (requested === job) present(state);
+      if (requested === job) {
+        progress.textContent='';
+        pilot.open=archivePanel.open=false;
+        present(state);
+      }
     } catch (e) { if (requested === job) { progress.textContent = e.message; download.disabled = false; } }
   }
   const progress = el('p', '', 'muted');
@@ -95,10 +108,7 @@
   const recent = el('div');
   const pilot = el('details');
   const previewSource = button('Preview source changes', () => {
-    if (!noArchive.checked && (!report || report.issues.length)) {
-      progress.textContent='Preview the collection’s archives first, or select that it has no download archive.';
-      return;
-    }
+    if (!archivesReady()) return;
     previewCategory.value='new';
     previewOffset=0;
     loadSourceReport('start');
@@ -144,7 +154,7 @@
     showExcluded(0);
   });
   excludedList.hidden=true;
-  controls.insertBefore(excludedList,close);
+  controls.append(excludedList);
   async function showExcluded(offset,key) {
     excludedPanel.inert=true;
     try {
@@ -243,12 +253,95 @@
     } catch (e) { status.textContent = e.message; }
     finally { compare.disabled = false; }
   });
-  pilot.append(el('summary', 'Download from a source'), el('p', 'Preview existing archives first. A forum test checks up to three items. An Instagram test checks one item each from posts and reels.'),
-    noArchiveLabel, el('p'), sourceLabel, source, previewSource, download, run, pause, progress, previewPanel, recent);
+  const setupActions = el('div', undefined, 'dl-actions');
+  setupActions.append(download, previewSource, run);
+  pilot.append(el('summary', 'Download from a source'), sourceLabel, source, setupActions, previewPanel);
+  const hero = el('section', undefined, 'dl-hero');
+  const phase = el('span', '', 'dl-phase');
+  const heading = el('h3');
+  const subtitle = el('p', '', 'muted');
+  const command = el('div', undefined, 'dl-command');
+  const heroHead = el('div', undefined, 'dl-hero-head');
+  const identity = el('div');
+  identity.append(phase,heading,subtitle);
+  command.append(pause);
+  heroHead.append(identity,command);
+  const metrics = el('div', undefined, 'dl-metrics');
+  const meter = el('progress');
+  const meterLabel = el('p', '', 'dl-caption');
+  const liveNote = el('p', '', 'dl-note');
+  const intakeSummary = el('p', '', 'dl-caption');
+  const lastIssue = el('p', '', 'dl-note');
+  hero.append(heroHead,metrics,meter,meterLabel,intakeSummary,liveNote,lastIssue);
+  const archivePanel = el('details', undefined, 'dl-fold');
+  archivePanel.append(el('summary','Download archive'),roots,label,paths,controls,noArchiveLabel,status,filter,explanation,rows,more);
+  const activity = el('details', undefined, 'dl-fold');
+  activity.append(el('summary','Recent activity and errors'),recent);
+  const otherRuns = el('div', undefined, 'dl-runs');
+  const storage = el('p', '', 'muted');
+  const phases = {running:'Downloading',paused:'Paused',interrupted:'Interrupted',pausing:'Pausing',
+    finished:'Finished',source_error:'Source needs attention'};
+  function sourceName(thread) {
+    if (!thread) return '';
+    try {
+      const parts = new URL(thread.url).pathname.split('/').filter(Boolean);
+      return thread.instagram ? '@'+parts[0] : (parts[1] || '').replace(/\.\d+$/,'').replace(/-/g,' ');
+    } catch { return thread.url; }
+  }
+  function metric(label,value,style) {
+    const box = el('div',undefined,'dl-metric '+style);
+    box.append(el('b',value.toLocaleString()),el('span',label));
+    return box;
+  }
+  function resume(thread) {
+    return button(thread.phase==='finished' ? 'Retry failed items' : (thread.instagram?'Resume profile':'Resume thread'),()=>startThread(thread.url));
+  }
+  let dashboardKey, activityKey;
+  function dashboard(state) {
+    const threads = state.threads || [];
+    const thread = threads.find(t=>t.phase==='running' || t.phase==='pausing') || threads[0];
+    const key = JSON.stringify([threads,state.running,state.can_pause]);
+    if (dashboardKey === key) return;
+    dashboardKey = key;
+    const currentPhase = (thread && (!state.running || ['running','pausing'].includes(thread.phase))) ? thread.phase :
+      (state.running ? 'running' : 'idle');
+    const current = currentPhase==='running' && thread?.phase!=='running' ? null : thread;
+    hero.dataset.phase = currentPhase;
+    phase.textContent = phases[currentPhase] || 'Idle';
+    heading.textContent = current ? sourceName(current) : (state.running?'Starting download':'No active download');
+    subtitle.textContent = current ? (current.instagram?'Instagram · Posts and reels':'Forum thread · Page '+current.page+' indexed') : '';
+    metrics.replaceChildren();
+    meter.hidden = meterLabel.hidden = metrics.hidden = !current;
+    if (current) {
+      const unit = current.instagram?'items':'posts';
+      const done = current.checked + current.failed;
+      metrics.append(metric(current.instagram?'Items found':'Posts found',current.posts,''),
+        metric('Checked',current.checked,'ok'),metric('Failed',current.failed,'warn'),
+        metric('Remaining',Math.max(0,current.posts-done),''));
+      meter.max = Math.max(1,current.posts);
+      meter.value = done;
+      meterLabel.textContent = done.toLocaleString()+' of '+current.posts.toLocaleString()+' discovered '+unit+' processed';
+      meter.setAttribute('aria-label',meterLabel.textContent);
+    }
+    for (const child of [...command.children]) if (child!==pause) child.remove();
+    if (current && !state.running && (current.phase!=='finished' || current.failed)) command.append(resume(current));
+    otherRuns.replaceChildren();
+    for (const other of threads.filter(t=>t!==current)) {
+      const line=el('div',undefined,'dl-run');
+      line.append(el('strong',sourceName(other)),el('span',phases[other.phase] || other.phase,'muted'));
+      if (!state.running && (other.phase!=='finished' || other.failed)) line.append(resume(other));
+      otherRuns.append(line);
+    }
+  }
   pause.hidden = true;
   let timer;
   function present(state) {
     clearTimeout(timer);
+    hero.hidden=false;
+    if (dashboardKey===undefined) {
+      pilot.open=!state.running && !state.threads?.length;
+      if (state.running) archivePanel.open=false;
+    }
     const completed=workerRunning && !state.running;
     workerRunning=state.running;
     recover.disabled=exclude.disabled=recovering || workerRunning || !recoverySelection.size;
@@ -257,48 +350,57 @@
     if(completed && sourceReport && dialog.open)loadSourceReport();
     reviewVideos.hidden = !state.held_videos;
     reviewVideos.textContent = 'Review videos without audio ('+(state.held_videos || 0)+')';
-    progress.textContent = state.message;
-    if (state.imagepond_wait != null) {
-      const next = state.imagepond_wait ? ' Next request available in ' + state.imagepond_wait + 's.' : '';
-      progress.textContent += (state.message ? ' ' : '') + 'ImagePond allows one request per minute.' + next;
-    }
+    dashboard(state);
+    intakeSummary.textContent = state.intake_counts ? 'Collection intake · '+(state.intake_counts.complete || 0).toLocaleString()+' files saved' : '';
+    const error = state.attempts.flatMap(a=>a.outcomes).find(item=>item.error)?.error;
+    lastIssue.textContent = error ? 'Recent issue · '+(error.includes('404')?'The media host could not find a file (404).':error) : '';
+    liveNote.textContent = state.running && state.imagepond_wait > 0 ?
+      'ImagePond rate limit · Next request available in '+state.imagepond_wait+'s' :
+      (state.running && state.imagepond_wait === 0 ? 'ImagePond is limited to one request per minute.' : state.message || '');
     run.disabled = state.running || (!noArchive.checked && (!report || !!report.issues.length));
     download.disabled = state.running;
     pause.hidden = !state.can_pause;
+    storage.textContent = state.intake_folder ? 'Intake folder · '+state.intake_folder : '';
+    if (dialog.open) timer = setTimeout(refreshDownloads, state.running ? 3000 : 10000);
+    const key = JSON.stringify(state.attempts);
+    if (activityKey===key) return;
+    activityKey = key;
+    const expanded = new Set([...recent.querySelectorAll('details[open]')].map(d=>d.dataset.key));
     recent.replaceChildren();
-    if (state.intake_folder) recent.append(el('p', 'Intake folder · ' + state.intake_folder));
-    for (const thread of state.threads || []) {
-      const item = el('div');
-      const phases = {running:'Downloading',paused:'Paused',interrupted:'Interrupted',pausing:'Pausing',
-        finished:thread.failed ? 'Finished with failures' : 'Finished',source_error:thread.instagram?'Check Instagram source':'Check forum session'};
-      const counts = thread.instagram ? [thread.checked+' of '+thread.posts+' items checked'] :
-        ['Page '+thread.page+' indexed',thread.checked+' of '+thread.posts+' posts checked'];
-      item.append(el('strong', thread.url), el('p', [phases[thread.phase],...counts,thread.failed+' failed'].join(' · ')));
-      if (!state.running && (thread.phase !== 'finished' || thread.failed)) {
-        item.append(button(thread.phase === 'finished' ? 'Retry failed items' : (thread.instagram?'Resume profile':'Resume thread'), () => startThread(thread.url)));
-      }
-      recent.append(item);
-    }
     const states = {complete:'Saved to intake', reused:'Already verified', failed:'Failed',
       quarantined:'In quarantine', located:'Located by archive ID', recovery:'Review for recovery',
       archive_review:'Archive entry needs review', unsupported:'Unsupported source', review_streams:'Review video without audio',
       protected:'Skipped because a prior file or decision was found',excluded:'Excluded from recovery',
       check_file:'Inspect archived file',limited:'More items remain beyond the pilot limit'};
     for (const attempt of state.attempts) {
-      recent.append(el('strong', attempt.post));
-      for (const item of attempt.outcomes) recent.append(el('p',
+      const entry = el('details',undefined,'dl-attempt');
+      entry.dataset.key = attempt.post+' '+attempt.when;
+      entry.open = expanded.has(entry.dataset.key);
+      const summary = el('summary');
+      const id = /\/posts\/(\d+)/.exec(attempt.post)?.[1];
+      summary.append(el('strong', id ? 'Post '+id : attempt.post),
+        el('span',Object.entries(attempt.counts || {}).map(([s,n])=>n+' '+(states[s] || s).toLowerCase()).join(' · '),'muted'));
+      entry.append(summary);
+      for (const item of attempt.outcomes) entry.append(el('p',
         [item.position && 'Position ' + [item.position, ...(item.child || [])].join('.'), item.key || item.source,
           states[item.status] || item.status, item.error].filter(Boolean).join(' · ')));
-      if (attempt.count > attempt.outcomes.length) recent.append(el('p', 'Showing the first '+attempt.outcomes.length+' of '+attempt.count+' outcomes.'));
+      if (attempt.count > attempt.outcomes.length) entry.append(el('p', 'Showing the first '+attempt.outcomes.length+' of '+attempt.count+' outcomes.'));
+      recent.append(entry);
     }
-    if (state.running && dialog.open) timer = setTimeout(refreshDownloads, 3000);
+    if (!recent.childElementCount) recent.append(el('p','No recent activity.','muted'));
   }
   async function refreshDownloads() {
     const requested = job;
     try {
       const state = await api('download-status', {job});
       if (job === requested && dialog.open) present(state);
-    } catch (e) { if (requested === job) progress.textContent = e.message; }
+    } catch (e) {
+      if (requested===job && dialog.open) {
+        liveNote.textContent='Status unavailable · Showing the last update. Retrying…';
+        clearTimeout(timer);
+        timer=setTimeout(refreshDownloads,5000);
+      }
+    }
   }
   dialog.addEventListener('close', () => {
     clearTimeout(timer);
@@ -306,10 +408,17 @@
     previewSeq++;
     if (job === data?.job) refresh().catch(e => toast(e.message));
   });
-  dialog.append(title, roots, label, paths, controls, status, pilot, filter, explanation, rows, more);
+  const header = el('header',undefined,'dl-header');
+  header.append(title,collectionName,close);
+  const body = el('div',undefined,'dl-body');
+  pilot.className='dl-fold';
   const review = el('div');
   review.append(el('p','Finished photos appear in Posts. Start a comparison batch to review possible copies side by side. It replaces the current duplicate scan. Downloads can continue.'),compare);
-  pilot.after(review);
+  review.className='dl-review';
+  review.append(reviewVideos,olderVideos);
+  body.append(hero,progress,otherRuns,pilot,archivePanel,activity,review);
+  activity.append(storage);
+  dialog.append(header,body);
   document.body.append(dialog);
   let job, report, filtered = [], visible = 0;
   function archivePaths() { return paths.value.split(/\r?\n/).map(s => s.trim()).filter(Boolean); }
@@ -326,6 +435,8 @@
   }
   function show() {
     if (!data?.job) return toast('Choose a collection first.');
+    progress.textContent='';
+    dashboardKey=undefined;
     if (job !== data.job) {
       job = data.job;
       clear();
@@ -336,9 +447,15 @@
       source.value = '';
       sourceControls();
       recent.replaceChildren();
+      dashboardKey=activityKey=undefined;
+      progress.textContent='';
+      hero.hidden = true;
+      otherRuns.replaceChildren();
+      pilot.open = archivePanel.open = activity.open = false;
       status.textContent = '';
     }
     roots.textContent = 'Compare archives with files in ' + data.roots.join(', ');
+    collectionName.textContent = $('collectionPicker').selectedOptions[0]?.textContent || '';
     dialog.showModal();
     refreshDownloads();
     loadSourceReport();

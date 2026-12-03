@@ -72,11 +72,13 @@ class DownloadPilot:
         database = self.directory(collection) / "downloads.sqlite3"
         attempts = []
         threads = []
+        intake_counts = {}
         held_videos = excluded_count = 0
         if database.is_file():
             with closing(sqlite3.connect(database.as_uri()+"?mode=ro", uri=True)) as db:
                 if db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='media'").fetchone():
-                    held_videos, = db.execute("SELECT COUNT(*) FROM media WHERE status='review_streams'").fetchone()
+                    intake_counts = dict(db.execute("SELECT status,count(*) FROM media GROUP BY status"))
+                    held_videos = intake_counts.get("review_streams", 0)
                 if db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='recovery_exclusions'").fetchone():
                     excluded_count, = db.execute("SELECT COUNT(*) FROM recovery_exclusions WHERE excluded=1").fetchone()
                 threads = thread_status(db) + instagram.statuses(db)
@@ -99,7 +101,7 @@ class DownloadPilot:
             if saved_token == token and (database.parent / ("pause-"+token)).exists():
                 thread["phase"] = "pausing"
         location = database.parent / "files"
-        return {"running":running, "can_pause":bool(token), "threads":threads, "message":message, "attempts":attempts,"held_videos":held_videos,
+        return {"running":running, "can_pause":bool(token), "threads":threads, "message":message, "attempts":attempts,"held_videos":held_videos,"intake_counts":intake_counts,
                 "imagepond_wait":ImagePondPacing(database.parent).remaining(),
                 "excluded_count":excluded_count,"intake_folder":str(location) if location.is_dir() else None}
 
