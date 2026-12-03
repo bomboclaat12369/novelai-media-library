@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "id": "workbench-download-item-progress-2.0.88",
+  "id": "workbench-thread-image-queue-2.0.89",
   "components": [
     "workbench"
   ],
   "publish": true,
-  "workbench_notes": "Follow the current forum post, source link and recorded media as a download runs. The dashboard distinguishes queued posts on discovered pages from links within a post and indicates when more pages are waiting to be indexed."
+  "workbench_notes": "Forum downloads save available images across posts during ImagePond waits, preserve original post positions and resume queued links. The main progress counter shows identified images remaining, separating saved, skipped and attention-needed images from post discovery."
 }

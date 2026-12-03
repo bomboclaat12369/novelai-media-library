@@ -56,6 +56,47 @@ class ThreadCheckpointTests(unittest.TestCase):
             index.download("test",lambda u,p:(["11","12"],None),process,lambda:False)
             self.assertNotIn("current_post",snapshot())
 
+    def test_paused_link_resumes_without_reopening_post_or_repeating_saved_images(self):
+        from imagepond_pacing import ImagePondPacing
+        from thread_images import POST_BASE
+        with tempfile.TemporaryDirectory() as root:
+            q = DownloadQueue(Path(root)/"intake")
+            gate = ImagePondPacing(q.directory)
+            discovered, transferred = [], []
+            interrupted = False
+            def discover(post):
+                discovered.append(post)
+                files = ["shared.png","slow.png","clip.mp4"] if post=="11" else ["shared.png"]
+                return [dict(status="listed",target="https://example.invalid/"+name,
+                             source="https://example.invalid/"+name,position=i,
+                             image_key=name if name.endswith(".png") else None)
+                        for i,name in enumerate(files,1)]
+            def transfer(post, task):
+                nonlocal interrupted
+                key = task["target"].split("/")[-1]
+                transferred.append((post,key))
+                if key == "slow.png" and not interrupted:
+                    interrupted = True
+                    return [{"status":"paused"}]
+                q.observe(key,post_url=POST_BASE+post+"/",post_id=post,post_date=None,
+                          position=task["position"],child="[]",source_url=task["source"],
+                          original_name=key,initial="located")
+                return [{"status":"located"}]
+            def run(token):
+                return ThreadIndex(q,URL).download(token,lambda u,p:(["11","12"],None),discover,
+                                                   lambda:False,transfer=transfer,pacing=gate)
+            self.assertEqual(run("one"),"paused")
+            with closing(q.connect()) as db:
+                self.assertEqual(thread_status(db)[0]["images"]["remaining"],1)
+            self.assertEqual(run("two"),"finished")
+            self.assertEqual(discovered,["11","12"])
+            self.assertEqual(transferred.count(("11","shared.png")),1)
+            self.assertEqual(transferred.count(("11","slow.png")),2)
+            with closing(q.connect()) as db:
+                self.assertEqual(thread_status(db)[0]["images"],
+                    dict(found=2,remaining=0,saved=2,skipped=0,attention=0,pending_sources=0))
+                self.assertEqual(db.execute("SELECT count(*) FROM occurrences WHERE media_key='shared.png'").fetchone(),(2,))
+
     def test_interrupted_storage_does_not_mark_post_checked(self):
         with tempfile.TemporaryDirectory() as root:
             queue = DownloadQueue(root)

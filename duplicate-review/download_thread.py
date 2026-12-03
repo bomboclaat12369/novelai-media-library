@@ -8,6 +8,7 @@ from urllib.parse import urljoin
 
 from download_post import FORUM_THREAD
 import tracking
+from thread_images import ThreadWork, image_counts
 
 
 def thread_url(url):
@@ -79,9 +80,15 @@ class ThreadIndex:
                     url TEXT NOT NULL, post TEXT NOT NULL, result TEXT NOT NULL, PRIMARY KEY(url,post));
                 CREATE TABLE IF NOT EXISTS thread_link_progress(
                     url TEXT PRIMARY KEY, token TEXT NOT NULL, post TEXT NOT NULL, position INTEGER NOT NULL, links_left INTEGER);
+                CREATE TABLE IF NOT EXISTS thread_links(
+                    url TEXT NOT NULL, post TEXT NOT NULL, position INTEGER NOT NULL, pond INTEGER NOT NULL,
+                    image_key TEXT, source TEXT NOT NULL, message TEXT NOT NULL, state TEXT NOT NULL, PRIMARY KEY(url,post,position));
+                CREATE INDEX IF NOT EXISTS thread_link_post_state ON thread_links(url,post,state);
+                CREATE INDEX IF NOT EXISTS thread_link_queue ON thread_links(url,pond,state);
                 CREATE TABLE IF NOT EXISTS thread_runs(url TEXT PRIMARY KEY, token TEXT, phase TEXT);
             """)
             tracking.journal().install(db,{
+                "thread_links": (["url","post","position"], ["url","post","position","source","image_key"], "download.thread_link"),
                 "thread_posts": (["url","post"], ["url","post","page","slot"], "download.thread_post"),
                 "thread_results": (["url","post"], ["url","post","result"], "download.thread_result"),
             })
@@ -138,8 +145,8 @@ class ThreadIndex:
                 SELECT url,token,?,?,? FROM thread_runs WHERE url=? AND token=? AND phase='running'""",
                 (post,position,links_left,self.url,token))
 
-    def download(self, token, fetch, process, paused):
-        """Finish discovered posts before requesting another page. Retry old failures once per run."""
+    def download(self, token, fetch, process, paused, *, transfer=None, pacing=None):
+        """Resume discovered links and posts. Retry old failures once per completed run."""
         with closing(self.queue.connect()) as db, db:
             self.use_source_preview(db)
             previous = db.execute("SELECT phase FROM thread_runs WHERE url=?", (self.url,)).fetchone()
@@ -149,39 +156,16 @@ class ThreadIndex:
                     db.execute("""UPDATE download_threads SET next_page=MAX(1,last_page)
                         WHERE url=? AND next_page IS NULL""",(self.url,))
             db.execute("UPDATE thread_runs SET phase='interrupted' WHERE phase='running'")
+            db.execute("UPDATE thread_links SET state='queued' WHERE url=? AND state='active'",(self.url,))
             db.execute("DELETE FROM thread_link_progress WHERE url=?", (self.url,))
             db.execute("INSERT OR REPLACE INTO thread_runs VALUES(?,?,'running')", (self.url, token))
         phase = "interrupted"
         try:
-            while not paused():
-                with closing(self.queue.connect()) as db:
-                    post = db.execute("""SELECT p.post FROM thread_posts p LEFT JOIN thread_results r
-                        ON r.url=p.url AND r.post=p.post WHERE p.url=? AND (r.result IS NULL OR r.result='retry')
-                        ORDER BY p.page,p.slot LIMIT 1""",(self.url,)).fetchone()
-                    following, = db.execute("SELECT next_page FROM download_threads WHERE url=?", (self.url,)).fetchone()
-                if post:
-                    outcomes = process(post[0])
-                    statuses = {row["status"] for row in outcomes}
-                    if "paused" in statuses:
-                        break
-                    result = "failed" if "failed" in statuses else "checked"
-                    # A broken forum session must not turn every post on the page into a failure.
-                    if any(row.get("error") in ("AuthenticationError","AuthorizationError","HttpError","HttpRetry")
-                           and row.get("source") == f"https://forums.socialmediagirls.com/posts/{post[0]}/"
-                           for row in outcomes):
-                        phase = "source_error"
-                        return phase
-                    with closing(self.queue.connect()) as db, db:
-                        db.execute("INSERT OR REPLACE INTO thread_results VALUES(?,?,?)",(self.url,post[0],result))
-                elif following is not None:
-                    self.advance(fetch)
-                else:
-                    phase = "finished"
-                    return phase
-            phase = "paused"
+            phase = ThreadWork(self, fetch, process, transfer, paused, pacing).run()
             return phase
         finally:
             with closing(self.queue.connect()) as db, db:
+                db.execute("UPDATE thread_links SET state='queued' WHERE url=? AND state='active'",(self.url,))
                 db.execute("UPDATE thread_runs SET phase=? WHERE url=? AND token=?",(phase,self.url,token))
 
 
@@ -195,21 +179,28 @@ def thread_status(db):
                 (SELECT count(*) FROM thread_results f WHERE f.url=t.url AND f.result='failed')
                 FROM download_threads t JOIN thread_runs r ON t.url=r.url ORDER BY r.rowid DESC""")]
     has_cursor = db.execute("SELECT 1 FROM sqlite_schema WHERE name='thread_link_progress'").fetchone()
+    has_links = bool(db.execute("SELECT 1 FROM sqlite_schema WHERE name='thread_links'").fetchone())
     for run in threads:
+        run["images"] = image_counts(db,run["url"],has_links)
         if run["phase"] != "running":
             continue
         post = db.execute("""SELECT p.post FROM thread_posts p LEFT JOIN thread_results r
             ON p.url=r.url AND p.post=r.post WHERE p.url=? AND (r.result IS NULL OR r.result='retry')
             ORDER BY p.page,p.slot LIMIT 1""",(run["url"],)).fetchone()
-        if not post:
+        active = has_links and db.execute("""SELECT post,position FROM thread_links
+            WHERE url=? AND state='active' ORDER BY pond, rowid LIMIT 1""",(run["url"],)).fetchone()
+        if not active and not post:
             continue
-        post_id = post[0]
+        post_id = active[0] if active else post[0]
         cursor = has_cursor and db.execute("""SELECT position,links_left FROM thread_link_progress
             WHERE url=? AND token=? AND post=?""",(run["url"],run["token"],post_id)).fetchone()
+        left = (db.execute("""SELECT COUNT(*) FROM thread_links WHERE url=? AND post=?
+            AND state IN ('queued','active')""",(run["url"],post_id)).fetchone()[0] if active
+                else cursor[1] if cursor else None)
         records, = db.execute("SELECT COUNT(*) FROM occurrences WHERE post_url=?",
                               (f"https://forums.socialmediagirls.com/posts/{post_id}/",)).fetchone()
-        run["current_post"] = {"id":post_id, "position":cursor[0] if cursor else None,
-                               "links_left":cursor[1] if cursor else None, "records":records}
+        run["current_post"] = {"id":post_id, "position":active[1] if active else cursor[0] if cursor else None,
+                               "links_left":left, "records":records}
     return threads
 
 

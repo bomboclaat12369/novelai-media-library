@@ -26,6 +26,7 @@ class ImagePondPacing:
         self.path = Path(collection_directory).parent / 'imagepond-pacing.sqlite3'
         self.clock = clock
         self.sleep = sleep
+        self.while_waiting = None
 
     def remaining(self):
         if not self.path.is_file():
@@ -72,6 +73,8 @@ class ImagePondPacing:
             remaining = self.claim()
             if not remaining:
                 return
+            if self.while_waiting and self.while_waiting():
+                continue  # Other work consumed time. Recheck the shared clock before sending.
             while remaining > 0:
                 step = min(remaining, 1 if stopped else 60)
                 self.sleep(step)

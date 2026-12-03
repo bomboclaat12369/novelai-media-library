@@ -362,7 +362,22 @@
     subtitle.textContent = current ? (current.instagram?'Instagram · Posts and reels':'Forum thread · Page '+current.page+' indexed') : '';
     metrics.replaceChildren();
     meter.hidden = meterLabel.hidden = metrics.hidden = !current;
-    if (current) {
+    if (current && !current.instagram && current.images) {
+      const images = current.images;
+      const discovering = current.next_page != null || current.checked+current.failed < current.posts;
+      const remaining = !images.remaining && discovering ? '0 known' : images.remaining;
+      metrics.append(metric('Images remaining',remaining,''),
+        metric('Saved or located',images.saved,'ok'),metric('Need attention',images.attention,'warn'),
+        metric('Skipped',images.skipped,''));
+      meter.max = Math.max(1,images.found);
+      meter.value = images.found-images.remaining;
+      const postsDone = current.checked + current.failed;
+      meterLabel.textContent = images.found.toLocaleString()+' identified images · '+
+        postsDone.toLocaleString()+' of '+current.posts.toLocaleString()+' discovered posts processed';
+      if (images.pending_sources) meterLabel.textContent += ' · '+images.pending_sources.toLocaleString()+' source links to check';
+      if (current.next_page != null || postsDone<current.posts) meterLabel.textContent += ' · More images may be found';
+      meter.setAttribute('aria-label','Progress through identified images');
+    } else if (current) {
       const unit = current.instagram?'items':'posts';
       const done = current.checked + current.failed;
       metrics.append(metric(current.instagram?'Items found':'Posts found',current.posts,''),

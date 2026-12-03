@@ -135,20 +135,25 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES + '/pl
     // Open an active collection the same way a user returning to a long job would.
     const active={running:true, can_pause:true, message:'Downloading thread…', imagepond_wait:38,
       intake_counts:{complete:12},threads:[{url:'https://forums.socialmediagirls.com/threads/fixture.123/',
+        images:{found:20,remaining:9,saved:8,attention:2,skipped:1,pending_sources:3},
         page:4,next_page:5,phase:'running',posts:60,checked:8,failed:47,current_post:{id:'456',position:1,links_left:2,records:0}}],
       attempts:[{post:'https://forums.socialmediagirls.com/posts/123/',count:1,counts:{failed:1},
         outcomes:[{position:1,status:'failed',key:'fixture123',error:'Media host: HTTP 404'}]}]};
     await page.route('**/api/organizer/download-status',r=>r.fulfill({json:active}));
     await page.getByRole('button',{name:'Downloads…',exact:true}).click();
     const panel=page.locator('.dl-hero');
-    await panel.getByText('55 of 60 discovered posts processed · More pages to check').waitFor();
-    await panel.getByText('Posts queued').waitFor();
+    await panel.getByText(/20 identified images · 55 of 60 discovered posts processed · 3 source links to check/).waitFor();
+    const remaining = panel.locator('.dl-metric').filter({hasText:'Images remaining'}).locator('b');
+    assert.equal(await remaining.textContent(),'9');
     await panel.getByText('Post #456 · Checking link #1 · 2 links left in this post · 0 media items recorded').waitFor();
+    active.threads[0].images.remaining = 8;
+    active.threads[0].images.saved = 9;
     active.threads[0].current_post = {id:'456',position:2,links_left:1,records:1};
     await panel.getByText('Post #456 · Checking link #2 · 1 link left in this post · 1 media item recorded').waitFor();
     await panel.getByText(/12 files saved/).waitFor();
     await panel.getByText(/38s/).waitFor();
-    assert.equal(await panel.locator('progress').evaluate(p=>p.value/p.max),55/60);
+    assert.equal(await panel.locator('progress').evaluate(p=>p.value/p.max),12/20);
+    assert.equal(await remaining.textContent(),'8');
     await panel.getByRole('button',{name:'Pause download'}).waitFor();
     await page.getByText('Download failure report',{exact:true}).click();
     await page.getByText(/The older record has no further detail/).waitFor();

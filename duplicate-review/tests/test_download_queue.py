@@ -91,6 +91,86 @@ class ProviderTests(unittest.TestCase):
                      on_link=lambda post, pos, left: links.append((pos,left)))
         self.assertEqual(links,[(2,None),(1,2),(3,1)])
 
+    def test_thread_saves_later_post_during_imagepond_wait_and_keeps_gallery_order(self):
+        from gallery_dl import extractor
+        from gallery_dl.extractor.common import Message
+        from download_thread import ThreadIndex, thread_status
+        from imagepond_pacing import ImagePondPacing
+        root = "https://forums.socialmediagirls.com/threads/example.123/"
+        base = "https://forums.socialmediagirls.com/posts/"
+        pond = "https://www.imagepond.net/image/sunset"
+        album = "https://pixeldrain.com/l/fixture"
+        now = [1000]
+        requests = []
+        snapshots = []
+        def sleep(seconds):
+            now[0] += seconds
+        class Media(BaseHTTPRequestHandler):
+            def log_message(self,*args): pass
+            def do_GET(self):
+                requests.append((self.path,now[0]))
+                body = tiny_png(len(self.path))
+                self.send_response(200)
+                self.send_header("Content-Type","image/png")
+                self.send_header("Content-Length",str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+        server = ThreadingHTTPServer(("127.0.0.1",0),Media)
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever,daemon=True).start()
+        self.addCleanup(server.shutdown)
+        target = f"http://127.0.0.1:{server.server_port}/"
+        find = extractor.find
+        listed = []
+        def fixture(url):
+            ext = find(url)
+            if url.startswith(base):
+                post = url.split("/")[-2]
+                def listing():
+                    listed.append(post)
+                    if post == "11":
+                        yield Message.Queue,pond,{"post":{"id":post},"num":3}
+                    else:
+                        yield Message.Queue,album,{"post":{"id":post},"num":8}
+                        yield Message.Url,target+"direct",{"post":{"id":post},"num":12,"id":7,
+                            "type":"inline","filename":"direct","extension":"png"}
+                ext.items = listing
+            elif url == pond:
+                def slow():
+                    # Exercise the same shared gate used by every paced HTTP send.
+                    gate.limited("60")
+                    gate.wait()
+                    yield Message.Url,target+"pond",{"id":"sunset","filename":"sunset","extension":"png"}
+                ext.items = slow
+            elif url == album:
+                ext.items = lambda: iter((Message.Url,target+key,{"id":key,"filename":key,"extension":"png"})
+                                         for key in ("one","two"))
+            return ext
+        with tempfile.TemporaryDirectory() as tmp, patch.object(extractor,"find",side_effect=fixture):
+            q = DownloadQueue(Path(tmp)/"queue")
+            gate = ImagePondPacing(q.directory,clock=lambda:now[0],sleep=sleep)
+            cookies = Path(tmp)/"cookies"
+            cookies.write_text("# Netscape HTTP Cookie File\n")
+            def process(post, link=None):
+                result = run_post(q,base+post+"/",{},cookies,None,thread=root,pacing=gate,
+                                  list_links=link is None,saved_link=link)
+                if link:
+                    with closing(q.connect()) as db:
+                        snapshots.append(thread_status(db)[0]["images"])
+                return result
+            index = ThreadIndex(q,root)
+            self.assertEqual(index.download("test",lambda u,p:(["11"],2) if p==1 else (["12"],None),
+                                           process,lambda:False,transfer=process,pacing=gate),"finished")
+            self.assertEqual(listed,["11","12"])
+            self.assertEqual(requests,[("/one",1000),("/two",1000),("/direct",1000),("/pond",1060)])
+            self.assertTrue(any(s["remaining"]==2 and s["saved"]==2 for s in snapshots),snapshots)
+            with closing(q.connect()) as db:
+                final=thread_status(db)[0]
+                self.assertEqual((final["images"]["found"],final["images"]["saved"],final["images"]["remaining"]),(4,4,0))
+                self.assertEqual(db.execute("select post_id,link_position,child_position from occurrences "
+                    "order by post_id,link_position,child_position").fetchall(),
+                    [("11",3,"[1]"),("12",8,"[1]"),("12",8,"[2]"),("12",12,"[]")])
+
     def test_two_posts_shared_gallery_restart_and_exact_duplicate(self):
         from gallery_dl import extractor
         from gallery_dl.extractor.common import Message

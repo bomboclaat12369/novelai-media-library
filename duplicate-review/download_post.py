@@ -17,6 +17,7 @@ from download_queue import DownloadQueue, PreparedVideo, single_worker
 from imagepond_pacing import ImagePondPacing, WaitStopped, imagepond
 from archive_post_images import PostImages, imagepond_key
 from download_failures import failure_fields
+from thread_images import photo_filename
 
 
 FORUM_POST = re.compile(r"https://forums\.socialmediagirls\.com/posts/(\d+)/?")
@@ -126,7 +127,7 @@ def configure_gallery_logging():
     output.initialize_logging(logging.CRITICAL)
 
 
-def run_post(queue, url, archived, cookies, max_items=50, *, thread=None, should_pause=None, list_only=False, recovery_keys=None, pacing=None, forum_listing=None, on_link=None):
+def run_post(queue, url, archived, cookies, max_items=50, *, thread=None, should_pause=None, list_only=False, recovery_keys=None, pacing=None, forum_listing=None, on_link=None, list_links=False, saved_link=None):
     configure_gallery_logging()
     from gallery_dl import config, extractor, formatter, job
     from gallery_dl.extractor.common import Message
@@ -178,12 +179,13 @@ def run_post(queue, url, archived, cookies, max_items=50, *, thread=None, should
                 paused = True
                 return
             if kind == Message.Directory:
-                if list_only and forum_listing is not None and extr.category == 'socialmediagirlsforum':
+                if (list_links or list_only and forum_listing is not None) and extr.category == 'socialmediagirlsforum':
                     post = meta.get('post') or {}
                     if str(post.get('id')) == post_id and isinstance(post.get('content'),str):
                         embeds = PostImages()
                         embeds.feed(extr._remove_quotes(post['content']))
-                        forum_listing['post'] = post_id
+                        if forum_listing is not None:
+                            forum_listing['post'] = post_id
                 continue
             child_index += 1
             if max_items is not None and len(outcomes) >= max_items:
@@ -199,6 +201,26 @@ def run_post(queue, url, archived, cookies, max_items=50, *, thread=None, should
                 position, child, when = int(meta["num"]), (), when
             else:
                 position, child, when = context
+            if list_links:
+                # Freeze only the root message fields used for archive IDs and transfers.
+                # The extractor reuses its metadata dict and the post HTML can be very large.
+                fields = {k:meta[k] for k in ("id","type","filename","extension","num","num_internal",
+                          "num_external","_http_expected_status") if k in meta}
+                fields["post"] = {"id":post_id,"date":when}
+                key = imagepond_key(target) if kind == Message.Queue else (
+                    extr.category + formatter.parse(extr.archive_fmt).format_map(meta))
+                name = str(meta.get("filename") or "")+"."+str(meta.get("extension") or "")
+                picture = photo_filename(name) if kind == Message.Url else bool(
+                    key and "/video/" not in target and (embeds and key in embeds.items or
+                    any(part in target for part in ("/image/","/img/"))))
+                if kind == Message.Queue and not picture:
+                    host = extractor.find(target) if urlsplit(target).scheme == "https" else None
+                    if (host and host.category in HOST_CATEGORIES and host.basecategory == "imagehost"
+                            and host.subcategory == "image" and host.archive_fmt == "{token}"):
+                        key, picture = host.category + host.token, True
+                outcomes.append({"status":"listed","position":position,"target":target,"source":public_source(target),
+                                 "direct":kind == Message.Url,"meta":fields,"image_key":key if picture else None})
+                continue
             if kind == Message.Queue:
                 if embeds is not None and (key := imagepond_key(target)):
                     name,original = embeds.original(key)
@@ -249,6 +271,7 @@ def run_post(queue, url, archived, cookies, max_items=50, *, thread=None, should
                 def transfer(scratch):
                     nonlocal stage
                     stage = "Downloading media"
+                    prior_base = config.get(("extractor",), "base-directory")
                     config.set(("extractor",), "base-directory", str(scratch))
                     extr.log = extractor_logger
                     download = job.DownloadJob(extr)
@@ -262,6 +285,7 @@ def run_post(queue, url, archived, cookies, max_items=50, *, thread=None, should
                         download.handle_url(target, dict(metadata))
                     finally:
                         hooks.remove(observe_response)
+                        config.set(("extractor",), "base-directory", prior_base)
                     expected = Path(download.pathfmt.realpath)
                     staged = staged_media(expected)
                     if download.status and staged == expected:
@@ -312,7 +336,14 @@ def run_post(queue, url, archived, cookies, max_items=50, *, thread=None, should
                              "stage":"Reading linked source","error":type(error).__name__,**failure_fields(error)})
 
     try:
-        walk(extractor.find(url), url, None, {url})
+        root = extractor.find(url)
+        if saved_link is not None:
+            kind = Message.Url if saved_link["direct"] else Message.Queue
+            fields = dict(saved_link["meta"])
+            if kind == Message.Url and "_http_expected_status" in fields:
+                fields["_http_validate"] = root._validate
+            root.items = lambda: iter([(kind,saved_link["target"],fields)])
+        walk(root, url, None, {url})
         for offset, work in enumerate(deferred):
             if paused or capped:
                 break
@@ -333,7 +364,9 @@ def run_post(queue, url, archived, cookies, max_items=50, *, thread=None, should
     if paused:
         outcomes.append({"status":"paused"})
     if not list_only:
-        queue.record_attempt(url, outcomes)
+        report = [r for r in outcomes if r["status"] != "listed"] if list_links else outcomes
+        if report or not list_links:
+            queue.record_attempt(url, report)
     return outcomes
 
 
@@ -364,12 +397,14 @@ if __name__ == "__main__":
             configure_gallery_logging()
             marker = args.state / ("pause-" + args.thread_token)
             index = ThreadIndex(queue, args.post)
+            pacing = ImagePondPacing(queue.directory)
+            def process(post, link=None):
+                return run_post(queue, f"https://forums.socialmediagirls.com/posts/{post}/", keys,
+                                args.cookies, None, thread=index.url, should_pause=marker.exists,
+                                pacing=pacing, list_links=link is None, saved_link=link)
             phase = index.download(args.thread_token,
                 lambda url, page: fetch_page(url, page, args.cookies),
-                lambda post: run_post(queue, f"https://forums.socialmediagirls.com/posts/{post}/", keys,
-                                      args.cookies, None, thread=index.url, should_pause=marker.exists,
-                                      on_link=lambda post_id, pos, left: index.checking_link(args.thread_token, post_id, pos, left)),
-                marker.exists)
+                process, marker.exists, transfer=process, pacing=pacing)
             marker.unlink(missing_ok=True)
             if phase == "source_error":
                 raise SystemExit(1)
