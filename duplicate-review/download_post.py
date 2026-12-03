@@ -16,6 +16,7 @@ from urllib.parse import urlsplit, urlunsplit
 from download_queue import DownloadQueue, PreparedVideo, single_worker
 from imagepond_pacing import ImagePondPacing, WaitStopped, imagepond
 from archive_post_images import PostImages, imagepond_key
+from download_failures import failure_fields
 
 
 FORUM_POST = re.compile(r"https://forums\.socialmediagirls\.com/posts/(\d+)/?")
@@ -165,6 +166,10 @@ def run_post(queue, url, archived, cookies, max_items=50, *, thread=None, should
         child_index = 0
         embeds = None
         extractor_logger = extr.log
+        # Direct iteration needs the same logger adapter as gallery-dl's normal jobs.
+        # Goonbox uses its traceback method for optional album metadata warnings.
+        job.Job(extr)
+        listing_logger = extr.log
         if pacing:
             extr.initialize()
             pacing.bind(extr.session, should_pause)
@@ -206,7 +211,10 @@ def run_post(queue, url, archived, cookies, max_items=50, *, thread=None, should
                 safe = public_source(target)
                 sub = extractor.find(target) if urlsplit(target).scheme == "https" else None
                 if not sub or sub.category not in HOST_CATEGORIES - {"socialmediagirlsforum"} or safe in ancestors or len(ancestors) >= 6:
-                    outcomes.append({"status":"unsupported", "source":safe, "position":position})
+                    detail = ("The page links back to an earlier gallery." if safe in ancestors else
+                              "The link exceeds the gallery nesting limit." if len(ancestors)>=6 else
+                              "Workbench has no supported extractor for this link.")
+                    outcomes.append({"status":"unsupported", "source":safe, "position":position,"detail":detail})
                     continue
                 subchild = child + ((child_index,) if context is not None else ())
                 child_work = (sub, safe, (position, subchild, when), ancestors | {safe})
@@ -235,7 +243,10 @@ def run_post(queue, url, archived, cookies, max_items=50, *, thread=None, should
                               child=json.dumps(subpos), source_url=source_url, initial=archived.get(key, "queued"),
                               original_name=name,
                               entry_url=entry_url)
+                stage = "Checking saved file"
                 def transfer(scratch):
+                    nonlocal stage
+                    stage = "Downloading media"
                     config.set(("extractor",), "base-directory", str(scratch))
                     extr.log = extractor_logger
                     download = job.DownloadJob(extr)
@@ -252,15 +263,21 @@ def run_post(queue, url, archived, cookies, max_items=50, *, thread=None, should
                     expected = Path(download.pathfmt.realpath)
                     staged = staged_media(expected)
                     if download.status and staged == expected:
-                        status = f"HTTP {responses[-1]}" if responses else "transfer did not complete"
+                        status = f"HTTP {responses[-1]}" if responses and responses[-1]>=400 else "transfer did not complete"
                         raise SourceTransferError(f"Media host: {status}")
                     return staged
+                def validate_item(path):
+                    nonlocal stage
+                    stage = "Validating media"
+                    result = validate_media(path)
+                    stage = "Saving media"
+                    return result
                 try:
                     before = queue.stored(key)
                     if recovery_keys is not None:
-                        status = queue.receive(key,transfer,validate_media,recover=True)
+                        status = queue.receive(key,transfer,validate_item,recover=True)
                     else:
-                        status = queue.receive(key, transfer, validate_media) if before in ("queued", "failed") else before
+                        status = queue.receive(key,transfer,validate_item) if before in ("queued", "failed") else before
                     outcomes.append({"key":key, "position":position, "child":subpos, "status":"reused" if before=="complete" else status})
                 except Exception as error:
                     if isinstance(error, WaitStopped):
@@ -272,7 +289,14 @@ def run_post(queue, url, archived, cookies, max_items=50, *, thread=None, should
                         "Video has no audio stream. Review whether this source is intentionally silent.",
                         "Existing stored file failed its checksum."
                     } else type(error).__name__
-                    outcomes.append({"key":key, "position":position, "status":"failed", "error":reason})
+                    outcomes.append({"key":key, "position":position,"child":subpos,"name":name,
+                                     "host":urlsplit(target).hostname,"stage":stage,
+                                     "status":"failed", "error":reason, **failure_fields(error)})
+                finally:
+                    extr.log = listing_logger
+        if context and child_index == 0 and not paused and not capped:
+            outcomes.append({"status":"failed","source":source_url,"position":context[0],"child":context[1],
+                             "stage":"Reading linked source","error":"The linked source listed no media items."})
     def visit_child(work):
         try:
             walk(*work)
@@ -280,7 +304,8 @@ def run_post(queue, url, archived, cookies, max_items=50, *, thread=None, should
             raise
         except Exception as error:
             stop_on_storage_error(error)
-            outcomes.append({"status":"failed", "source":work[1], "position":work[2][0], "error":type(error).__name__})
+            outcomes.append({"status":"failed", "source":work[1], "position":work[2][0],"child":work[2][1],
+                             "stage":"Reading linked source","error":type(error).__name__,**failure_fields(error)})
 
     try:
         walk(extractor.find(url), url, None, {url})
@@ -297,7 +322,8 @@ def run_post(queue, url, archived, cookies, max_items=50, *, thread=None, should
         paused = True
     except Exception as error:
         stop_on_storage_error(error)
-        outcomes.append({"status":"failed", "source":url, "error":type(error).__name__})
+        outcomes.append({"status":"failed", "source":url,"stage":"Reading forum post",
+                         "error":type(error).__name__,**failure_fields(error)})
     if capped:
         outcomes.append({"status":"limited"})
     if paused:

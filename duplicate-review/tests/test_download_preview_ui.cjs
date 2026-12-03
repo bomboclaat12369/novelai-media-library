@@ -146,6 +146,12 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES + '/pl
     await panel.getByText(/38s/).waitFor();
     assert.equal(await panel.locator('progress').evaluate(p=>p.value/p.max),55/60);
     await panel.getByRole('button',{name:'Pause download'}).waitFor();
+    await page.getByText('Download failure report',{exact:true}).click();
+    await page.getByText(/The older record has no further detail/).waitFor();
+    await page.getByLabel('Failure reason').selectOption('unavailable');
+    await page.getByText('fixture-missing',{exact:true}).waitFor();
+    await page.getByText(/Post 300 · Position 2/).waitFor();
+    await page.getByText('Download failure report',{exact:true}).click();
     await page.setViewportSize({width:390,height:780});
     assert.ok(await page.locator('dialog.downloads').evaluate(d=>d.scrollWidth<=d.clientWidth+1));
     await page.getByText('Recent activity and errors',{exact:true}).click();

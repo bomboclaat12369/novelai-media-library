@@ -47,6 +47,26 @@ class QueueTests(unittest.TestCase):
 
 @unittest.skipUnless(importlib.util.find_spec("gallery_dl"), "Run with the historical gallery-dl interpreter for provider coverage")
 class ProviderTests(unittest.TestCase):
+    def test_goonbox_optional_metadata_warning_preserves_original(self):
+        from gallery_dl import extractor
+        from gallery_dl.extractor.common import Message
+        post='https://forums.socialmediagirls.com/posts/123/'
+        link='https://goonbox.cr/img/fixture'
+        find=extractor.find
+        def fixture(url):
+            ext=find(url)
+            if url==post:
+                ext.items=lambda:iter([(Message.Queue,link,{'post':{'id':'123'},'num':2})])
+            else:
+                ext.request_json=lambda *a,**kw:dict(image=dict(encoded_id='abc',original_url='https://example.invalid/photo.jpg',
+                                                               original_filename='photo.jpg'),album_nav={})
+            return ext
+        with tempfile.TemporaryDirectory() as tmp, patch.object(extractor,'find',side_effect=fixture):
+            cookie=Path(tmp)/'cookies.txt'
+            cookie.write_text('# Netscape HTTP Cookie File\n')
+            rows=run_post(None,post,{},cookie,None,list_only=True)
+            self.assertEqual([(r['key'],r['name'],r['position']) for r in rows],[('goonboxabc','photo.jpg',2)])
+
     def test_two_posts_shared_gallery_restart_and_exact_duplicate(self):
         from gallery_dl import extractor
         from gallery_dl.extractor.common import Message

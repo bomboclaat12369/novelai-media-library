@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "id": "workbench-download-status-2.0.86",
+  "id": "workbench-download-failure-reasons-2.0.87",
   "components": [
     "workbench"
   ],
   "publish": true,
-  "workbench_notes": "Downloads now puts the current source, progress, saved files, failures, host cooldown and pause or resume control at the top. Expand recent posts for individual file details. Source setup and archive review have their own sections."
+  "workbench_notes": "Review recorded download failures by item and post, with separate groups for unavailable sources, issues to investigate and unsupported links. Includes earlier attempts. Fixes a Goonbox metadata error that prevented some accessible items from being listed."
 }

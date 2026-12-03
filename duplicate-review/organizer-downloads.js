@@ -277,6 +277,55 @@
   archivePanel.append(el('summary','Download archive'),roots,label,paths,controls,noArchiveLabel,status,filter,explanation,rows,more);
   const activity = el('details', undefined, 'dl-fold');
   activity.append(el('summary','Recent activity and errors'),recent);
+  const failurePanel = el('details',undefined,'dl-fold');
+  const failureGroup = el('select');
+  failureGroup.setAttribute('aria-label','Failure reason');
+  const failureLabels = {attention:'Needs investigation',unavailable:'Reported unavailable',unsupported:'Unsupported links',all:'All recorded issues'};
+  for (const [value,label] of Object.entries(failureLabels)) failureGroup.add(new Option(label,value));
+  const failureRefresh = button('Refresh report',()=>loadFailures(true));
+  const failureList = el('div');
+  const failureStatus = el('p','','muted');
+  failureStatus.setAttribute('role','status');
+  const failureBack = button('Previous issues',()=>{failureOffset=Math.max(0,failureOffset-40);loadFailures();});
+  const failureNext = button('Next issues',()=>{failureOffset+=40;loadFailures();});
+  const failureActions = el('div',undefined,'dl-actions');
+  failureActions.append(failureGroup,failureRefresh);
+  const failurePages = el('div',undefined,'dl-actions');
+  failurePages.append(failureBack,failureNext);
+  failurePanel.append(el('summary','Download failure report'),failureActions,failureStatus,failureList,failurePages);
+  let failureOffset=0,failureSnapshot=null,failureRequest=0;
+  async function loadFailures(reset=false) {
+    if (reset) {failureOffset=0;failureSnapshot=null;}
+    const seq=++failureRequest,requestedJob=job;
+    failureBack.disabled=failureNext.disabled=true;
+    failureList.replaceChildren();
+    failureStatus.textContent='Reading recorded attempts…';
+    try {
+      const response=await api('download-failures',{job,group:failureGroup.value,offset:failureOffset,snapshot:failureSnapshot});
+      if (seq!==failureRequest || requestedJob!==job || !dialog.open || !failurePanel.open) return;
+      failureSnapshot=response.snapshot;
+      const total=Object.values(response.counts).reduce((sum,n)=>sum+n,0);
+      for (const option of failureGroup.options) {
+        const count=option.value==='all'?total:response.counts[option.value] || 0;
+        option.textContent=failureLabels[option.value]+' ('+count.toLocaleString()+')';
+      }
+      failureStatus.textContent=response.matching ?
+        (failureOffset+1)+'–'+(failureOffset+response.rows.length)+' of '+response.matching.toLocaleString()+' recorded issues · Includes earlier attempts and retries.' :
+        'No recorded issues in this group.';
+      for (const row of response.rows) {
+        const entry=el('div',undefined,'dl-issue');
+        const number=/\/posts\/(\d+)/.exec(row.post)?.[1];
+        const post=number ? 'Post '+number : row.post;
+        const position=row.position ? 'Position '+[row.position,...row.child].join('.') : '';
+        entry.append(el('strong',row.reason),el('div',row.item),el('small',[post,position,row.key!==row.item && row.key,row.host,row.stage,row.when && row.when+' UTC'].filter(Boolean).join(' · '),'muted'));
+        failureList.append(entry);
+      }
+      failureBack.disabled=failureOffset===0;
+      failureNext.disabled=failureOffset+response.rows.length>=response.matching;
+    } catch(e) { if(seq===failureRequest && requestedJob===job) failureStatus.textContent=e.message; }
+  }
+  failureGroup.onchange=()=>{failureOffset=0;loadFailures();};
+  failurePanel.ontoggle=()=>{if(failurePanel.open && dialog.open) loadFailures(true);};
   const otherRuns = el('div', undefined, 'dl-runs');
   const storage = el('p', '', 'muted');
   const phases = {running:'Downloading',paused:'Paused',interrupted:'Interrupted',pausing:'Pausing',
@@ -352,8 +401,8 @@
     reviewVideos.textContent = 'Review videos without audio ('+(state.held_videos || 0)+')';
     dashboard(state);
     intakeSummary.textContent = state.intake_counts ? 'Collection intake · '+(state.intake_counts.complete || 0).toLocaleString()+' files saved' : '';
-    const error = state.attempts.flatMap(a=>a.outcomes).find(item=>item.error)?.error;
-    lastIssue.textContent = error ? 'Recent issue · '+(error.includes('404')?'The media host could not find a file (404).':error) : '';
+    const issue = state.attempts.flatMap(a=>a.outcomes).find(item=>item.status==='failed');
+    lastIssue.textContent = issue ? 'Recent issue · '+(issue.reason || issue.error || 'See download failure report.') : '';
     liveNote.textContent = state.running && state.imagepond_wait > 0 ?
       'ImagePond rate limit · Next request available in '+state.imagepond_wait+'s' :
       (state.running && state.imagepond_wait === 0 ? 'ImagePond is limited to one request per minute.' : state.message || '');
@@ -383,7 +432,7 @@
       entry.append(summary);
       for (const item of attempt.outcomes) entry.append(el('p',
         [item.position && 'Position ' + [item.position, ...(item.child || [])].join('.'), item.key || item.source,
-          states[item.status] || item.status, item.error].filter(Boolean).join(' · ')));
+          states[item.status] || item.status, item.reason || item.error].filter(Boolean).join(' · ')));
       if (attempt.count > attempt.outcomes.length) entry.append(el('p', 'Showing the first '+attempt.outcomes.length+' of '+attempt.count+' outcomes.'));
       recent.append(entry);
     }
@@ -416,7 +465,7 @@
   review.append(el('p','Finished photos appear in Posts. Start a comparison batch to review possible copies side by side. It replaces the current duplicate scan. Downloads can continue.'),compare);
   review.className='dl-review';
   review.append(reviewVideos,olderVideos);
-  body.append(hero,progress,otherRuns,pilot,archivePanel,activity,review);
+  body.append(hero,progress,otherRuns,failurePanel,pilot,archivePanel,activity,review);
   activity.append(storage);
   dialog.append(header,body);
   document.body.append(dialog);
@@ -436,6 +485,9 @@
   function show() {
     if (!data?.job) return toast('Choose a collection first.');
     progress.textContent='';
+    failurePanel.open=false;
+    failureGroup.value='attention';
+    failureRequest++;
     dashboardKey=undefined;
     if (job !== data.job) {
       job = data.job;

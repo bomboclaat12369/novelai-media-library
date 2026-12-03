@@ -137,6 +137,10 @@ with tempfile.TemporaryDirectory() as temp:
         sample = io.BytesIO()
         artwork(33).save(sample,'JPEG')
         receive(DownloadQueue(database(engine.state_dir,bulk.current).parent),'browser',404,2,'stage.jpg',sample.getvalue())
+        history=DownloadQueue(database(engine.state_dir,bulk.current).parent)
+        history.record_attempt('https://forums.socialmediagirls.com/posts/300/',[
+            dict(status='failed',error='AttributeError',position=1,source='https://goonbox.cr/img/example'),
+            dict(status='failed',error='Media host: HTTP 404',position=2,key='fixture-missing')])
         import shutil
         if shutil.which('ffmpeg') and shutil.which('ffprobe'):
             from test_download_stream_review import make_stream

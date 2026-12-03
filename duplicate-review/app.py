@@ -441,7 +441,7 @@ def make_server(engine, port=0, token=None):
                             if latest and latest['token']==view.report['source_token']:
                                 link_results(view,latest['token'],picked)
                         return self.send(200,view.report)
-                if path in ('/api/organizer/download-test', '/api/organizer/download-status',
+                if path in ('/api/organizer/download-test', '/api/organizer/download-status','/api/organizer/download-failures',
                             '/api/organizer/download-thread','/api/organizer/download-pause',
                             '/api/organizer/source-preview-start','/api/organizer/source-preview-report','/api/organizer/source-preview-stop'):
                     with bulk.lock:
@@ -450,6 +450,10 @@ def make_server(engine, port=0, token=None):
                             raise ValueError('Reopen Downloads for the current collection.')
                         roots = tuple(current['config']['roots'])
                         collection = str(current.get('collection_id') or current['id'])
+                    if path.endswith('/download-failures'):
+                        from download_failures import failure_history
+                        return self.send(200,failure_history(downloads.directory(collection),body.get('group','attention'),
+                                              body.get('offset',0),body.get('snapshot')))
                     if '/source-preview-' in path:
                         action = path.rsplit('-',1)[1]
                         return self.send(200,source_results(action,current['id'],roots,collection,body))

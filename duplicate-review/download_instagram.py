@@ -13,6 +13,7 @@ import uuid
 from urllib.parse import urlsplit
 
 from download_post import staged_media, stop_on_storage_error, stream_parts, validate_media
+from download_failures import failure_fields
 from download_queue import DownloadQueue, single_worker
 import tracking
 
@@ -89,7 +90,8 @@ def transfer_post(install,stage,rows):
                   f"and int(media_id) in {tuple(ids)!r}")
     args = arguments(install)+['-D',str(stage),'-f','{media_id}_{num}.{extension}','--filter',expression,first['url']]
     done = subprocess.run(args,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=900)
-    return done.returncode == 0
+    done.check_returncode()
+    return True
 
 
 def install_tables(q):
@@ -131,11 +133,13 @@ def save_post(q,install,rows,transfer,*,recover=False):
         stage.mkdir(exist_ok=True)
         if stage.resolve()!=stage:
             raise ValueError('Instagram staging folder is linked.')
+        transfer_failure = {}
         try:
             succeeded = transfer(install,stage,pending)
-        except (OSError,subprocess.TimeoutExpired) as error:
+        except (OSError,subprocess.SubprocessError) as error:
             stop_on_storage_error(error)
             succeeded = False
+            transfer_failure = dict(error=type(error).__name__,**failure_fields(error))
         for row in pending:
             name = f"{row['media']}_{row['num']}.{row['ext']}"
             def staged(scratch):
@@ -147,12 +151,17 @@ def save_post(q,install,rows,transfer,*,recover=False):
                         raise ValueError('Instagram returned a linked stream file.')
                     part.rename(scratch/part.name)
                 return path.rename(scratch/path.name)
+            diagnostic = {}
             try:
                 result = q.receive(row['key'],staged,validate_media,recover=recover)
             except Exception as error:
                 stop_on_storage_error(error)
                 result = getattr(error,'queue_status','failed')
-            outcomes.append({'key':row['key'],'position':row['num'],'status':result})
+                diagnostic = dict(error=type(error).__name__,**failure_fields(error))
+                if str(error)=='Instagram did not return this verified media item.' and transfer_failure:
+                    diagnostic=transfer_failure
+            outcomes.append({'key':row['key'],'position':row['num'],'status':result,'name':name,
+                             'host':'instagram.com','stage':'Instagram transfer or validation',**diagnostic})
         if not any(stage.iterdir()):
             stage.rmdir()
         # Retain individually validated items even if the extractor failed on a sibling.

@@ -17,6 +17,7 @@ from download_thread import thread_status, thread_url
 from imagepond_pacing import ImagePondPacing
 from source_relocation import SourceMove, installation
 import download_instagram as instagram
+from download_failures import explain
 
 
 class DownloadPilot:
@@ -85,6 +86,9 @@ class DownloadPilot:
                 if db.execute("SELECT 1 FROM sqlite_schema WHERE name='attempts'").fetchone():
                     for url, stamp, raw in db.execute("SELECT post_url,happened,outcomes FROM attempts ORDER BY id DESC LIMIT 5"):
                         rows = json.loads(raw)
+                        for row in rows[:50]:
+                            if row.get('status') in ('failed','unsupported'):
+                                row['reason']=explain(row)[1]
                         attempts.append({"post":url, "when":stamp, "outcomes":rows[:50], "count":len(rows),
                                          "counts":dict(Counter(r["status"] for r in rows))})
         for thread in threads:
