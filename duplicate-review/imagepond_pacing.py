@@ -53,24 +53,11 @@ class ImagePondPacing:
             db.execute('INSERT INTO cooldown VALUES(1,?) ON CONFLICT(id) DO UPDATE SET '
                        'next_request=max(next_request,excluded.next_request)', (until,))
 
-    def claim(self):
-        remaining = self.remaining()
-        if remaining != 0:
-            return remaining or 0
-        with closing(sqlite3.connect(self.path)) as db, db:
-            db.execute('BEGIN IMMEDIATE')
-            now = self.clock()
-            if db.execute('UPDATE cooldown SET next_request=? WHERE id=1 AND next_request<=?',
-                          (now + 60, now)).rowcount:
-                return 0
-            next_request, = db.execute('SELECT next_request FROM cooldown WHERE id=1').fetchone()
-            return max(1, math.ceil(next_request - now))
-
     def wait(self, stopped=None):
         while True:
             if stopped and stopped():
                 raise WaitStopped()
-            remaining = self.claim()
+            remaining = self.remaining()
             if not remaining:
                 return
             if self.while_waiting and self.while_waiting():

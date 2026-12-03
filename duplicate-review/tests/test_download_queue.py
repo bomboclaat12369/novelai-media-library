@@ -137,9 +137,23 @@ class ProviderTests(unittest.TestCase):
                 ext.items = listing
             elif url == pond:
                 def slow():
-                    # Exercise the same shared gate used by every paced HTTP send.
-                    gate.limited("60")
-                    gate.wait()
+                    from requests import Response
+                    attempts = []
+                    adapter = ext.session.get_adapter(pond)
+                    original_send = adapter.send
+                    def reply(req, **kwargs):
+                        if req.url != pond:
+                            return original_send(req, **kwargs)
+                        response = Response()
+                        attempts.append(now[0])
+                        response.url = req.url
+                        response.status_code = 429 if len(attempts) == 1 else 200
+                        response.headers["Retry-After"] = "60"
+                        response._content = b""
+                        return response
+                    with patch.object(adapter, "send", side_effect=reply), patch.object(ext, "wait"):
+                        self.assertEqual(ext.request(pond).status_code, 200)
+                    self.assertEqual(attempts, [1000, 1060])
                     yield Message.Url,target+"pond",{"id":"sunset","filename":"sunset","extension":"png"}
                 ext.items = slow
             elif url == album:

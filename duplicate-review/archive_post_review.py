@@ -177,7 +177,7 @@ def thumbnail(review,post,key,index,side):
         if not image_kind(url):
             raise ValueError('No supported source image')
         pacing = ImagePondPacing(review.directory) if imagepond(url) else None
-        if pacing and (delay := pacing.claim()):
+        if pacing and (delay := pacing.remaining()):
             raise PreviewCooldown(delay)
         try:
             response = build_opener(NoRedirect()).open(Request(url,headers={'User-Agent':'Mozilla/5.0'}),timeout=10)

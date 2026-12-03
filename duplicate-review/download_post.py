@@ -58,6 +58,45 @@ def public_source(url):
     return urlunsplit((parts.scheme, parts.hostname or "", parts.path, "", ""))
 
 
+def local_file_link(queue, db, post, link, archives, thread):
+    """Resolve an individual provider file from the archive or a recorded source identity."""
+    target = link["target"]
+    if link["direct"]:
+        return None
+    pond = re.fullmatch(r"https://(?:www\.)?imagepond\.net/(?:i|img|image|video)/([A-Za-z0-9_.~-]+)/?",target)
+    pix = re.fullmatch(r"https://(?:www\.)?pixhost\.(?:cc|to|org)/show/\d+/(\d+)_[^/?#]+",target)
+    if not (pond or pix):
+        return None
+    provider = "imagepond" if pond else "pixhost"
+    direct_key = imagepond_key(target) if pond else provider+pix[1]
+    prior = db.execute("""SELECT DISTINCT media_key FROM occurrences WHERE source_url=? LIMIT 2""",(target,)).fetchall()
+    if len(prior)>1:
+        return None
+    key = prior[0][0] if prior else direct_key
+    if not key or not key.startswith(provider) or (key!=direct_key and direct_key in archives):
+        return None
+    existing = db.execute("SELECT status FROM media WHERE media_key=?",(key,)).fetchone()
+    if key not in archives and (not existing or existing[0] not in ("complete","recovery","review_streams","quarantined")):
+        return None
+    # File availability and user decisions are independent of the URL match.
+    name = link.get("original_name")
+    if not name and prior:
+        found = db.execute("""SELECT s.original_name FROM occurrences o JOIN source_details s
+            USING(post_url,link_position,child_position,media_key) WHERE o.source_url=? AND o.media_key=?
+            AND s.original_name IS NOT NULL LIMIT 1""",(target,key)).fetchone()
+        name = found[0] if found else None
+    pos = link["position"]
+    post_url = f"https://forums.socialmediagirls.com/posts/{post}/"
+    queue.observe_in(db,key,post_url=post_url,post_id=post,post_date=link["meta"]["post"].get("date"),
+                     position=pos,child="[1]",source_url=target,initial=archives.get(key,"queued"),
+                     original_name=name,entry_url=thread)
+    status = queue.stored_in(db,key)
+    if status in ("failed","queued"):
+        return None
+    return {"status":"reused" if status=="complete" else status,"key":key,"position":pos,"child":[1],
+            "local_match":"Matched recorded file URL locally" if prior else "Matched archive ID locally"}
+
+
 def validate_media(path, *, check_parts=True):
     images = {"jpeg_pipe":".jpg", "png_pipe":".png", "webp_pipe":".webp", "gif":".gif", "apng":".png",
               "bmp_pipe":".bmp", "tiff_pipe":".tif", "avif":".avif"}
@@ -144,7 +183,9 @@ def run_post(queue, url, archived, cookies, max_items=50, *, thread=None, should
     if pacing is None and queue is not None:
         pacing = ImagePondPacing(queue.directory)
     if pacing:
-        config.set(("extractor", "imagepond"), "sleep-429", 0)
+        # A positive interval enables gallery-dl retries. The shared clock supplies the host deadline.
+        config.set(("extractor", "imagepond"), "sleep-429", 1)
+        config.set(("extractor", "imagepond"), "sleep-request", 0.5)
     entry_url = thread or url
     if FORUM_THREAD.fullmatch(url):
         # Explicit page one prevents a latest-first traversal to a different page.
@@ -219,7 +260,8 @@ def run_post(queue, url, archived, cookies, max_items=50, *, thread=None, should
                             and host.subcategory == "image" and host.archive_fmt == "{token}"):
                         key, picture = host.category + host.token, True
                 outcomes.append({"status":"listed","position":position,"target":target,"source":public_source(target),
-                                 "direct":kind == Message.Url,"meta":fields,"image_key":key if picture else None})
+                                 "direct":kind == Message.Url,"meta":fields,"image_key":key if picture else None,
+                                 "original_name":embeds.original(key)[0] if embeds and key else None})
                 continue
             if kind == Message.Queue:
                 if embeds is not None and (key := imagepond_key(target)):
@@ -240,7 +282,7 @@ def run_post(queue, url, archived, cookies, max_items=50, *, thread=None, should
                     continue
                 subchild = child + ((child_index,) if context is not None else ())
                 child_work = (sub, safe, (position, subchild, when), ancestors | {safe})
-                if extr.category == "socialmediagirlsforum" and pacing and imagepond(safe) and pacing.remaining() is not None:
+                if extr.category == "socialmediagirlsforum" and pacing and imagepond(safe) and pacing.remaining():
                     deferred.append(child_work)
                 else:
                     visit_child(child_work)
@@ -404,7 +446,8 @@ if __name__ == "__main__":
                                 pacing=pacing, list_links=link is None, saved_link=link)
             phase = index.download(args.thread_token,
                 lambda url, page: fetch_page(url, page, args.cookies),
-                process, marker.exists, transfer=process, pacing=pacing)
+                process, marker.exists, transfer=process, pacing=pacing,
+                resolve_local=lambda db,post,link: local_file_link(queue,db,post,link,keys,index.url))
             marker.unlink(missing_ok=True)
             if phase == "source_error":
                 raise SystemExit(1)

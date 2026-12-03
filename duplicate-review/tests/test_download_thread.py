@@ -114,6 +114,61 @@ class ThreadCheckpointTests(unittest.TestCase):
                              {URL:["combined.sqlite3"], URL.replace("123","456"):[]})
             self.assertTrue(all("resume_archives" not in r for r in reopened.status("second")["threads"]))
 
+    def test_archived_links_skip_host_preserve_order_and_retry_only_failed_album(self):
+        from download_post import local_file_link
+        from imagepond_pacing import ImagePondPacing
+        from thread_images import POST_BASE
+        with tempfile.TemporaryDirectory() as root:
+            q = DownloadQueue(Path(root)/"intake")
+            gate = ImagePondPacing(q.directory)
+            gate.limited('120')
+            old = "https://www.imagepond.net/image/old.name"
+            q.observe("imagepondcanonical",post_url=POST_BASE+"8/",post_id="8",post_date=None,position=2,
+                      child="[1]",source_url=old,original_name="old.jpg",initial="archive_review")
+            archives = {"imagepondexact":"recovery","imagepondcanonical":"archive_review","pixhost123":"quarantined"}
+            sources = [("https://www.imagepond.net/i/exact","imagepondexact"),(old,None),
+                       ("https://pixhost.to/show/22/123_photo.jpg","pixhost123"),
+                       ("https://www.imagepond.net/a/exact",None)]
+            def discover(post):
+                return [dict(status="listed",position=i,target=s,source=s,direct=False,image_key=k,
+                             meta={"post":{"id":post,"date":"2026-01-02"}}) for i,(s,k) in enumerate(sources,1)]
+            def resolve(db,post,link):
+                return local_file_link(q,db,post,link,archives,URL)
+            calls=[]
+            def transfer(post,link):
+                calls.append(link["target"])
+                with closing(q.connect()) as db:
+                    stats=thread_status(db)[0]
+                    self.assertEqual(stats["local_matches"],3)
+                    self.assertEqual(stats["images"]["attention"],2)
+                    self.assertEqual(stats["images"]["skipped"],1)
+                    self.assertEqual(stats["images"]["saved"],0)
+                return [{"status":"failed" if len(calls)==1 else "complete"}]
+            index=ThreadIndex(q,URL)
+            def run():
+                return index.download("run",lambda u,p:(["11"],None),discover,lambda:False,
+                                      transfer=transfer,pacing=gate,resolve_local=resolve)
+            self.assertEqual(run(),"finished")
+            self.assertEqual(run(),"finished")
+            self.assertEqual(calls,[sources[-1][0]]*2)
+            with closing(q.connect()) as db:
+                records=db.execute("""SELECT link_position,media_key,child_position,post_date
+                    FROM occurrences WHERE post_id='11' ORDER BY link_position""").fetchall()
+                self.assertEqual(records,[(1,"imagepondexact","[1]","2026-01-02"),
+                    (2,"imagepondcanonical","[1]","2026-01-02"),(3,"pixhost123","[1]","2026-01-02")])
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM attempts WHERE outcomes LIKE '%local_match%'").fetchone(),(3,))
+
+    def test_conflicting_alias_does_not_skip_source(self):
+        from download_post import local_file_link
+        with tempfile.TemporaryDirectory() as root:
+            q=DownloadQueue(root)
+            source="https://www.imagepond.net/i/first"
+            q.observe("imagepondsecond",post_url="p",post_id="1",post_date=None,position=1,child="[1]",
+                      source_url=source,initial="archive_review")
+            with closing(q.connect()) as db:
+                self.assertIsNone(local_file_link(q,db,"2",{"direct":False,"target":source},
+                                                  {"imagepondfirst":"located","imagepondsecond":"located"},URL))
+
     def test_interrupted_storage_does_not_mark_post_checked(self):
         with tempfile.TemporaryDirectory() as root:
             queue = DownloadQueue(root)

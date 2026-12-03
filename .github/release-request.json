@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "id": "workbench-resume-download-2.0.90",
+  "id": "workbench-archive-first-2.0.91",
   "components": [
     "workbench"
   ],
   "publish": true,
-  "workbench_notes": "Resume uses each source’s saved archive selection and refreshes missing archive evidence automatically, including after a Workbench update. A source explicitly started without an archive remembers that choice."
+  "workbench_notes": "Check individual archived file links locally before contacting their host, retain original post positions and review decisions, and show how many links avoided a request. ImagePond now shares a cooldown only after a rate-limit response. Retrying a failed post preserves its unchanged successful links."
 }

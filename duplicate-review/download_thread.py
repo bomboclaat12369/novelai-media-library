@@ -145,13 +145,13 @@ class ThreadIndex:
                 SELECT url,token,?,?,? FROM thread_runs WHERE url=? AND token=? AND phase='running'""",
                 (post,position,links_left,self.url,token))
 
-    def download(self, token, fetch, process, paused, *, transfer=None, pacing=None):
+    def download(self, token, fetch, process, paused, *, transfer=None, pacing=None, resolve_local=None):
         """Resume discovered links and posts. Retry old failures once per completed run."""
         with closing(self.queue.connect()) as db, db:
             self.use_source_preview(db)
             previous = db.execute("SELECT phase FROM thread_runs WHERE url=?", (self.url,)).fetchone()
             if previous == ("finished",):
-                failures=db.execute("UPDATE thread_results SET result='retry' WHERE url=? AND result='failed'",(self.url,)).rowcount
+                failures=db.execute("UPDATE thread_results SET result='retry_failed' WHERE url=? AND result='failed'",(self.url,)).rowcount
                 if not failures:
                     db.execute("""UPDATE download_threads SET next_page=MAX(1,last_page)
                         WHERE url=? AND next_page IS NULL""",(self.url,))
@@ -161,7 +161,7 @@ class ThreadIndex:
             db.execute("INSERT OR REPLACE INTO thread_runs VALUES(?,?,'running')", (self.url, token))
         phase = "interrupted"
         try:
-            phase = ThreadWork(self, fetch, process, transfer, paused, pacing).run()
+            phase = ThreadWork(self, fetch, process, transfer, paused, pacing, resolve_local).run()
             return phase
         finally:
             with closing(self.queue.connect()) as db, db:
@@ -182,10 +182,13 @@ def thread_status(db):
     has_links = bool(db.execute("SELECT 1 FROM sqlite_schema WHERE name='thread_links'").fetchone())
     for run in threads:
         run["images"] = image_counts(db,run["url"],has_links)
+        if has_links:
+            run["local_matches"], = db.execute("SELECT COUNT(*) FROM thread_links WHERE url=? AND state='matched_local'",
+                                               (run["url"],)).fetchone()
         if run["phase"] != "running":
             continue
         post = db.execute("""SELECT p.post FROM thread_posts p LEFT JOIN thread_results r
-            ON p.url=r.url AND p.post=r.post WHERE p.url=? AND (r.result IS NULL OR r.result='retry')
+            ON p.url=r.url AND p.post=r.post WHERE p.url=? AND (r.result IS NULL OR r.result IN ('retry','retry_failed'))
             ORDER BY p.page,p.slot LIMIT 1""",(run["url"],)).fetchone()
         active = has_links and db.execute("""SELECT post,position FROM thread_links
             WHERE url=? AND state='active' ORDER BY pond, rowid LIMIT 1""",(run["url"],)).fetchone()

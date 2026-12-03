@@ -419,6 +419,7 @@
       const postsDone = current.checked + current.failed;
       meterLabel.textContent = images.found.toLocaleString()+' identified images · '+
         postsDone.toLocaleString()+' of '+current.posts.toLocaleString()+' discovered posts processed';
+      if (current.local_matches) meterLabel.textContent += ' · '+current.local_matches.toLocaleString()+' links matched locally';
       if (images.pending_sources) meterLabel.textContent += ' · '+images.pending_sources.toLocaleString()+' source links to check';
       if (current.next_page != null || postsDone<current.posts) meterLabel.textContent += ' · More images may be found';
       meter.setAttribute('aria-label','Progress through identified images');
@@ -476,7 +477,7 @@
     lastIssue.textContent = issue ? 'Recent issue · '+(issue.reason || issue.error || 'See download failure report.') : '';
     liveNote.textContent = state.running && state.imagepond_wait > 0 ?
       'ImagePond rate limit · Next request available in '+state.imagepond_wait+'s' :
-      (state.running && state.imagepond_wait === 0 ? 'ImagePond is limited to one request per minute.' : state.message || '');
+      (state.message || '');
     run.disabled = state.running || (!noArchive.checked && (!report || !!report.issues.length));
     download.disabled = state.running;
     pause.hidden = !state.can_pause;
@@ -503,7 +504,7 @@
       entry.append(summary);
       for (const item of attempt.outcomes) entry.append(el('p',
         [item.position && 'Position ' + [item.position, ...(item.child || [])].join('.'), item.key || item.source,
-          states[item.status] || item.status, item.reason || item.error].filter(Boolean).join(' · ')));
+          states[item.status] || item.status, item.local_match, item.reason || item.error].filter(Boolean).join(' · ')));
       if (attempt.count > attempt.outcomes.length) entry.append(el('p', 'Showing the first '+attempt.outcomes.length+' of '+attempt.count+' outcomes.'));
       recent.append(entry);
     }

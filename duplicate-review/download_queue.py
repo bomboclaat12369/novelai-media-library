@@ -122,6 +122,7 @@ class DownloadQueue:
                     post_url TEXT, post_id TEXT, post_date TEXT, link_position INTEGER,
                     child_position TEXT, source_url TEXT, media_key TEXT REFERENCES media(media_key),
                     PRIMARY KEY(post_url,link_position,child_position,media_key));
+                CREATE INDEX IF NOT EXISTS occurrence_source ON occurrences(source_url,media_key);
                 CREATE TABLE IF NOT EXISTS attempts(
                     id INTEGER PRIMARY KEY, post_url TEXT NOT NULL, happened TEXT DEFAULT CURRENT_TIMESTAMP,
                     outcomes TEXT NOT NULL);
@@ -180,42 +181,53 @@ class DownloadQueue:
     def observe(self, key, *, post_url, post_id, post_date, position, child, source_url, initial="queued",
                 original_name=None, entry_url=None):
         with closing(self.connect()) as db, db:
-            db.execute("INSERT OR IGNORE INTO media(media_key,status) VALUES(?,?)",
-                       (key, initial))
-            if initial != "queued":
-                db.execute("UPDATE media SET status=? WHERE media_key=? AND status IN ('queued','failed','archive_review','quarantined','located','recovery','check_file')",
-                           (initial, key))
-            db.execute("INSERT OR IGNORE INTO occurrences VALUES(?,?,?,?,?,?,?)",
-                       (post_url, post_id, post_date, position, child, source_url, key))
-            db.execute("INSERT OR IGNORE INTO source_details VALUES(?,?,?,?,?,?)",
-                       (post_url, position, child, key, original_name, entry_url or post_url))
+            self.observe_in(db,key,post_url=post_url,post_id=post_id,post_date=post_date,position=position,
+                            child=child,source_url=source_url,initial=initial,original_name=original_name,entry_url=entry_url)
+
+    @staticmethod
+    def observe_in(db, key, *, post_url, post_id, post_date, position, child, source_url, initial="queued",
+                original_name=None, entry_url=None):
+        db.execute("INSERT OR IGNORE INTO media(media_key,status) VALUES(?,?)",
+                   (key, initial))
+        if initial != "queued":
+            db.execute("UPDATE media SET status=? WHERE media_key=? AND status IN ('queued','failed','archive_review','quarantined','located','recovery','check_file')",
+                       (initial, key))
+        db.execute("INSERT OR IGNORE INTO occurrences VALUES(?,?,?,?,?,?,?)",
+                   (post_url, post_id, post_date, position, child, source_url, key))
+        db.execute("INSERT INTO source_details VALUES(?,?,?,?,?,?) "
+                   "ON CONFLICT(post_url,link_position,child_position,media_key) DO UPDATE SET original_name=excluded.original_name "
+                   "WHERE source_details.original_name IS NULL AND excluded.original_name IS NOT NULL",
+                   (post_url, position, child, key, original_name, entry_url or post_url))
 
     def stored(self, key):
         with closing(self.connect()) as db, db:
-            row = db.execute("SELECT status,digest,size FROM media WHERE media_key=?", (key,)).fetchone()
-            if not row:
-                raise ValueError("Discover the media before downloading it.")
-            status, digest, size = row
-            if status == "complete":
-                recorded = db.execute("SELECT filename FROM objects WHERE digest=?", (digest,)).fetchone()
-                path = self.directory / "files" / (recorded[0] if recorded else digest)
-                site = db.execute("SELECT external_path FROM object_sites WHERE digest=?", (digest,)).fetchone()
-                if site and site[0]:
-                    path = Path(site[0])
-                if verified_file(path, digest, size):
-                    return status
-                if reviewed_move(self.directory, path, digest):
-                    return 'quarantined'
-                db.execute("UPDATE media SET status='recovery',error='Stored copy changed or missing' WHERE media_key=?", (key,))
-                return "recovery"
-            if db.execute("SELECT 1 FROM recovery_exclusions WHERE media_key=? AND excluded=1",(key,)).fetchone():
-                return 'excluded'
-            if status in ('queued','failed','archive_review','quarantined','located','recovery','check_file'):
-                confirmed = db.execute("SELECT path,digest,size,stamp,quarantined FROM archive_confirmations WHERE media_key=?",(key,)).fetchone()
-                if confirmed:
-                    status = confirmed_state(self.directory,confirmed)
-                    db.execute("UPDATE media SET status=? WHERE media_key=? AND status!=?",(status,key,status))
-            return status
+            return self.stored_in(db,key)
+
+    def stored_in(self, db, key):
+        row = db.execute("SELECT status,digest,size FROM media WHERE media_key=?", (key,)).fetchone()
+        if not row:
+            raise ValueError("Discover the media before downloading it.")
+        status, digest, size = row
+        if status == "complete":
+            recorded = db.execute("SELECT filename FROM objects WHERE digest=?", (digest,)).fetchone()
+            path = self.directory / "files" / (recorded[0] if recorded else digest)
+            site = db.execute("SELECT external_path FROM object_sites WHERE digest=?", (digest,)).fetchone()
+            if site and site[0]:
+                path = Path(site[0])
+            if verified_file(path, digest, size):
+                return status
+            if reviewed_move(self.directory, path, digest):
+                return 'quarantined'
+            db.execute("UPDATE media SET status='recovery',error='Stored copy changed or missing' WHERE media_key=?", (key,))
+            return "recovery"
+        if db.execute("SELECT 1 FROM recovery_exclusions WHERE media_key=? AND excluded=1",(key,)).fetchone():
+            return 'excluded'
+        if status in ('queued','failed','archive_review','quarantined','located','recovery','check_file'):
+            confirmed = db.execute("SELECT path,digest,size,stamp,quarantined FROM archive_confirmations WHERE media_key=?",(key,)).fetchone()
+            if confirmed:
+                status = confirmed_state(self.directory,confirmed)
+                db.execute("UPDATE media SET status=? WHERE media_key=? AND status!=?",(status,key,status))
+        return status
 
     def recovery_allowed(self,key):
         """A fresh archive miss cannot override a saved copy or a duplicate decision."""
