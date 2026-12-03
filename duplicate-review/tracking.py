@@ -19,6 +19,7 @@ ENGINE = {
     'pairs': (['key'], ['key','kind','score','decision'], 'relationship.review'),
     'ignored': (['key'], ['key'], 'decision.ignored_pair'),
     'moves': (['id'], ['id','src','dst','sha','state','created','batch','keeper_sha','keeper_path'], 'file.move'),
+    'download_version_choices': (['pair'], ['pair','collection','evidence'], 'decision.download_photo_version'),
     'verified_copies': (['key'], ['key','accepted'], 'relationship.verified_copy'),
     'separations': (['a','b'], ['a','b'], 'decision.separation'),
     'group_links': (['a','b'], ['a','b'], 'relationship.group_link'),

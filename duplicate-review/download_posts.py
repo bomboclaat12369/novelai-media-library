@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import re
 import sqlite3
+import tracking
 
 from download_queue import file_stamp, intake_directory, reviewed_move, verified_file
 from engine import EXTENSIONS
@@ -224,3 +225,140 @@ def attach(catalog, database, legacy_stamps):
                 'path':item['path'],'quarantine':False}
             item['origins'].append(origin)
             item['sources'].setdefault(sid, origin)
+
+
+def version_families(records):
+    """A later explicit choice becomes the preferred version of the linked photos."""
+    families = {}
+    for record in records:
+        selected = record['preferred']
+        members = set()
+        for item in record['files']:
+            digest = item['sha']
+            members.update(families.get(digest, (None, {digest}))[1])
+        for digest in members:
+            families[digest] = selected, members
+    return families
+
+
+def version_records(db, directory):
+    return [json.loads(row[0]) for row in db.execute(
+        'SELECT evidence FROM download_version_choices WHERE collection=? ORDER BY rowid', (directory.name,))]
+
+
+def attach_versions(catalog, engine, directory):
+    with engine.db() as db:
+        records = version_records(db, directory)
+    if not records:
+        return
+    families = version_families(records)
+    by_sha = {item['sha']: ident for ident, item in catalog.items() if not item.get('quarantine_only')}
+    grouped = defaultdict(list)
+    for record in records:
+        for version in record['files']:
+            preferred = families[version['sha']][0]
+            if version['sha'] != preferred:
+                grouped[preferred].append(version)
+    for preferred, versions in grouped.items():
+        if preferred not in by_sha:
+            continue
+        ident = by_sha[preferred]
+        item = catalog[ident]
+        origins, sources = list(item['origins']), dict(item['sources'])
+        seen = {json.dumps(o, sort_keys=True) for o in origins}
+        for version in versions:
+            for source in version['origins']:
+                origin = dict(source, matched_version_sha=version['sha'])
+                key = json.dumps(origin, sort_keys=True)
+                if key in seen or not origin.get('key') or origin.get('kind') == 'library':
+                    continue
+                seen.add(key)
+                origins.append(origin)
+                sources.setdefault(origin['key'], origin)
+        catalog[ident] = dict(item, origins=origins, sources=sources)
+
+
+def record_version(db, choice):
+    db.execute('INSERT OR REPLACE INTO download_version_choices VALUES (?,?,?)',
+               (choice['pair'], choice['collection'], json.dumps(choice)))
+    for item in choice['files']:
+        db.execute('INSERT OR IGNORE INTO keeps VALUES (?,?)', (item['path'], item['sha']))
+    db.execute('INSERT OR IGNORE INTO ignored VALUES (?)', (choice['pair'],))
+    db.execute("UPDATE pairs SET decision='same_photo' WHERE key=?", (choice['pair'],))
+
+
+@tracking.journal().action("manual")
+def confirm_version(organizer, body):
+    engine = organizer.engine
+    with engine.lock, organizer.lock, organizer.bulk.lock:
+        return _confirm_version(organizer, body)
+
+
+def _confirm_version(organizer, body):
+    import time
+    from engine import pair_key
+    from organizer import runtime_helpers
+    engine = organizer.engine
+    current = organizer.bulk.current or {}
+    directory = database(engine.state_dir, current).parent
+    if not engine.download_review() or engine.config()['incoming'] != [str(directory/'files')]:
+        raise ValueError('Reopen the collection used for this downloaded-copy review.')
+    if organizer.job['running'] or current.get('running'):
+        raise ValueError('Wait for the collection scan to finish.')
+    group = engine._group_for_change(body['group'], body['revision'])
+    by_id = {row['id']: row for row in group}
+    selected, other = by_id.get(body['preferred']), by_id.get(body['other'])
+    if not selected or not other or selected['id'] == other['id']:
+        raise ValueError('Choose two different files from this group.')
+    scan_owner = engine.config().get('library_character')
+    active_owner = current.get('config', {}).get('character_id')
+    if scan_owner and scan_owner != active_owner:
+        raise ValueError('The collection owner changed. Start a new downloaded-copy review.')
+    organizer.bind(check_downloads=True)
+    by_sha = {item['sha']:item for item in organizer.catalog.values() if not item.get('quarantine_only')}
+    evidence = []
+    for row in (selected, other):
+        engine.validate(row)
+        item = by_sha.get(row['sha'])
+        if item and item['id'] in organizer.discarded:
+            raise ValueError('This photo was discarded. Review its disposition first.')
+        if not item and not row.get('library_info'):
+            raise ValueError('This file is no longer in the collection inventory.')
+        evidence.append(dict(path=row['path'],sha=row['sha'],origins=[
+            o for o in (item or {}).get('origins',[]) if not o.get('matched_version_sha')],
+            library_id=(row.get('library_info') or {}).get('id')))
+    choice = dict(collection=directory.name, pair=pair_key(selected, other, engine.source_move),
+                  preferred=selected['sha'], files=evidence)
+    if other.get('library_info') and not selected.get('library_info') and selected['sha'] != other['sha']:
+        result = engine.replace_library(body['group'], selected['id'], other['id'], body['revision'], version_choice=choice)
+    else:
+        with engine.db() as db:
+            db.execute('ATTACH DATABASE ? AS organizer', (str(organizer.path),))
+            records = version_records(db, directory)
+            family = version_families([*records, choice])[selected['sha']][1]
+            for digest, raw in db.execute('SELECT sha,data FROM organizer.individual_imports WHERE scope=?',
+                                          (organizer.scope,)).fetchall():
+                previous = json.loads(raw)
+                if digest in family and digest != selected['sha'] and previous.get('download_version_choice') and not previous.get('applied_at'):
+                    db.execute('DELETE FROM organizer.individual_imports WHERE scope=? AND sha=?', (organizer.scope,digest))
+            config = current.get('config', {})
+            owner = config.get('character_id')
+            if selected.get('library_info') or other.get('library_info'):
+                message = 'The chosen version is already in Library.'
+            elif owner:
+                item = by_sha[selected['sha']]
+                queued = dict(hashes=sorted(organizer.hashes(item['id'])), name=item.get('download_name') or Path(item['path']).name,
+                              character_id=owner, library_instance=config.get('library_instance'),
+                              options=runtime_helpers()['LibraryStore'].organizer_options({'destination':'main'}),
+                              created=time.time(), download_version_choice=True)
+                db.execute('INSERT OR IGNORE INTO organizer.individual_imports VALUES (?,?,?)',
+                           (organizer.scope, selected['sha'], json.dumps(queued)))
+                message = 'Your choice is saved in the Library import queue.'
+            else:
+                message = 'Library preference saved. Assign this collection to a girl before importing.'
+            record_version(db, choice)
+        engine.invalidate_groups()
+        result = {'message':'Same photo confirmed. Both files stay. ' + message}
+    organizer.bound = None
+    organizer.revision += 1
+    return result

@@ -50,7 +50,13 @@ class LibraryWorkflowTests(unittest.TestCase):
         self.assertTrue(self.item['favorite']);self.assertFalse(self.item['in_all']);self.assertEqual(self.group['media_ids'],[self.item['id']])
         self.engine.undo();self.assertTrue(self.new.exists());self.assertEqual(self.item['sha256'],self.oldsha)
         self.assertEqual(self.engine.view()['stats']['moved'],0)
+    def test_download_version_choice_preserves_intake_and_existing_card(self):
+        self.check_download_replacement(confirm_match=True)
+
     def test_download_batch_replaces_same_card_with_manual_frame_and_vote(self):
+        self.check_download_replacement(confirm_match=False)
+
+    def check_download_replacement(self, confirm_match):
         from bulk.workbench import Workbench
         from organizer import Organizer
         from engine import stat_key
@@ -90,7 +96,17 @@ class LibraryWorkflowTests(unittest.TestCase):
         compare_downloads(organizer,{'job':'batch','scope':organizer.scope})
         self.engine.thread.join(30)
         self.assertEqual(self.engine.status['phase'],'Scan complete')
-        self.replace()
+        if confirm_match:
+            from download_posts import confirm_version
+            group, source, target = self.choices()
+            result = confirm_version(organizer, dict(group=group, revision=self.engine.revision,
+                                     preferred=source['id'],other=target['id']))
+            self.assertIn('Both versions',result['message'])
+            self.assertTrue(Path(source['path']).is_file())
+            with self.engine.db() as db:
+                self.assertEqual(db.execute('SELECT COUNT(*) FROM download_version_choices').fetchone()[0],1)
+        else:
+            self.replace()
         organizer.bind(check_downloads=True)
         self.assertEqual(organizer.post_ids('forum:smg:102'),[self.oldsha])
         self.assertEqual(sha256(organizer.original_path(self.oldsha)),sha256(self.new))
@@ -98,10 +114,10 @@ class LibraryWorkflowTests(unittest.TestCase):
         self.assertEqual(self.item['original_name'],'better.png')
         self.assertEqual(collection()['frames'][key],frame)
         self.assertEqual(ratings(),before)
-        self.assertEqual(queue.stored('hires'),'quarantined')
+        self.assertEqual(queue.stored('hires'),'complete' if confirm_match else 'quarantined')
         receive(queue,'another-host-id',103,4,'different-name.png',self.new.read_bytes())
-        self.assertEqual(queue.stored('another-host-id'),'quarantined')
-        self.assertFalse((queue.directory/'files'/(sha256(self.new)+'.png')).exists())
+        self.assertEqual(queue.stored('another-host-id'),'complete' if confirm_match else 'quarantined')
+        self.assertEqual((queue.directory/'files'/(sha256(self.new)+'.png')).exists(), confirm_match)
         organizer.bind(check_downloads=True)
         self.assertEqual(organizer.post_ids('forum:smg:103'),[self.oldsha])
         self.engine.undo()

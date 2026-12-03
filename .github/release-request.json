@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "id": "workbench-album-archive-matches-2.0.96",
+  "id": "workbench-download-version-choice-2.0.97",
   "components": [
     "workbench"
   ],
   "publish": true,
-  "workbench_notes": "Match previously archived files inside linked galleries before opening their individual pages. Preserve the post, full order within nested albums and prior file decisions. Downloads shows how many album files matched locally."
+  "workbench_notes": "Confirm two versions as the same photo and choose the Library version in downloaded-copy review. Both sources and their post positions are retained. The selected photo enters the import queue, or replaces the selected existing Library record with its metadata intact."
 }

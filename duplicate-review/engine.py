@@ -26,7 +26,7 @@ import crop_match
 import same_photo
 from search_index import SearchIndexes
 
-VERSION = '2.0.96'
+VERSION = '2.0.97'
 ALGORITHM = 1
 QUARANTINE = '_Duplicate_Review_Quarantine'
 EXTENSIONS = {'.jpg', '.jpeg', '.jpe', '.jfif', '.png', '.webp', '.bmp', '.tif', '.tiff', '.avif', '.gif'}
@@ -246,6 +246,7 @@ class Engine:
                 CREATE TABLE IF NOT EXISTS verified_copies(key TEXT PRIMARY KEY, accepted INTEGER);
                 CREATE TABLE IF NOT EXISTS separations(a TEXT, b TEXT, PRIMARY KEY(a,b));
                 CREATE TABLE IF NOT EXISTS group_links(a TEXT, b TEXT, PRIMARY KEY(a,b));
+                CREATE TABLE IF NOT EXISTS download_version_choices(pair TEXT PRIMARY KEY, collection TEXT, evidence TEXT);
                 CREATE TABLE IF NOT EXISTS keeps(path TEXT, sha TEXT, PRIMARY KEY(path,sha));
                 CREATE TABLE IF NOT EXISTS library_cleanups(operation TEXT PRIMARY KEY, payload TEXT, state TEXT, created REAL);
                 CREATE TABLE IF NOT EXISTS replacements(operation TEXT PRIMARY KEY, payload TEXT, state TEXT, created REAL);
@@ -278,6 +279,13 @@ class Engine:
         with self.db() as db:
             row = db.execute("SELECT value FROM settings WHERE key='config'").fetchone()
         return json.loads(row[0]) if row else {'incoming': [], 'reference': [], 'mode': 'balanced'}
+
+    def download_review(self):
+        roots = self.config().get('incoming', [])
+        if len(roots) != 1:
+            return False
+        path = Path(roots[0])
+        return path.name == 'files' and path.parent.parent == self.state_dir/'download-intake'
 
     def ui_preferences(self, value=None):
         # Editing the form must never change the active scan's configuration.
@@ -855,7 +863,7 @@ class Engine:
             status = self.status.copy()
             plan = self.verified_plan
             verified_preview = {'token':plan['token'], 'count':len(plan['moves'])} if plan and plan['revision'] == self.revision else None
-        return dict(verified_preview=verified_preview, pairs=pairs, count=count, stats=stats, status=status, errors=errors, coverage=coverage, dismissed=dismissed, splits=splits, revision=self.revision, scan_kind=self.config().get('scan_kind','folders'))
+        return dict(download_review=self.download_review(), verified_preview=verified_preview, pairs=pairs, count=count, stats=stats, status=status, errors=errors, coverage=coverage, dismissed=dismissed, splits=splits, revision=self.revision, scan_kind=self.config().get('scan_kind','folders'))
 
     def record(self, ident):
         with self.db() as db:
@@ -1403,6 +1411,10 @@ class Engine:
                 db.execute('DELETE FROM separations')
                 db.execute('DELETE FROM group_links')
                 db.execute('DELETE FROM keeps')
+                # Explicit photo links and their file protections survive reopening dismissed suggestions.
+                from download_posts import record_version
+                for row in db.execute('SELECT evidence FROM download_version_choices ORDER BY rowid').fetchall():
+                    record_version(db, json.loads(row[0]))
                 db.execute("UPDATE pairs SET decision=NULL WHERE decision IN ('keep','different')")
             self.invalidate_groups()
             return {'message': 'Kept-both decisions cleared. Scan again to include pairs from older scans.'}
@@ -1643,12 +1655,12 @@ class Engine:
             return {'message':'Split saved. Each image and its copies can be reviewed separately. No files moved.'}
 
     @tracking.journal().action("manual")
-    def replace_library(self, group_id, source_id, target_id, revision):
+    def replace_library(self, group_id, source_id, target_id, revision, *, version_choice=None):
         with self.lock:
             files = self._group_for_change(group_id, revision)
             by_id = {r['id']:r for r in files}
             source, target = by_id.get(source_id), by_id.get(target_id)
-            if not source or source['reference'] or not target or not target.get('library'):
+            if not source or (source['reference'] and not version_choice) or not target or not target.get('library'):
                 raise ValueError('Choose an incoming image and an imported target from this group.')
             with self.db() as db:
                 if db.execute("SELECT 1 FROM replacements WHERE state NOT IN ('complete','undone','cancelled')").fetchone():
@@ -1656,6 +1668,8 @@ class Engine:
             self.validate(source); self.validate(target)
             operation = uuid.uuid4().hex
             payload = {'source':source, 'target':target, 'meta':json.loads(target['library'])}
+            if version_choice:
+                payload['version_choice'] = version_choice
             with self.db() as db:
                 db.execute('INSERT INTO replacements VALUES (?,?,?,?)', (operation,json.dumps(payload),'pending',time.time()))
             return self._complete_replacement(operation,payload)
@@ -1720,6 +1734,14 @@ class Engine:
         self._replacement_state(operation,'applied')
         keeper = self._sync_library_record(target,result)
         self._record_replacement_file(operation,payload,keeper)
+        if 'version_choice' in payload:
+            from download_posts import record_version
+            with self.db() as db:
+                record_version(db, payload['version_choice'])
+                self._dismiss_pairs(db, [source, keeper])
+                db.execute("UPDATE replacements SET state='complete' WHERE operation=?", (operation,))
+            self.invalidate_groups()
+            return {'message':'Same photo confirmed. Library image replaced and verified. Both versions are retained.'}
         with self.db() as db:
             moved = db.execute("SELECT * FROM moves WHERE batch=? AND state='moved'",(operation,)).fetchone()
             if not moved:

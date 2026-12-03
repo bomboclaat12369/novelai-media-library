@@ -114,6 +114,7 @@ class Organizer:
         self.bound=key;self.catalog=dict(cat);self.posts={};self.order_cache={}
         download_posts.current_library_paths(self.catalog,self.engine,intake.parent)
         download_posts.attach(self.catalog, intake, self.intake_stamps)
+        download_posts.attach_versions(self.catalog, self.engine, intake.parent)
         self.intake_videos={item['path']:item for item in self.catalog.values() if item.get('media_type')=='video' and item.get('download_name')}
         for video in self.intake_videos.values():
             del self.catalog[video['id']]

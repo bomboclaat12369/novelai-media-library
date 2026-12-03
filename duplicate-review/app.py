@@ -466,6 +466,9 @@ def make_server(engine, port=0, token=None):
                                                           catalog=current.get('source_catalog')))
                 if path == '/api/organizer/selection-images':
                     return self.send(200,organizer.selection_images(body))
+                if path == '/api/organizer/download-version':
+                    from download_posts import confirm_version
+                    return self.send(200,confirm_version(organizer,body))
                 if path == '/api/organizer/download-compare':
                     from download_posts import compare_downloads
                     return self.send(200,compare_downloads(organizer,body))

@@ -66,3 +66,28 @@ class DownloadPostsTests(unittest.TestCase):
             self.assertTrue(all(names['unique.png'] not in pair for pair in paired))
             self.assertTrue(all(not (p['left']['reference'] and p['right']['reference']) for p in pairs))
             self.assertEqual(sha256(original),ids[3])
+
+            # Confirm only the two shown versions; the choice survives a restart
+            # with the original occurrences and both underlying files intact.
+            from download_posts import confirm_version
+            bulk.current['config']['character_id'] = 'owner'
+            group = next(g for g in engine.groups()['groups'] if
+                         any(r['sha']==names['z.jpg'] for r in engine.groups(g['id'])['files']))
+            files = {r['sha']:r for r in engine.groups(group['id'])['files']}
+            chosen, other = files[names['a.jpg']], files[names['z.jpg']]
+            choice = dict(group=group['id'],revision=engine.revision,preferred=chosen['id'],other=other['id'])
+            self.assertTrue(engine.view()['download_review'])
+            self.assertIn('import queue',confirm_version(org,choice)['message'])
+            with self.assertRaises(ValueError):
+                confirm_version(org,choice)
+            reopened = Organizer(engine,bulk)
+            reopened.bind()
+            self.assertEqual([r['key'] for r in reopened.individual_imports()],[chosen['sha']])
+            origins = reopened.catalog[chosen['sha']]['origins']
+            self.assertTrue(any(o.get('matched_version_sha')==other['sha'] and o['post_id']=='101' and o['position']==[4,2] for o in origins))
+            self.assertTrue(any(o.get('post_id')=='202' and o['position']==[9,2] for o in origins))
+            for record in (chosen,other):
+                self.assertEqual(sha256(Path(record['path'])),record['sha'])
+            with engine.db() as saved:
+                self.assertEqual(saved.execute('SELECT COUNT(*) FROM download_version_choices').fetchone()[0],1)
+                self.assertEqual(saved.execute('SELECT COUNT(*) FROM moves').fetchone()[0],0)
