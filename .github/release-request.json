@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "id": "workbench-download-version-choice-2.0.97",
+  "id": "workbench-download-review-speed-2.0.98",
   "components": [
     "workbench"
   ],
   "publish": true,
-  "workbench_notes": "Confirm two versions as the same photo and choose the Library version in downloaded-copy review. Both sources and their post positions are retained. The selected photo enters the import queue, or replaces the selected existing Library record with its metadata intact."
+  "workbench_notes": "Downloaded-copy review prepares the next pair while you review the current one. Confirming an ordinary pair saves the match and Library choice without rebuilding the entire collection or waiting for the status timer."
 }

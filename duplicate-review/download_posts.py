@@ -314,8 +314,17 @@ def _confirm_version(organizer, body):
     active_owner = current.get('config', {}).get('character_id')
     if scan_owner and scan_owner != active_owner:
         raise ValueError('The collection owner changed. Start a new downloaded-copy review.')
-    organizer.bind(check_downloads=True)
-    by_sha = {item['sha']:item for item in organizer.catalog.values() if not item.get('quarantine_only')}
+    # These decisions add linked origins, never original occurrences. A second
+    # click can reuse the original inventory while normal Organizer reads still
+    # rebuild their projected posts. Any outside revision expires this index.
+    source = current.get('source_catalog', {})
+    batch = (directory, current.get('id'), id(source), len(source), revision(directory/'downloads.sqlite3'))
+    cached = organizer.download_review_index
+    if cached and cached[:4] == (batch, engine.revision, organizer.revision, id(organizer.catalog)):
+        by_sha = cached[4]
+    else:
+        organizer.bind(check_downloads=True)
+        by_sha = {item['sha']:item for item in organizer.catalog.values() if not item.get('quarantine_only')}
     evidence = []
     for row in (selected, other):
         engine.validate(row)
@@ -329,18 +338,23 @@ def _confirm_version(organizer, body):
             library_id=(row.get('library_info') or {}).get('id')))
     choice = dict(collection=directory.name, pair=pair_key(selected, other, engine.source_move),
                   preferred=selected['sha'], files=evidence)
-    if other.get('library_info') and not selected.get('library_info') and selected['sha'] != other['sha']:
+    replacing = other.get('library_info') and not selected.get('library_info') and selected['sha'] != other['sha']
+    if replacing:
         result = engine.replace_library(body['group'], selected['id'], other['id'], body['revision'], version_choice=choice)
     else:
         with engine.db() as db:
             db.execute('ATTACH DATABASE ? AS organizer', (str(organizer.path),))
-            records = version_records(db, directory)
-            family = version_families([*records, choice])[selected['sha']][1]
-            for digest, raw in db.execute('SELECT sha,data FROM organizer.individual_imports WHERE scope=?',
-                                          (organizer.scope,)).fetchall():
-                previous = json.loads(raw)
-                if digest in family and digest != selected['sha'] and previous.get('download_version_choice') and not previous.get('applied_at'):
-                    db.execute('DELETE FROM organizer.individual_imports WHERE scope=? AND sha=?', (organizer.scope,digest))
+            # Look up only earlier preferences linked to this pair. The queue
+            # may also contain unrelated manual choices and applied imports.
+            db.execute("""WITH RECURSIVE family(sha) AS (
+                VALUES (?), (?)
+                UNION SELECT json_extract(v.evidence,'$.files[1].sha') FROM family f
+                    JOIN download_version_choices v ON v.collection=? AND json_extract(v.evidence,'$.files[0].sha')=f.sha
+                UNION SELECT json_extract(v.evidence,'$.files[0].sha') FROM family f
+                    JOIN download_version_choices v ON v.collection=? AND json_extract(v.evidence,'$.files[1].sha')=f.sha
+                ) DELETE FROM organizer.individual_imports WHERE scope=? AND sha IN (SELECT sha FROM family)
+                  AND sha!=? AND json_extract(data,'$.download_version_choice')=1 AND NOT coalesce(json_extract(data,'$.applied_at'),0)""",
+                (selected['sha'],other['sha'],directory.name,directory.name,organizer.scope,selected['sha']))
             config = current.get('config', {})
             owner = config.get('character_id')
             if selected.get('library_info') or other.get('library_info'):
@@ -357,8 +371,12 @@ def _confirm_version(organizer, body):
             else:
                 message = 'Library preference saved. Assign this collection to a girl before importing.'
             record_version(db, choice)
-        engine.invalidate_groups()
-        result = {'message':'Same photo confirmed. Both files stay. ' + message}
+        removed = engine.finish_download_pair(body['group'], group)
+        result = {'message':'Same photo confirmed. Both files stay. ' + message, 'revision':engine.revision}
+        if removed:
+            result['removed_group'] = body['group']
     organizer.bound = None
     organizer.revision += 1
+    organizer.download_review_index = ((batch, engine.revision, organizer.revision, id(organizer.catalog), by_sha)
+                                       if not replacing else None)
     return result

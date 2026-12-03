@@ -321,6 +321,8 @@ def make_server(engine, port=0, token=None):
                     return self.send(200, output.getvalue(), 'image/jpeg')
                 if url.path == '/api/state':
                     return self.send(200, engine.view(int(params.get('offset', [0])[0]), params.get('filter', ['all'])[0]))
+                if url.path == '/api/group-members':
+                    return self.send(200,engine.group_members(int(params['group'][0])))
                 if url.path == '/api/groups':
                     return self.send(200, engine.groups(int(params['group'][0]) if 'group' in params else None, params.get('sort',['most'])[0]))
                 if url.path == '/api/verified/preview':

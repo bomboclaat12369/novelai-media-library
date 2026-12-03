@@ -26,7 +26,7 @@ import crop_match
 import same_photo
 from search_index import SearchIndexes
 
-VERSION = '2.0.97'
+VERSION = '2.0.98'
 ALGORITHM = 1
 QUARANTINE = '_Duplicate_Review_Quarantine'
 EXTENSIONS = {'.jpg', '.jpeg', '.jpe', '.jfif', '.png', '.webp', '.bmp', '.tif', '.tiff', '.avif', '.gif'}
@@ -247,6 +247,8 @@ class Engine:
                 CREATE TABLE IF NOT EXISTS separations(a TEXT, b TEXT, PRIMARY KEY(a,b));
                 CREATE TABLE IF NOT EXISTS group_links(a TEXT, b TEXT, PRIMARY KEY(a,b));
                 CREATE TABLE IF NOT EXISTS download_version_choices(pair TEXT PRIMARY KEY, collection TEXT, evidence TEXT);
+                CREATE INDEX IF NOT EXISTS version_first ON download_version_choices(collection,json_extract(evidence,'$.files[0].sha'));
+                CREATE INDEX IF NOT EXISTS version_second ON download_version_choices(collection,json_extract(evidence,'$.files[1].sha'));
                 CREATE TABLE IF NOT EXISTS keeps(path TEXT, sha TEXT, PRIMARY KEY(path,sha));
                 CREATE TABLE IF NOT EXISTS library_cleanups(operation TEXT PRIMARY KEY, payload TEXT, state TEXT, created REAL);
                 CREATE TABLE IF NOT EXISTS replacements(operation TEXT PRIMARY KEY, payload TEXT, state TEXT, created REAL);
@@ -1435,7 +1437,8 @@ class Engine:
             library_mode = self.config().get('scan_kind') == 'library'
             if self.groups_cache is None:
                 with self.db() as db:
-                    records = {r['id']:dict(r) for r in db.execute('SELECT * FROM files WHERE moved=0')}
+                    records = {r['id']:dict(r) for r in db.execute("""SELECT * FROM files WHERE moved=0
+                            AND id IN (SELECT a FROM pairs WHERE decision IS NULL UNION SELECT b FROM pairs WHERE decision IS NULL)""")}
                     keeps = {(r[0],r[1]) for r in db.execute('SELECT path,sha FROM keeps')}
                     for record in records.values():
                         record['protected'] = bool(record['reference'] and not (library_mode and record.get('library')))
@@ -1531,10 +1534,32 @@ class Engine:
             self.exact_plan={'token':token,'moves':moves}
             return self.start_exact(token)
 
+    def group_members(self, group_id):
+        with self.lock:
+            if self.status['running'] or not self.groups_cache:
+                result = self.groups(group_id)
+                return {'files':result['files'], 'revision':self.revision}
+            group = next((g for g in self.groups_cache['groups'] if g['id'] == group_id), None)
+            return {'files':group['files'] if group else [], 'revision':self.revision}
+
+    def finish_download_pair(self, group_id, files):
+        # An isolated pair has no edge to another group. Removing it preserves
+        # every other group's membership, sort keys and Keep state.
+        if len(files) != 2 or self.groups_cache is None:
+            self.invalidate_groups()
+            return False
+        cache = self.groups_cache
+        cache['groups'] = [group for group in cache['groups'] if group['id'] != group_id]
+        for row in files:
+            cache['membership'].pop(row['id'], None)
+        self.verified_plan = None
+        self.revision += 1
+        return True
+
     def _group_for_change(self, group_id, revision):
         if self.status['running'] or revision != self.revision:
             raise ValueError('The review changed. Reload the group and try again.')
-        files = self.groups(group_id)['files']
+        files = self.group_members(group_id)['files']
         if not files:
             raise ValueError('Group no longer exists.')
         return files

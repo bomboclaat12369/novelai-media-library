@@ -67,6 +67,7 @@ class Organizer:
         self.likely_reviews={}
         self.intake_revision = 0
         self.intake_stamps = {}
+        self.download_review_index = None
         self.bound=None;self.catalog={};self.posts={};self.order_cache={};self.vector_by_id={};self.quick={};self.photo_sizes={}
         self.encoder_type=None;self.recipe=None;self.scope='';self.revision=0;self.discarded=set();self.parked={}
         with self.db() as db:
@@ -111,6 +112,7 @@ class Organizer:
             self.match_preparation.cancel.set()
             self.match_preparation=None
         self.likely_reviews.clear()
+        self.download_review_index = None
         self.bound=key;self.catalog=dict(cat);self.posts={};self.order_cache={}
         download_posts.current_library_paths(self.catalog,self.engine,intake.parent)
         download_posts.attach(self.catalog, intake, self.intake_stamps)

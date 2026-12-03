@@ -91,3 +91,47 @@ class DownloadPostsTests(unittest.TestCase):
             with engine.db() as saved:
                 self.assertEqual(saved.execute('SELECT COUNT(*) FROM download_version_choices').fetchone()[0],1)
                 self.assertEqual(saved.execute('SELECT COUNT(*) FROM moves').fetchone()[0],0)
+
+    def test_consecutive_choices_reuse_inventory_until_receipts_or_files_change(self):
+        from unittest.mock import patch
+        from download_posts import confirm_version
+        with tempfile.TemporaryDirectory() as root:
+            engine, bulk, org, _ = fixture(root)
+            queue = DownloadQueue(database(engine.state_dir,bulk.current).parent)
+            for seed in range(4):
+                for quality in (76,94):
+                    data = io.BytesIO()
+                    artwork(250+seed).save(data,'JPEG',quality=quality)
+                    receive(queue,f'{seed}-{quality}',100+seed,quality,'version.jpg',data.getvalue())
+            compare_downloads(org,{'job':bulk.current['id']})
+            engine.thread.join(30)
+            bulk.current['config']['character_id'] = 'owner'
+
+            def next_pair():
+                group = engine.groups()['groups'][0]
+                a,b = engine.group_members(group['id'])['files']
+                return dict(group=group['id'], revision=engine.revision, preferred=a['id'], other=b['id'])
+
+            with patch.object(org,'bind',wraps=org.bind) as bind:
+                first = next_pair()
+                cached = engine.groups_cache
+                self.assertEqual(confirm_version(org,first)['removed_group'],first['group'])
+                self.assertIs(cached,engine.groups_cache)
+                second = next_pair()
+                confirm_version(org, second)
+                self.assertEqual(bind.call_count,1)
+                self.assertEqual(len(engine.groups()['groups']),2)
+                # A new occurrence for an existing download invalidates the original evidence.
+                queue.observe('2-76',post_url='https://forums.socialmediagirls.com/posts/999/',
+                              post_id='999',post_date='2026-12-03',position=1,child='[]',
+                              source_url='https://forums.socialmediagirls.com/posts/999/',original_name='extra.jpg')
+                third = next_pair()
+                confirm_version(org, third)
+                self.assertEqual(bind.call_count,2)
+                fourth = next_pair()
+                changed = Path(engine.record(fourth['preferred'])['path'])
+                changed.write_bytes(changed.read_bytes()+b'changed')
+                with self.assertRaisesRegex(ValueError,'changed'):
+                    confirm_version(org,fourth)
+                self.assertEqual(len(engine.groups()['groups']),1)
+                self.assertEqual(len(org.individual_imports()),3)
