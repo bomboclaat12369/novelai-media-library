@@ -1,0 +1,24 @@
+{
+  "formatVersion": 1,
+  "collectibleType": "trio",
+  "artId": "three-card-monte",
+  "displayName": "Three-Card Monte",
+  "approved": "2026-12-04",
+  "canvas": { "width": 1050, "height": 1500 },
+  "photoWindow": { "x": 105, "y": 195, "width": 840, "height": 1120 },
+  "frame": "frame.webp",
+  "cornerBounds": { "x": 892, "y": 28, "width": 118, "height": 132 },
+  "faces": [
+    { "index": "A♣", "corner": "ace-clubs.webp" },
+    { "index": "2♥", "corner": "two-hearts.webp" },
+    { "index": "3♠", "corner": "three-spades.webp" }
+  ],
+  "lettering": {
+    "fontFamily": "Baskervville, Georgia, serif",
+    "fontWeight": 700,
+    "overall": { "centerX": 63.2, "centerY": 83, "width": 73.2, "height": 49, "fontSize": 61, "color": "#193233" },
+    "overallSuffix": { "text": "OVR", "centerX": 123.2, "centerY": 90, "width": 40.8, "height": 22, "fontSize": 24, "color": "#193233" },
+    "name": { "centerX": 407, "centerY": 1397, "width": 628, "height": 80, "fontSize": 83, "color": "#193233", "case": "uppercase" },
+    "cardNumber": { "centerX": 919, "centerY": 1401, "width": 155, "height": 49, "fontSize": 53, "color": "#923824" }
+  }
+}
