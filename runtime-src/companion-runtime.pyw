@@ -849,7 +849,7 @@ class BattleRankings:
         changes = {}
         at = now_iso()
         for ident, entry in entries.items():
-            if ident in observed or entry.get('duo_side'):
+            if ident in observed or entry.get('duo_side') or 'trio_face' in entry:
                 continue
             score = self._score(board, ident)
             prior = priors.get(ident, {'rating':1200., 'rd':350.})
@@ -1129,6 +1129,15 @@ class BattleRankings:
         precision = 1/(rd*rd) + information
         return rating + q*evidence/precision, max(50., math.sqrt(1/precision))
 
+    @staticmethod
+    def _trio_recipes(group):
+        recipes = group.get('after_hours_trios')
+        if not isinstance(recipes, dict):
+            return
+        for key, recipe in recipes.items():
+            if isinstance(key, str) and re.fullmatch(r'[0-9a-f]{32}', key) and valid_trio_recipe(recipe):
+                yield key, recipe
+
     def _entries(self, owner, kind):
         media = {m['id']:m for m in self.store.data['media'] if m.get('character_id') == owner
                  and (kind=='sets' or m.get('media_type') != 'video') and not m.get('in_review') and not m.get('in_purgatory')}
@@ -1146,31 +1155,37 @@ class BattleRankings:
                            'sets':memberships.get(ident,[]),'captain_sets':captains.get(ident,[])}
                     for ident,m in media.items() if self.store._in_main(m)}
             claimed = set()
-            for group in groups:
-                for _, duo in set_duo_recipes(group):
-                    if (group.get('in_purgatory') or not isinstance(duo, dict)
-                            or type(duo.get('version')) is not int or duo['version'] != 1):
+            for kind_name in ('duo', 'trio'):
+                for group in groups:
+                    if group.get('in_purgatory'):
                         continue
-                    sides = duo.get('media_ids')
-                    if (not isinstance(sides, list) or len(sides) != 2
-                            or any(not isinstance(mid, str) or not mid for mid in sides)
-                            or sides[0] == sides[1] or self.store._set_photo_problem(group, sides, media)):
-                        continue
-                    # The same two originals keep one identity when their front and back swap.
-                    ident = 'duo:' + uuid.uuid5(uuid.NAMESPACE_URL, json.dumps(sorted(sides))).hex
-                    if claimed.intersection(sides):
-                        continue
-                    claimed.update(sides)
-                    for mid in sides:
-                        entries.pop(mid, None)
-                    entries[ident] = {
-                        'id':ident, 'name':group.get('name', 'Set'), 'duo_side':'front',
-                        'images':list(sides), 'count':2, 'preview_id':sides[0],
-                        'favorite':any(media[mid].get('favorite') for mid in sides),
-                        'categories':list(dict.fromkeys(c for mid in sides for c in media[mid].get('categories', []))),
-                        'flagged_for_removal':False, 'sets':[{'id':group['id'], 'name':group.get('name', 'Set')}],
-                        'captain_sets':[label for mid in sides for label in captains.get(mid, [])],
-                    }
+                    recipes = set_duo_recipes(group) if kind_name == 'duo' else self._trio_recipes(group)
+                    for recipe_id, recipe in recipes:
+                        if not isinstance(recipe, dict) or type(recipe.get('version')) is not int or recipe['version'] != 1:
+                            continue
+                        sides = recipe.get('media_ids')
+                        count = 2 if kind_name == 'duo' else 3
+                        if (not isinstance(sides, list) or len(sides) != count
+                                or any(not isinstance(mid, str) or not mid for mid in sides)
+                                or len(set(sides)) != count or claimed.intersection(sides)
+                                or self.store._set_photo_problem(group, sides, media)):
+                            continue
+                        ident = kind_name + ':' + uuid.uuid5(uuid.NAMESPACE_URL, json.dumps(sorted(sides))).hex
+                        claimed.update(sides)
+                        for mid in sides:
+                            entries.pop(mid, None)
+                        details = {'duo_side':'front'} if kind_name == 'duo' else {
+                            'trio_face':0, 'recipe_id':recipe_id, 'card_number':recipe['card_number'],
+                            'crops':copy.deepcopy(recipe['crops']),
+                        }
+                        entries[ident] = {
+                            **details, 'id':ident, 'name':recipe['name'] if kind_name == 'trio' else group.get('name', 'Set'),
+                            'images':list(sides), 'count':count, 'preview_id':sides[0],
+                            'favorite':any(media[mid].get('favorite') for mid in sides),
+                            'categories':list(dict.fromkeys(c for mid in sides for c in media[mid].get('categories', []))),
+                            'flagged_for_removal':False, 'sets':[{'id':group['id'], 'name':group.get('name', 'Set')}],
+                            'captain_sets':[label for mid in sides for label in captains.get(mid, [])],
+                        }
             return entries
         entries = {}
         for group in groups:
@@ -1191,7 +1206,7 @@ class BattleRankings:
         """Freeze the stronger side once. Its original votes keep their original identities."""
         events = []
         for ident, entry in entries.items():
-            if not entry.get('duo_side') or ident in board['ratings']:
+            if (not entry.get('duo_side') and 'trio_face' not in entry) or ident in board['ratings']:
                 continue
             priors = self._priors(board)
             sides = entry['images']
@@ -1201,17 +1216,18 @@ class BattleRankings:
             board['ratings'][ident] = seed
             priors[ident] = {k:seed[k] for k in ('rating', 'rd')}
             at = now_iso()
+            kind = 'trio' if 'trio_face' in entry else 'duo'
             origin = {
-                'type':'duo_seed', 'version':1, 'at':at, 'character_id':owner, 'entry_id':ident, 'set_id':entry['sets'][0]['id'],
+                'type':kind + '_seed', 'version':1, 'at':at, 'character_id':owner, 'entry_id':ident, 'set_id':entry['sets'][0]['id'],
                 'media_ids':list(sides), 'source_id':source,
                 'sources':{mid:{k:s[k] for k in ('rating','rd','played')} for mid,s in scores.items()},
                 'inherited':copy.deepcopy(seed),
             }
             board.setdefault('history', []).append(origin)
-            events.append(self.store._tracking_event('battle.duo_seed', ident, {
+            events.append(self.store._tracking_event('battle.' + origin['type'], ident, {
                 **origin, 'actor':'system', 'provenance':'derived', 'model':self.MODEL}))
             board.setdefault('rating_paths', {})[ident] = [[board.get('path_clock', 0), at,
-                round(seed['rating'], 1), round(seed['rd'], 1), seed['played'], 'Duo formed']]
+                round(seed['rating'], 1), round(seed['rd'], 1), seed['played'], kind.title() + ' formed']]
         return events
 
     def _refresh_duo_pair(self, board, entries, aliases):
@@ -1221,7 +1237,7 @@ class BattleRankings:
         if not pair:
             return False
         missing = [pair[k] for k in ('left','right') if pair[k] not in entries]
-        if not any(mid in aliases or mid.startswith('duo:') for mid in missing):
+        if not any(mid in aliases or mid.startswith(('duo:', 'trio:')) for mid in missing):
             return False
         if 'challenge_return' in session:
             left, right = (aliases.get(pair[k], pair[k]) for k in ('left','right'))
@@ -1303,7 +1319,7 @@ class BattleRankings:
             # Honor an existing explicit title opt-out until an edition is selected.
             if not settings and row['title_choice']=='none':choice='none'
             available=['number-one','former-one']+list(MANUAL_CARD_EDITIONS)
-            if jersey_eligible and not row.get('duo_side'):
+            if jersey_eligible and not row.get('duo_side') and 'trio_face' not in row:
                 available.append('demaiter-jersey')
             traits=[t for t in settings.get('traits',([choice] if choice in available else [])) if t in available]
             owned=list(dict.fromkeys(traits+automatic))
@@ -1677,7 +1693,7 @@ class BattleRankings:
                 data['_tracking_batch'] = uuid.uuid4().hex
                 data['_tracking_pending'] = seeded
             # A Library action may start from either original photo.
-            aliases = {mid:entry['id'] for entry in entries.values() if entry.get('duo_side') for mid in entry['images']}
+            aliases = {mid:entry['id'] for entry in entries.values() if entry.get('duo_side') or 'trio_face' in entry for mid in entry['images']}
             if action in ('history', 'place', 'challenge') and aliases:
                 body = {**body, **{k:aliases.get(body[k], body[k]) for k in ('entry_id','opponent_id') if isinstance(body.get(k), str)}}
             if action=='cards':
@@ -1722,7 +1738,7 @@ class BattleRankings:
             elif action in ('start','place'):
                 target = str(body.get('entry_id','')) if action=='place' else None
                 if action=='place' and target not in entries:
-                    raise ValueError('Choose a Main image or an available saved Duo for Image Battles, or a current Set for Set Battles.')
+                    raise ValueError('Choose a Main image or an available saved Duo or Trio for Image Battles, or a current Set for Set Battles.')
                 mode = 'rank' if target else body.get('mode','rank')
                 previous = board.get('session') or {}
                 return_settings={k:previous.get(k,v) for k,v in {'mode':'rank','limit':0,'minimum':1 if kind=='images' else min(5,entries[target]['count']) if target else 5,'similar':False,'category':''}.items()}

@@ -160,8 +160,8 @@
     entry.images.forEach((mid,side)=>{
      const photo=media.get(mid);
      if(cardsById.has(mid)||photo?.in_all===false||photo?.in_review||photo?.in_purgatory||photo?.flagged_for_removal) return;
-     const face=entry.duo_side?(side?'back':'front'):null;
-     cardsById.set(mid,{mid,filename:(photo?.original_name||entry.name)+(face?' · '+face:''),entry:face?{...entry,duo_side:face}:entry});
+     const face=entry.trio_face!=null?['A♣','2♥','3♠'][side]:entry.duo_side?(side?'back':'front'):null;
+     cardsById.set(mid,{mid,filename:(photo?.original_name||entry.name)+(face?' · '+face:''),entry:entry.trio_face!=null?{...entry,trio_face:side}:face?{...entry,duo_side:face}:entry});
     });
    }
   }

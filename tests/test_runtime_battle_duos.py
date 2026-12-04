@@ -131,6 +131,50 @@ class BattleDuoTests(unittest.TestCase):
                 self.assertEqual({e['id'] for e in self.battle('summary')['entries']}, {a,c,d})
                 obj[key] = old
 
+    def test_trio_keeps_original_history_and_uses_one_board_entry_across_reorders(self):
+        a, b, c, d, e, other = [self.import_image(i)['id'] for i in range(6)]
+        group = self.store.create_set(self.character['id'], 'Shoot', [a,b,c,d,e], preserve_placement=True)
+        state = self.battle('cards')
+        for opponent in (a,b,other):
+            state = self.battle('challenge', state, entry_id=c, opponent_id=opponent)
+            state = self.battle('vote', state, pair_id=state['session']['pair']['id'], outcome='left')
+        strongest = next(row for row in state['entries'] if row['id']==c)
+        self.assertGreater(strongest['rating'],1200)
+        board_key = self.character['id']+':images'
+        original_votes = copy.deepcopy(self.store.battles._active_history(self.store.battles.data['boards'][board_key]))
+        self.pair(group,d,e)
+        for mid in (a,b,c):
+            self.store.media_item(mid)['in_all'] = False
+        slot = '3'*32
+        recipe = {'version':1,'media_ids':[b,a,c],'name':'Evening Deal','card_number':'TR-017',
+                  'crops':{mid:{'x':i/2,'y':.5,'zoom':1+i} for i,mid in enumerate((a,b,c))}}
+        self.store.set_trio(group['id'],slot,{'expected':None,'trio':recipe})
+        state = self.battle('cards')
+        trio, = [row for row in state['entries'] if row['id'].startswith('trio:')]
+        duo = self.duo(state)
+        self.assertEqual({row['id'] for row in state['entries']},{trio['id'],duo['id'],other})
+        self.assertEqual((trio['images'],trio['crops'],trio['name'],trio['card_number']),
+                         (recipe['media_ids'],recipe['crops'],'Evening Deal','TR-017'))
+        self.assertEqual((trio['rating'],trio['played']),(strongest['rating'],strongest['played']))
+        self.assertEqual(state['votes'],3)
+        challenge = self.battle('challenge',state,entry_id=a,opponent_id=d)
+        self.assertEqual(challenge['session']['pair']['left'],trio['id'])
+        voted = self.battle('vote',challenge,pair_id=challenge['session']['pair']['id'],outcome='right')
+        history = self.store.battles.data['boards'][board_key]['history']
+        self.assertEqual([h for h in history if h['type']=='vote'][:-1],original_votes)
+        self.assertEqual([(h['left'],h['right']) for h in history if h['type']=='vote'][-1],(trio['id'],duo['id']))
+        self.assertEqual([h['source_id'] for h in history if h['type']=='trio_seed'],[c])
+        self.assertEqual(self.battle('undo',voted)['votes'],3)
+        reordered = {**recipe,'media_ids':[c,b,a]}
+        self.store.set_trio(group['id'],slot,{'expected':recipe,'trio':reordered})
+        self.store.battles.data = None
+        state = self.battle('cards')
+        same, = [row for row in state['entries'] if row['id']==trio['id']]
+        self.assertEqual((same['images'],same['crops'],same['rating']),(reordered['media_ids'],recipe['crops'],trio['rating']))
+        current_group = self.store.set_item(group['id'])
+        current_group['after_hours_trios'][slot]['version'] = 999
+        self.assertFalse(any(row.get('trio_face') is not None for row in self.battle('summary')['entries']))
+
     def test_refine_top_50_cutoff_after_scope_and_eligibility(self):
         battle = self.store.battles
         ids = [f'photo-{i:02}' for i in range(61)]

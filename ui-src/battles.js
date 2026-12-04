@@ -8,6 +8,8 @@
   const ranks=root.naiRanks;
   const request=(action,body)=>root.naiOutfitRequest('/api/battles/'+action,body);
   const style=make('style');style.textContent=`
+    .naiTradingCard[data-trio-face]{border:0!important;border-radius:0!important;padding:0!important;clip-path:none!important;background:#15151a!important}
+    .naiTradingCard[data-trio-face]>.naiTrioCanvas{position:absolute;inset:0;width:100%;height:100%;z-index:12;pointer-events:none;background:#15151a}
     .naiBattleWrap{position:fixed;inset:0;z-index:2147483647;background:#080a18f5;color:#eee;font:14px system-ui;display:flex;flex-direction:column;padding:10px 16px;box-sizing:border-box;overflow:auto}
     .naiBattleWrap *{box-sizing:border-box}.naiBattleWrap>div:not(.naiBattleArena):not(.naiBattleBoard){flex-shrink:0}.naiBattleCard>:not(.naiBattlePhoto){flex-shrink:0}.naiBattleWrap button,.naiBattleWrap select,.naiBattleWrap input{font:inherit;color:inherit;background:#252b43;border:1px solid #525d7a;border-radius:7px;padding:6px 10px;width:auto;max-width:100%}
     .naiBattleWrap button{cursor:pointer}.naiBattleWrap button:disabled{opacity:.45;cursor:default}.naiBattleWrap button:focus-visible{outline:2px solid #b9afff;outline-offset:3px}
@@ -133,7 +135,7 @@
     }
     function vote(outcome){if(pending||light||!state?.session?.pair||!state.session.available||(outcome!=='skip'&&!ready()))return;clearTimeout(voteReceiptTimer);wrap.querySelector('.naiVoteReceipt')?.remove();if(outcome==='left'||outcome==='right'){const chosen=arena.querySelectorAll('.naiBattleCard')[outcome==='left'?0:1];if(chosen){chosen.dataset.selected='true';const notice=make('span','naiVoteNotice','✓ '+outcome.toUpperCase()+' SELECTED');notice.setAttribute('aria-hidden','true');chosen.querySelector('.naiTradingCard').append(notice);}}act('vote',{pair_id:state.session.pair.id,outcome});}
     function showVoteReceipt(outcome){clearTimeout(voteReceiptTimer);wrap.querySelector('.naiVoteReceipt')?.remove();const receipt=make('div','naiVoteReceipt',outcome==='tie'?'✓ Tie saved':'✓ '+(outcome==='left'?'Left':'Right')+' vote saved');receipt.setAttribute('role','status');wrap.append(receipt);voteReceiptTimer=setTimeout(()=>receipt.remove(),850);}
-    function ready(){const images=[...arena.querySelectorAll('.naiBattlePhoto,.naiBattleSetImage')];return arena.querySelectorAll('.naiBattleCard').length===2&&images.length>=2&&images.every(im=>im.complete&&im.naturalWidth>0);}
+    function ready(){const images=[...arena.querySelectorAll('.naiBattlePhoto,.naiBattleSetImage')];return !arena.querySelector('[data-trio-ready="false"]')&&arena.querySelectorAll('.naiBattleCard').length===2&&images.length>=2&&images.every(im=>im.complete&&im.naturalWidth>0);}
     function lock(){for(const e of wrap.querySelectorAll('button,input,select'))e.disabled=pending;undo.disabled=pending||!state?.can_undo;skip.disabled=pending||!state?.session?.pair||!state.session.available;tie.disabled=skip.disabled||!ready();for(const b of wrap.querySelectorAll('.naiBattleChoose'))b.disabled=skip.disabled||!ready();for(const b of wrap.querySelectorAll('.naiFlagCrop'))b.refresh();}
     function removalButton(getId){const b=button('',async()=>{b.disabled=true;try{await root.naiToggleRemovalFlag(getId());b.refresh()}catch(e){error.textContent=e.message}finally{b.disabled=false}});b.className='naiBattleFlag';b.refresh=()=>{const flagged=!!root.naiGetLibrary?.()?.media?.find(m=>m.id===getId())?.flagged_for_removal;b.textContent=flagged?'Clear removal flag':'Flag for removal';b.setAttribute('aria-pressed',String(flagged))};b.refresh();return b}
     async function startSpecific(targetKind,action,extra){
@@ -186,30 +188,64 @@
       const virtual=root.naiCards.virtualGrid(scroll,grid,item=>{
         const video=isVideo(item.id),b=button('',async event=>{
           if(busy)return;if(choosing){if(event.detail>1||!im.naturalWidth)return;if(video){message.textContent='Choose a still image as captain.';return;}await saveCaptain(item.id);return;}
-          setBusy(true);message.textContent='Opening card…';try{const images=await request('summary',{character_id:owner,kind:'images'}),found=images.entries.find(e=>e.id===item.id||e.duo_side&&e.images.includes(item.id));setBusy(false);dispose();if(changed)paint();if(found)openLight(found,found.images.indexOf(item.id),images.entries,'images',images.entries,{returnTo:()=>openSet(entry,collection)});else openLight({id:item.id,name:root.naiGetLibrary?.()?.media?.find(m=>m.id===item.id)?.original_name||(video?'Set video':'Set image'),images:[item.id],count:1,tier:'Unranked',provisional:true,played:0,rating:1200,rating_status:'Set only',titles:[]},0,null,'sets',[],{returnTo:()=>openSet(entry,collection),battleEntry:entry,setOnly:true});}catch(e){setBusy(false);message.textContent=e.message;}
+          setBusy(true);message.textContent='Opening card…';try{const images=await request('summary',{character_id:owner,kind:'images'}),found=images.entries.find(e=>e.id===item.id||multiFace(e)&&e.images.includes(item.id));setBusy(false);dispose();if(changed)paint();if(found)openLight(found,found.images.indexOf(item.id),images.entries,'images',images.entries,{returnTo:()=>openSet(entry,collection)});else openLight({id:item.id,name:root.naiGetLibrary?.()?.media?.find(m=>m.id===item.id)?.original_name||(video?'Set video':'Set image'),images:[item.id],count:1,tier:'Unranked',provisional:true,played:0,rating:1200,rating_status:'Set only',titles:[]},0,null,'sets',[],{returnTo:()=>openSet(entry,collection),battleEntry:entry,setOnly:true});}catch(e){setBusy(false);message.textContent=e.message;}
         },'naiUnfoldTile'),im=make('img');b.dataset.captain=String(item.id===entry.captain_id);b.dataset.video=String(video);b.dataset.mediaId=item.id;im.alt=video?'Video thumbnail':'Set image';b.disabled=choosing;im.onload=()=>{if(b.isConnected)b.disabled=busy||(choosing&&video)};im.onerror=()=>{if(!b.isConnected)return;b.disabled=choosing;message.textContent='A thumbnail failed to load. Skip this set and return to retry.';};b.setAttribute('aria-label',(choosing?(video?'Video — cannot be captain':run?'Choose captain and advance':'Choose as captain'):video?'View video thumbnail':'View image')+(item.id===entry.captain_id?' — current captain':''));b.append(im);const crest=make('span','naiCaptainCrest','C');crest.setAttribute('aria-hidden','true');b.append(crest);b.onkeydown=e=>{if(e.repeat&&(e.key==='Enter'||e.key===' '))e.preventDefault();};if(video)b.append(make('span','naiMediaVideoMark','VIDEO'));queueMicrotask(()=>previewImage(im,item.id,1200));return b;
       },{gap:4,layout:({width,height,count,gap})=>{const rows=count===1?1:2,ch=Math.max(1,(height-gap*(rows-1))/rows),targetWidth=Math.max(96,(ch-6)*2/3+6),cols=Math.max(1,Math.min(Math.ceil(count/rows),Math.floor((width+gap)/(targetWidth+gap))));return {cols,width:(width-gap*(cols-1))/cols,rowHeight:ch+gap};}});
       function draw(){light.dataset.choosing=String(choosing);captain.textContent=choosing?'Cancel captain selection':'Choose captain';clear.hidden=!entry.captain_id;back.disabled=!run||run.index===0;message.textContent='';virtual.setItems(entry.images.map(id=>({id})));}draw();(run?skipCaptain:captain).focus();
       if(run){const next=state.entries.find(e=>e.id===run.ids[run.index+1]);for(const id of (next?.images||[]).slice(0,4))warm(previewUrl(id,1200),true).catch(()=>{});}
       light.onclick=e=>{if(!e.target.closest('button,input,select,a,img,progress'))done()};
     }
-    const duoFace=(entry,index)=>entry.duo_side?{...entry,duo_side:index?'back':'front'}:entry;
-    const flipLabel=index=>index?'Flip to front':'Flip to back';
+    const multiFace = entry => !!entry.duo_side || Number.isInteger(entry.trio_face);
+    const nextFace = (entry, index) => (index + 1) % entry.images.length;
+    function cardFace(entry, index) {
+      if (entry.duo_side) return {...entry, duo_side:index ? 'back' : 'front'};
+      if (Number.isInteger(entry.trio_face)) return {...entry, trio_face:index};
+      return entry;
+    }
+    function flipLabel(entry, index) {
+      if (entry.duo_side) return index ? 'Flip to front' : 'Flip to back';
+      return 'Flip to ' + ['A♣','2♥','3♠'][nextFace(entry, index)];
+    }
+    function renderTrio(card, face, rows, showRating, photo) {
+      if (face.trio_face == null) return;
+      const index = face.trio_face;
+      const canvas = make('canvas','naiTrioCanvas');
+      canvas.width = 1050;
+      canvas.height = 1500;
+      const overall = showRating ? root.naiCards.ovr(face, rows) : null;
+      canvas.setAttribute('aria-label', [face.name, face.card_number, ['A♣','2♥','3♠'][index],
+        overall == null ? '' : overall + ' OVR'].filter(Boolean).join(' · '));
+      card.dataset.trioFace = String(index);
+      card.dataset.trioReady = 'false';
+      card.append(canvas);
+      const draw = async () => {
+        try {
+          await root.naiDrawTrioFace(canvas, {...face, media_ids:face.images}, index, photo, overall);
+          card.dataset.trioReady = 'true';
+        } catch (failure) {
+          error.textContent = 'Trio preview unavailable. ' + failure.message;
+        }
+        if (!closed && card.isConnected) lock();
+      };
+      if (photo.complete && photo.naturalWidth) draw();
+      else photo.addEventListener('load',draw,{once:true});
+    }
     function openLight(entry,index=0,collection=null,contextKind=kind.value,rows=state.entries,options={}){
-      if(light)return;light=make('div','naiBattleLight');light.setAttribute('role','dialog');light.setAttribute('aria-label','Expanded card');const im=make('img'),stage=make('div','naiCardLightStage'),nav=make('div','naiBattleBrowse'),label=make('span');let collectionIndex=collection?collection.findIndex(e=>e.id===entry.id):0,historySerial=0,titleChanged=false;
+      if(light)return;light=make('div','naiBattleLight');light.setAttribute('role','dialog');light.setAttribute('aria-label','Expanded card');const stage=make('div','naiCardLightStage'),nav=make('div','naiBattleBrowse'),label=make('span');let collectionIndex=collection?collection.findIndex(e=>e.id===entry.id):0,historySerial=0,titleChanged=false;
       const fit=()=>{const card=stage.firstElementChild;if(!card)return;const ratio=root.naiCards.photoCardRatio,width=Math.min(stage.clientWidth,stage.clientHeight*ratio);card.style.width=width+'px';card.style.height=width/ratio+'px';},sizing=new ResizeObserver(fit);sizing.observe(stage);
       const flag=removalButton(()=>entry.images[index]);
       function turnPhoto(focusCard=false){
-        index=1-index;
+        index=nextFace(entry,index);
         show();
         if(focusCard)stage.querySelector('.naiExpandedCard').focus({preventScroll:true});
       }
       const flipSide=button('',()=>turnPhoto());
       const info=button('Info');
       const show=()=>{
-        const generation=++historySerial;index=(index+entry.images.length)%entry.images.length;flipSide.hidden=!entry.duo_side;editEdition.hidden=!!entry.duo_side;flipSide.textContent=flipLabel(index);label.textContent=(entry.position?'#'+entry.position+' · ':'')+entry.name+' · '+(index+1)+' / '+entry.images.length;
-        const showRank=view==='board'||showRating.checked,flipper=make('div','naiFlipCard'),front=root.naiCards.lightCard(duoFace(entry,index),rows,owner,im,showRank,entry.images[index]),back=root.naiCards.backShell(showRank?entry:{tier:'Unranked'},owner),body=make('div','naiCardBackBody');flipper.dataset.flipped=String(!!options.flipped);options.flipped=false;
-        front.tabIndex=0;front.setAttribute('role','button');front.setAttribute('aria-label',entry.duo_side?flipLabel(index)+' photo':'Show card details');back.tabIndex=-1;back.setAttribute('aria-label','Card info. Return to photo');
+        const im=make('img'),generation=++historySerial;index=(index+entry.images.length)%entry.images.length;flipSide.hidden=!multiFace(entry);editEdition.hidden=multiFace(entry);flipSide.textContent=flipLabel(entry,index);label.textContent=(entry.position?'#'+entry.position+' · ':'')+entry.name+' · '+(index+1)+' / '+entry.images.length;
+        const showRank=view==='board'||showRating.checked,flipper=make('div','naiFlipCard'),front=root.naiCards.lightCard(cardFace(entry,index),rows,owner,im,showRank,entry.images[index]),back=root.naiCards.backShell(showRank?entry:{tier:'Unranked'},owner),body=make('div','naiCardBackBody');flipper.dataset.flipped=String(!!options.flipped);options.flipped=false;
+        renderTrio(front,cardFace(entry,index),rows,showRank,im);
+        front.tabIndex=0;front.setAttribute('role','button');front.setAttribute('aria-label',multiFace(entry)?flipLabel(entry,index)+' photo':'Show card details');back.tabIndex=-1;back.setAttribute('aria-label','Card info. Return to photo');
         body.append(root.naiCards.archiveEmblem(owner),make('div','naiCardBackKicker','COLLECTION ARCHIVE'),make('h2','',entry.name),make('p','',options.setOnly?'Set-only image · not eligible for individual battles':!showRank?'Ratings hidden for this matchup':entry.tier+' · '+Math.round(entry.rating)+' MMR · '+entry.rating_status));
         const stats=make('div','naiCardBackStats');for(const [key,title]of [['wins','Wins'],['losses','Losses'],['ties','Ties']]){const box=make('div');box.append(make('strong','',String(entry[key]||0)),make('small','',title));stats.append(box)}if(!options.setOnly&&showRank)body.append(stats,make('p','',`${entry.played||0} comparisons · ${entry.opponent_count||0} distinct opponents`));
         if(showRank&&entry.best_recorded)body.append(make('p','',`Best recorded: #${entry.best_recorded.position||'—'} · ${Math.round(entry.best_recorded.rating)} MMR`));
@@ -218,18 +254,18 @@
         async function history(){if(loaded||options.setOnly||!showRank)return;loaded=true;graph.textContent='Loading rating path…';try{const result=await request('history',{character_id:owner,kind:contextKind,entry_id:entry.id});if(generation!==historySerial||!flipper.isConnected)return;graph.replaceChildren();const points=result.points||[];if(points.length<2){graph.textContent='More comparisons will build a rating path.';return;}const sample=points.length<=60?points:Array.from({length:60},(_,i)=>points[Math.round(i*(points.length-1)/59)]),values=sample.map(p=>p[2]),lo=Math.min(...values)-10,hi=Math.max(...values)+10,ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg'),line=document.createElementNS(ns,'polyline');svg.classList.add('naiMiniHistory');svg.setAttribute('viewBox','0 0 400 95');svg.setAttribute('role','img');svg.setAttribute('aria-label','MMR history');line.setAttribute('points',values.map((v,i)=>(10+i*380/(values.length-1))+','+(85-(v-lo)/(hi-lo)*75)).join(' '));line.setAttribute('fill','none');line.setAttribute('stroke','var(--metal-mid)');line.setAttribute('stroke-width','3');svg.append(line);graph.append(svg);}catch(e){graph.textContent='History unavailable. '+e.message;}}
         const honors=make('div','naiBackHonors'),utilities=make('details','naiCardUtilities');utilities.append(make('summary','','Card customization'));for(const title of showRank?entry.titles||[]:[]){const block=make('div','naiBackTitle');block.append(make('strong','',title.name),make('p','',title.detail));honors.append(block)}body.append(honors);
         if(showRank&&!options.setOnly){const advanced=make('details','naiTitleCorrections');advanced.append(make('summary','','Advanced · Title corrections'),make('p','','Restore a missed title or suppress an incorrect one. This does not change MMR, battle history or set captain assignments.'));const selections={};for(const [id,name]of [['former_number_one','Former #1']]){const field=make('label','',name),select=make('select');select.setAttribute('aria-label',name+' correction');for(const [value,text]of [['auto','Automatic'],['grant','Grant title'],['suppress','Suppress title']]){const option=make('option','',text);option.value=value;select.append(option)}select.value=entry.title_overrides?.[id]||'auto';selections[id]=select;field.append(select);advanced.append(field);}const result=make('p'),save=button('Save title corrections',async()=>{save.disabled=true;result.textContent='Saving…';try{const current=await root.naiCards.load(owner),saved=await root.naiOutfitRequest('/api/collection/title-correction',{character_id:owner,revision:current.collection.revision,kind:contextKind,entry_id:entry.id,overrides:Object.fromEntries(Object.entries(selections).map(([id,select])=>[id,select.value]))});root.naiCards.cache.set(owner,saved);const board=await request('summary',{character_id:owner,kind:contextKind}),updated=board.entries.find(e=>e.id===entry.id);Object.assign(entry,updated);root.naiRankingsChanged?.(board);titleChanged=true;options.flipped=true;show();}catch(e){result.textContent=e.message;save.disabled=false;}});advanced.append(save,result);utilities.append(advanced);}
-        if(showRank&&!options.setOnly&&!entry.duo_side)utilities.append(button('Edit edition traits',()=>root.naiCards.editEdition(entry,owner,contextKind,()=>{titleChanged=true;options.flipped=true;show();})));
+        if(showRank&&!options.setOnly&&!multiFace(entry))utilities.append(button('Edit edition traits',()=>root.naiCards.editEdition(entry,owner,contextKind,()=>{titleChanged=true;options.flipped=true;show();})));
         if(utilities.children.length>1)body.append(utilities);back.append(body);flipper.append(front,back);stage.replaceChildren(flipper);
         function showInfo(open){
           flipper.dataset.flipped=String(open);
           info.setAttribute('aria-pressed',String(open));
           front.inert=open;back.inert=!open;
           front.tabIndex=open?-1:0;back.tabIndex=open?0:-1;
-          hint.textContent=open?'Click to return to the photo':entry.duo_side?'Click card to flip':'Click card for info';
+          hint.textContent=open?'Click to return to the photo':multiFace(entry)?'Click card to flip':'Click card for info';
           if(open)history();
         }
         function activateFace(){
-          if(!front.inert&&entry.duo_side){turnPhoto(true);return;}
+          if(!front.inert&&multiFace(entry)){turnPhoto(true);return;}
           showInfo(!front.inert);
           (front.inert?back:front).focus({preventScroll:true});
         }
@@ -252,13 +288,13 @@
       const editEdition=button('Edit edition',()=>root.naiCards.editEdition(entry,owner,contextKind,()=>{titleChanged=true;show();}));
       if(!options.setOnly)editGroup.append(editEdition);
       if(!options.setOnly)editGroup.append(button('Rating history',()=>root.naiRankHistory?.(owner,contextKind,entry.id)));
-      if(contextKind==='images'&&!options.setOnly)editGroup.append(button('Position card',()=>root.naiCards.adjust(owner,entry.images[index],'image:'+entry.images[index],()=>{titleChanged=true;show()},{entry:duoFace(entry,index),rows,show:view==='board'||showRating.checked})));
+      if(contextKind==='images'&&!options.setOnly&&entry.trio_face==null)editGroup.append(button('Position card',()=>root.naiCards.adjust(owner,entry.images[index],'image:'+entry.images[index],()=>{titleChanged=true;show()},{entry:cardFace(entry,index),rows,show:view==='board'||showRating.checked})));
       const cropFlag=contextKind==='images'&&!options.setOnly?root.naiCards.cropReviewFlag?.(owner,()=>entry.images[index],message=>error.textContent=message,()=>!pending&&!entry.flagged_for_removal):null;
       if(cropFlag)editGroup.append(cropFlag);
       editGroup.append(flag,button('Close image',()=>done()));const hint=make('span','naiCardFlipHint');light.append(header,stage,hint,nav);light.onclick=e=>{if(e.target===light||e.target===stage)done()};wrap.append(light);show();nav.querySelector('button')?.focus();
     }
     function card(entry,side,index=0){
-      const mid=entry.images[index],face=duoFace(entry,index);
+      const mid=entry.images[index],face=cardFace(entry,index);
       const c=make('article','naiBattleCard');c.dataset.entryId=entry.id;
       const h=make('h3'),name=make('span','',kind.value==='sets'?entry.name:(side==='left'?'LEFT IMAGE':'RIGHT IMAGE'));h.append(name);h.title=entry.name;
       if(showRating.checked){const rating=make('span','naiBattleMmr');rating.title=(entry.rating_status||'Provisional')+' · '+entry.played+' comparisons · '+(entry.opponent_count||0)+' different opponents · model uncertainty ±'+Math.round(2*(entry.rd||350))+' MMR (estimate, not a guarantee)';rating.append(make('span','',Math.round(entry.rating)+' MMR'),make('small','',entry.rating_status||'Provisional'));rating.setAttribute('role','button');rating.tabIndex=0;rating.style.cursor='pointer';rating.onclick=()=>root.naiRankHistory?.(owner,kind.value,entry.id);rating.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();e.stopPropagation();rating.click()}};h.append(rating)}
@@ -279,26 +315,27 @@
       }else{const im=make('img','naiBattlePhoto');im.onclick=()=>vote(side);c.append(im);im.dataset.mediaId=mid;im.onload=lock;im.onerror=()=>{im.alt='Image unavailable — skip or refresh this matchup';lock()};previewImage(im,mid,tileSize(entry))}
       const footer=make('div','naiBattleFooter');
       footer.append(button(side==='left'?'Choose left [←]':'Choose right [→]',()=>vote(side),'naiBattlePrimary naiBattleChoose'));
-      if(entry.duo_side)footer.append(button(flipLabel(index),()=>{
+      if(multiFace(entry))footer.append(button(flipLabel(entry,index),()=>{
         sizing.disconnect();gridObservers.delete(sizing);
-        const next=card(entry,side,1-index);
+        const next=card(entry,side,nextFace(entry,index));
         c.replaceWith(next);lock();next.querySelector('.naiDuoFlip').focus({preventScroll:true});
       },'naiDuoFlip'));
       footer.append(button(kind.value==='sets'?'Browse full set ⛶':'View full image',()=>kind.value==='sets'?openSet(entry):openLight(entry,index)),button('Focus comparisons',()=>act('place',{entry_id:entry.id})));
-      if(kind.value==='images')footer.append(removalButton(()=>mid),button('Position card',()=>root.naiCards.adjust(owner,mid,'image:'+mid,paint,{entry:face,rows:state.entries,show:showRating.checked})));
+      if(kind.value==='images')footer.append(removalButton(()=>mid));
+      if(kind.value==='images'&&entry.trio_face==null)footer.append(button('Position card',()=>root.naiCards.adjust(owner,mid,'image:'+mid,paint,{entry:face,rows:state.entries,show:showRating.checked})));
       if(kind.value==='images'&&!entry.flagged_for_removal){
         const cropFlag=root.naiCards.cropReviewFlag?.(owner,()=>mid,message=>error.textContent=message,()=>!pending);
         if(cropFlag)footer.append(cropFlag);
       }
       c.append(footer);root.naiCards.battle(c,face,state.entries,owner,showRating.checked);
-      const photo=c.querySelector('.naiBattlePhoto');if(photo)root.naiCards.frameImage(photo,owner,'image:'+mid);
+      const photo=c.querySelector('.naiBattlePhoto');if(photo){root.naiCards.frameImage(photo,owner,'image:'+mid);renderTrio(c.querySelector('.naiTradingCard'),face,state.entries,showRating.checked,photo);}
       const stage=c.querySelector('.naiCardStage'),sizing=new ResizeObserver(()=>root.naiCards.fitBattle(stage,kind.value==='sets'));
       sizing.observe(stage);gridObservers.add(sizing);return c;
     }
     function paint(){
       if(!state)return;
       entryMap=new Map(state.entries.map(e=>[e.id,e]));minLabel.hidden=sizeLabel.hidden=kind.value!=='sets';
-      note.textContent=kind.value==='images'?'Main images and saved Duos · Click an image or press ← / → to choose. T = tie. S = skip.':'Choose a favorite set · Click its grid or press ← / →. Up to 12 items per grid, including marked video thumbnails; browse the full set to see every item.';
+      note.textContent=kind.value==='images'?'Main images, saved Duos and Trios · Click an image or press ← / → to choose. T = tie. S = skip.':'Choose a favorite set · Click its grid or press ← / →. Up to 12 items per grid, including marked video thumbnails; browse the full set to see every item.';
       wrap.dataset.view=view;const session=state.session,pair=session?.pair;arena.dataset.matchup=String(!!(pair&&session.available));
       const eligibleCount=state.scope_count??state.entries.length;
       status.textContent=eligibleCount+' eligible '+(kind.value==='sets'?'sets':'images')+' · '+(state.unfinished_count??0)+' unfinished placements · '+state.votes+' saved votes'+(session?(session.limit?' · Session '+session.done+' / '+session.limit:' · Continuous · '+session.done+' comparisons'):'')+(session&&session.limit>0&&session.done===session.limit?' · Session complete!':'')+(session?.target_id?' · Focusing '+(entryMap.get(session.target_id)?.name||'selected entry')+' · '+session.done+'/10':pair?.reason?' · '+pair.reason:'')+(lastResult?' · Last vote: '+lastResult:'');
@@ -331,38 +368,38 @@
       const select=(label,values,value)=>{const e=make('select');e.setAttribute('aria-label',label);for(const [val,text] of values){const o=make('option','',text);o.value=val;e.append(o)}e.value=value;toolbar.append(e);return e};
       const tierFilter=select('Rank filter',[['all','All ranks'],...['Grandmaster','Master','Diamond','Platinum','Gold','Silver','Bronze','Provisional','Unranked','Placement'].map(x=>[x,x])],galleryTier);
       const statusFilter=select('Confidence filter',[['all','All confidence levels'],['Unrated','Unrated'],['Provisional','Provisional'],['Developing','Developing'],['Established','Established']],galleryStatus);
-      const editionFilter=select('Edition filter',[['all','All editions'],['special','Special editions only'],['base','Base cards only'],...(kind.value==='images'?[['duo','Duo']]:[]),...root.naiCards.editionNamesFor(owner)],galleryEdition);
+      const editionFilter=select('Edition filter',[['all','All editions'],['special','Special editions only'],['base','Base cards only'],...(kind.value==='images'?[['duo','Duo'],['trio','Trio']]:[]),...root.naiCards.editionNamesFor(owner)],galleryEdition);
       const order=select('Leaderboard order',[['rank','MMR ranking'],['movement','Recent movement'],['risers','Biggest risers'],['fallers','Biggest falls']],galleryOrder);
       const columns=select('Cards per row',[4,5,6,7,8,9,10].map(n=>[String(n),n+' cards per row']),String(galleryColumns));board.append(toolbar);
       const cropFilter=galleryDebug?select('Crop filter',[['all','All crops'],['auto-unchecked','Auto-positioned · Unchecked'],['auto-checked','Auto-positioned · Checked'],['auto','All auto-positioned'],['custom','Manual custom crops'],['default','Default crops']],galleryCrop):null;
       const count=make('p','naiRankMuted'),gallery=make('div','naiBattleGallery'),rules=ranks.rules();board.append(count,gallery,rules);
-      const backFaces=new Set();
-      let entries=[],selecting=false;const selected=new Set(),selectionBar=make('div','naiEditionSelection'),selectToggle=button('Select cards',()=>{selecting=!selecting;syncSelection()}),selectAll=button('Select all matching',()=>{for(const e of entries)if(!e.flagged_for_removal&&!e.duo_side)selected.add(e.id);syncSelection()}),clearSelection=button('Clear selection',()=>{selected.clear();syncSelection()}),applyEdition=button('Apply edition',()=>root.naiCards.bulkEdition(state.entries.filter(e=>selected.has(e.id)),owner,kind.value,()=>load(false)));
+      const faceIndexes=new Map();
+      let entries=[],selecting=false;const selected=new Set(),selectionBar=make('div','naiEditionSelection'),selectToggle=button('Select cards',()=>{selecting=!selecting;syncSelection()}),selectAll=button('Select all matching',()=>{for(const e of entries)if(!e.flagged_for_removal&&!multiFace(e))selected.add(e.id);syncSelection()}),clearSelection=button('Clear selection',()=>{selected.clear();syncSelection()}),applyEdition=button('Apply edition',()=>root.naiCards.bulkEdition(state.entries.filter(e=>selected.has(e.id)),owner,kind.value,()=>load(false)));
       selectionBar.style.cssText='display:flex;gap:8px;align-items:center;margin:8px 0;flex-wrap:wrap';selectionBar.append(selectToggle,selectAll,clearSelection,applyEdition);toolbar.after(selectionBar);
       function syncSelection(){gallery.dataset.selecting=String(selecting);selectToggle.textContent=selecting?'Done selecting':'Select cards';selectToggle.setAttribute('aria-pressed',String(selecting));for(const b of [selectAll,clearSelection,applyEdition])b.hidden=!selecting;applyEdition.disabled=!selected.size;applyEdition.textContent='Apply edition · '+selected.size+' selected';for(const label of gallery.querySelectorAll('.naiEditionSelect')){label.hidden=!selecting;label.querySelector('input').checked=selected.has(label.dataset.entryId)}}
       syncSelection();
-      const observer=new IntersectionObserver(items=>{for(const item of items)if(item.isIntersecting){observer.unobserve(item.target);previewImage(item.target,item.target.dataset.mediaId,(root.naiCards.cache.get(owner)?.collection.frames['image:'+item.target.dataset.mediaId]?.zoom||1)>1?0:512)}},{root:board,rootMargin:'300px'});gridObservers.add(observer);
+      const observer=new IntersectionObserver(items=>{for(const item of items)if(item.isIntersecting){observer.unobserve(item.target);previewImage(item.target,item.target.dataset.mediaId,item.target.closest('[data-trio-face]')||(root.naiCards.cache.get(owner)?.collection.frames['image:'+item.target.dataset.mediaId]?.zoom||1)>1?0:512)}},{root:board,rootMargin:'300px'});gridObservers.add(observer);
       const virtual=root.naiCards.virtualGrid(board,gallery,e=>{
-          const index=e.duo_side&&backFaces.has(e.id)?1:0,face=duoFace(e,index);
+          const index=faceIndexes.get(e.id)||0,face=cardFace(e,index);
           const card=make('article','naiBattleRankCard');card.dataset.debug=String(galleryDebug);card.dataset.entryId=e.id;card.dataset.tier=e.tier;card.dataset.podium=e.position<=3?'true':'false';card.dataset.position=String(e.position||'');card.dataset.kind=kind.value;
-          const visual=button('',()=>kind.value==='sets'?openSet(e,entries):openLight(e,index,entries),'naiBattleGalleryVisual'),ids=[e.duo_side?e.images[index]:e.preview_id||e.captain_id||e.images[0]];visual.setAttribute('aria-label','View '+e.name);visual.dataset.count=String(ids.length);
+          const visual=button('',()=>kind.value==='sets'?openSet(e,entries):openLight(e,index,entries),'naiBattleGalleryVisual'),ids=[multiFace(e)?e.images[index]:e.preview_id||e.captain_id||e.images[0]];visual.setAttribute('aria-label','View '+e.name);visual.dataset.count=String(ids.length);
           for(const id of ids){const im=make('img');im.alt='';im.decoding='async';im.dataset.mediaId=id;visual.append(im);observer.observe(im)}
           const position=make('span','naiGalleryPosition',e.position?'#'+e.position:'Unrated');if(e.leader)position.append(ranks.crown());visual.append(position);
           if(kind.value==='sets'){visual.append(make('span','naiGalleryCount',e.count+' items · unfold'));if(isVideo(ids[0]))visual.append(make('span','naiMediaVideoMark','VIDEO'));if(!e.captain_id){const warning=make('span','naiMissingCaptain');warning.title='No captain selected. This temporary cover does not earn the Captain title.';warning.append(make('b','','⚠'),make('small','','Choose a captain'));visual.append(warning);}}if(e.arrival&&!e.arrival.seen)visual.append(make('span','naiNewBadge','NEW'));
           const info=make('div','naiGalleryInfo'),name=make('strong','naiGalleryName',e.name);name.title=e.name;const rating=make('div','naiGalleryRating');rating.append(ranks.badge(e.tier),make('strong','',e.played?Math.round(e.rating)+' MMR':'Unrated'));info.append(name,rating);info.append(button('Rating history',()=>root.naiRankHistory?.(owner,kind.value,e.id),'naiGalleryFocus'));
           const detail=make('div','naiGalleryDetail',e.rating_status+' · '+e.played+' comparisons');detail.title=e.opponent_count+' distinct opponents · model uncertainty ±'+Math.round(2*e.rd)+' MMR; an estimate, not a guarantee.';info.append(detail);
           if(e.round_change){const delta=make('span','naiGalleryDelta',(e.round_change>0?'+':'')+e.round_change.toFixed(1)+' this session');delta.dataset.positive=String(e.round_change>0);info.append(delta)}
-          info.append(button('Focus comparisons',()=>act('place',{entry_id:e.id}),'naiGalleryFocus'));card.append(visual,info);root.naiCards.battle(card,face,state.entries,owner);root.naiCards.applyFrame(visual.querySelector('img'),root.naiCards.cache.get(owner)?.collection.frames['image:'+ids[0]]);if(kind.value==='images'){info.append(button('Position card',()=>root.naiCards.adjust(owner,ids[0],'image:'+ids[0],()=>draw(true),{entry:face,rows:state.entries}),'naiGalleryFocus'));}
-          const inspect=button('Inspect',()=>openLight(e,e.duo_side?index:Math.max(0,e.images.indexOf(e.preview_id||e.captain_id)),entries,kind.value,state.entries,{flipped:true}),'naiGalleryInspect');const strip=make('div','naiGalleryActionStrip'),positionLabel=card.querySelector('.naiCardPosition'),actions=make('div');if(e.position&&e.position<=3){const medal=make('span','naiPlacementMedal',String(e.position));medal.title='Leaderboard position '+e.position;medal.textContent='#'+e.position;positionLabel.replaceChildren(medal);}strip.append(positionLabel);const pickLabel=make('label','naiEditionSelect'),pick=make('input');pick.type='checkbox';pick.setAttribute('aria-label','Select '+e.name+' for edition');pick.checked=selected.has(e.id);pick.disabled=!!e.flagged_for_removal;pick.onchange=()=>{if(pick.checked)selected.add(e.id);else selected.delete(e.id);syncSelection()};pickLabel.dataset.entryId=e.id;pickLabel.hidden=!selecting;pickLabel.append(pick);if(!e.duo_side)strip.append(pickLabel);const editionButton=button('✦',()=>root.naiCards.editEdition(e,owner,kind.value,()=>load(false)));editionButton.title='Edit edition';editionButton.setAttribute('aria-label','Edit edition for '+e.name);if(e.duo_side){
+          info.append(button('Focus comparisons',()=>act('place',{entry_id:e.id}),'naiGalleryFocus'));card.append(visual,info);root.naiCards.battle(card,face,state.entries,owner);renderTrio(card.querySelector('.naiTradingCard'),face,state.entries,true,visual.querySelector('img'));root.naiCards.applyFrame(visual.querySelector('img'),root.naiCards.cache.get(owner)?.collection.frames['image:'+ids[0]]);if(kind.value==='images'&&e.trio_face==null){info.append(button('Position card',()=>root.naiCards.adjust(owner,ids[0],'image:'+ids[0],()=>draw(true),{entry:face,rows:state.entries}),'naiGalleryFocus'));}
+          const inspect=button('Inspect',()=>openLight(e,multiFace(e)?index:Math.max(0,e.images.indexOf(e.preview_id||e.captain_id)),entries,kind.value,state.entries,{flipped:true}),'naiGalleryInspect');const strip=make('div','naiGalleryActionStrip'),positionLabel=card.querySelector('.naiCardPosition'),actions=make('div');if(e.position&&e.position<=3){const medal=make('span','naiPlacementMedal',String(e.position));medal.title='Leaderboard position '+e.position;medal.textContent='#'+e.position;positionLabel.replaceChildren(medal);}strip.append(positionLabel);const pickLabel=make('label','naiEditionSelect'),pick=make('input');pick.type='checkbox';pick.setAttribute('aria-label','Select '+e.name+' for edition');pick.checked=selected.has(e.id);pick.disabled=!!e.flagged_for_removal;pick.onchange=()=>{if(pick.checked)selected.add(e.id);else selected.delete(e.id);syncSelection()};pickLabel.dataset.entryId=e.id;pickLabel.hidden=!selecting;pickLabel.append(pick);if(!multiFace(e))strip.append(pickLabel);const editionButton=button('✦',()=>root.naiCards.editEdition(e,owner,kind.value,()=>load(false)));editionButton.title='Edit edition';editionButton.setAttribute('aria-label','Edit edition for '+e.name);if(multiFace(e)){
             const flip=button('Flip',()=>{
-              if(index)backFaces.delete(e.id);else backFaces.add(e.id);
+              faceIndexes.set(e.id,nextFace(e,index));
               draw(true);requestAnimationFrame(()=>gallery.querySelector('[data-entry-id="'+CSS.escape(e.id)+'"] .naiDuoFlip')?.focus({preventScroll:true}));
-            },'naiDuoFlip');flip.setAttribute('aria-label',flipLabel(index));actions.append(flip);
+            },'naiDuoFlip');flip.setAttribute('aria-label',flipLabel(e,index));actions.append(flip);
           }else actions.append(editionButton);
           actions.append(inspect,button(kind.value==='sets'?'Captain':'Focus',()=>kind.value==='sets'?openSet(e,entries,{choose:true}):act('place',{entry_id:e.id})));strip.append(actions);card.append(strip);if(galleryDebug)card.append(root.naiCards.debugPanel(e,owner,kind.value,()=>load(false),state.entries));return card;
       },{gap:8,layout:({width,gap})=>{const cols=Math.min(galleryColumns,Math.max(1,Math.floor((width+gap)/(galleryDebug?270:168)))),w=(width-gap*(cols-1))/cols;return {cols,width:w,rowHeight:w/root.naiCards.photoCardRatio+36+gap+(galleryDebug?274:0)}},remove:node=>{for(const im of node.querySelectorAll('img[data-media-id]'))observer.unobserve(im)},visible:galleryDebug?undefined:arrivalVisible});gridObservers.add(virtual);
       function draw(preserveScroll=false){
-        const previousScroll=board.scrollTop;if(!preserveScroll)board.scrollTop=0;entries=state.entries.filter(e=>(!galleryDebug||root.naiCards.matchesCropFilter(owner,e.preview_id||e.captain_id||e.images[0],galleryCrop))&&(galleryFeed==='new'?!!e.arrival&&!e.flagged_for_removal:galleryFeed==='placement'?e.provisional&&!e.flagged_for_removal:true)&&(!gallerySearch||e.name.toLocaleLowerCase().includes(gallerySearch.toLocaleLowerCase()))&&(galleryTier==='all'||e.tier===galleryTier)&&(galleryStatus==='all'||e.rating_status===galleryStatus)&&(galleryEdition==='all'||(galleryEdition==='special'?(e.duo_side||e.owned_editions?.length):galleryEdition==='base'?!e.duo_side&&!e.owned_editions?.length:galleryEdition==='duo'?e.duo_side:e.owned_editions?.includes(galleryEdition))));
+        const previousScroll=board.scrollTop;if(!preserveScroll)board.scrollTop=0;entries=state.entries.filter(e=>(!galleryDebug||root.naiCards.matchesCropFilter(owner,e.preview_id||e.captain_id||e.images[0],galleryCrop))&&(galleryFeed==='new'?!!e.arrival&&!e.flagged_for_removal:galleryFeed==='placement'?e.provisional&&!e.flagged_for_removal:true)&&(!gallerySearch||e.name.toLocaleLowerCase().includes(gallerySearch.toLocaleLowerCase()))&&(galleryTier==='all'||e.tier===galleryTier)&&(galleryStatus==='all'||e.rating_status===galleryStatus)&&(galleryEdition==='all'||(galleryEdition==='special'?(multiFace(e)||e.owned_editions?.length):galleryEdition==='base'?!multiFace(e)&&!e.owned_editions?.length:galleryEdition==='duo'?!!e.duo_side:galleryEdition==='trio'?Number.isInteger(e.trio_face):e.owned_editions?.includes(galleryEdition))));
         if(galleryFeed==='new')entries.sort((a,b)=>b.arrival.at.localeCompare(a.arrival.at));
         if(galleryOrder!=='rank'){entries=entries.filter(e=>galleryOrder==='risers'?e.round_change>0:galleryOrder==='fallers'?e.round_change<0:e.round_change!==0);entries.sort((a,b)=>galleryOrder==='fallers'?a.round_change-b.round_change:galleryOrder==='risers'?b.round_change-a.round_change:Math.abs(b.round_change)-Math.abs(a.round_change))}
         count.textContent=entries.length+' cards · Scroll to browse';virtual.setItems(entries);if(preserveScroll)board.scrollTop=previousScroll;
