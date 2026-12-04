@@ -15,7 +15,23 @@ const {chromium}=require('playwright');
     const edit=page.locator('.naiTrioEditor'),preview=page.locator('.naiTrioPreview');
     const press=(outer,name)=>outer.getByRole('button',{name,exact:true}).click();
     async function open(){await page.getByRole('button',{name:'Edit Trio · '+recipe.name+' '+recipe.card_number,exact:true}).click();}
+    const labels = [];
+    await page.exposeFunction('recordTrioLabel', text => labels.push(text));
+    await page.evaluate(() => {
+      const fillText = CanvasRenderingContext2D.prototype.fillText;
+      CanvasRenderingContext2D.prototype.fillText = function(text, ...args) {
+        window.recordTrioLabel(String(text));
+        return fillText.call(this, text, ...args);
+      };
+    });
     await open();
+    const slots = edit.locator('.naiDuoSides button');
+    await slots.first().waitFor();
+    assert.equal(await slots.count(),3);
+    assert.equal(await slots.locator('img').count(),3);
+    const boxes = await Promise.all([slots.nth(0),slots.nth(1),slots.nth(2),edit.locator('.naiDuoLibrary')].map(el=>el.boundingBox()));
+    assert(boxes.every((box,i)=>i===0 || box.x >= boxes[i-1].x+boxes[i-1].width-1));
+    assert.equal(boxes[0].y,boxes[2].y);
     assert.equal(await edit.getByLabel('Card number').inputValue(),recipe.card_number);
     await press(edit,'Preview Trio');
     const faces=[];
@@ -24,9 +40,13 @@ const {chromium}=require('playwright');
       faces.push(await preview.locator('canvas').evaluate(c=>c.toDataURL()));
       await press(preview,'Next Trio face');
     }
+    const ownerName=(await get()).characters.find(c=>c.id===original.character_id).name;
+    assert(labels.includes(ownerName.toUpperCase()) || labels.includes(ownerName));
+    assert(!labels.some(text=>text.toLowerCase()===recipe.name.toLowerCase()));
     assert.equal(new Set(faces).size,3);assert.equal(faces[0],faces[3]);
     await press(preview,'Close');
     await press(edit,'Move later');
+    await edit.getByText('Adjust selected face crop',{exact:true}).click();
     await edit.getByLabel('Zoom',{exact:true}).fill('2');
     await press(edit,'Save Trio');
     await edit.waitFor({state:'detached'});
@@ -37,7 +57,7 @@ const {chromium}=require('playwright');
     assert.equal(await edit.getByLabel('Zoom',{exact:true}).inputValue(),'2');
     page.once('dialog',d=>d.accept());await press(edit,'Remove Trio');await edit.waitFor({state:'detached'});
     await page.getByRole('button',{name:'Create Trio',exact:true}).click();
-    await edit.getByLabel('Card name').fill('Second deal');await edit.getByLabel('Card number').fill('018');
+    await edit.getByLabel('Trio title').fill('Second deal');await edit.getByLabel('Card number').fill('018');
     for(const id of recipe.media_ids)await edit.locator('[data-photo-id="'+id+'"]').click();
     await page.setViewportSize({width:430,height:840});await press(edit,'Preview Trio');await press(preview,'Next face');
     await press(preview,'Close');await press(edit,'Save Trio');await edit.waitFor({state:'detached'});

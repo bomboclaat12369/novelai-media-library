@@ -41,6 +41,23 @@ async function run() {
     for (const [i, group] of initial.sets.entries()) {
       await page.goto(base + '/library/');
       await page.locator('#characterSelect').selectOption(group.character_id);
+      if (i === 0) {
+        await page.locator('#sortSelect').selectOption('bytes');
+        await page.locator('#grid [data-id]').first().waitFor();
+        const visible = await page.locator('#grid [data-id]').evaluateAll(nodes => nodes.map(n => n.dataset.id));
+        const overlap = visible.filter(id => group.media_ids.includes(id));
+        assert(overlap.length >= 2);
+        await page.locator('#naiManageSetsBtn').click();
+        await page.locator('.naiSetToolsRow[data-set-id="'+group.id+'"]').getByRole('button',{name:'Rename',exact:true}).click();
+        await page.getByRole('button',{name:'Create Duo',exact:true}).click();
+        const picker = page.locator('.naiDuoEditor [data-photo-id]');
+        await picker.first().waitFor();
+        const sequence = await picker.evaluateAll(nodes => nodes.map(n => n.dataset.photoId));
+        await page.locator('.naiDuoEditor').getByRole('button',{name:'Next',exact:true}).click();
+        sequence.push(...await picker.evaluateAll(nodes => nodes.map(n => n.dataset.photoId)));
+        assert.deepEqual(sequence.filter(id => overlap.includes(id)),overlap);
+        await page.reload();
+      }
       await page.locator('#naiSetsCat').click();
       await page.locator('.naiSetTile[data-set-id="' + group.id + '"]').click();
       await page.locator('#naiSetRenameBtn').click();
@@ -56,6 +73,7 @@ async function run() {
       assert(await action(editor, 'Save Duo').isDisabled());
       if (group.media_ids.length > 24) {
         const grid = editor.locator('.naiEvolutionPicker');
+        assert.deepEqual(await grid.locator('button').evaluateAll(nodes => nodes.map(n=>n.dataset.photoId)),group.media_ids.slice(0,24));
         assert(await grid.evaluate(el => el.scrollHeight > el.clientHeight));
         await action(editor, 'Next').click();
         await pick(group.media_ids[24]).waitFor();

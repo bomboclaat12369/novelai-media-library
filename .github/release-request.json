@@ -1,11 +1,6 @@
 {
   "schema": 1,
-  "id": "three-card-monte-library-2.9.49",
-  "components": [
-    "standalone",
-    "runtime",
-    "workbench"
-  ],
-  "publish": true,
-  "workbench_notes": "Includes companion support for saving ordered Three-Card Monte Trios with individual photo crops."
+  "id": "trio-duo-editor-and-character-name-2.9.50",
+  "components": ["standalone"],
+  "publish": true
 }

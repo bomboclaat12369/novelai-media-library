@@ -6,6 +6,7 @@ async function exercise(base, channel) {
   const library = await fetch(base+'/api/library').then(r => r.json());
   const group = library.sets.find(s => Object.keys(s.after_hours_trios || {}).length);
   const owner = group.character_id, recipe = Object.values(group.after_hours_trios)[0];
+  const characterName = library.characters.find(c=>c.id===owner).name;
   const summary = () => fetch(base+'/api/battles/summary', {method:'POST',
     headers:{'Content-Type':'application/json'},body:JSON.stringify({character_id:owner})
   }).then(r => r.json());
@@ -26,15 +27,15 @@ async function exercise(base, channel) {
     async function verify(scope, index, expectedOverall=overall) {
       const card = scope.locator('[data-trio-ready="true"][data-trio-face="'+index+'"]');
       await card.waitFor({state:'visible'});
-      const same = await card.locator('canvas.naiTrioCanvas').evaluate(async (canvas,{recipe,index,expectedOverall}) => {
+      const same = await card.locator('canvas.naiTrioCanvas').evaluate(async (canvas,{recipe,index,expectedOverall,characterName}) => {
         const original = new Image();
         original.src = '/api/media/'+encodeURIComponent(recipe.media_ids[index])+'/original';
         await original.decode();
         const expected = document.createElement('canvas');
         const root = document.getElementById('nai-media-host').shadowRoot;
-        await root.naiDrawTrioFace(expected,recipe,index,original,expectedOverall);
+        await root.naiDrawTrioFace(expected,recipe,index,original,expectedOverall,characterName);
         return expected.toDataURL() === canvas.toDataURL();
-      }, {recipe,index,expectedOverall});
+      }, {recipe,index,expectedOverall,characterName});
       assert(same,'Expected saved original, crop, playing-card index, number, name and shared OVR on face '+index);
     }
     const tile = page.locator('.naiBattleArena [data-entry-id="'+entry.id+'"]');

@@ -16,14 +16,13 @@
   }
   const style = make('style');
   style.textContent = `
-    :is(.naiTrioEditor,.naiTrioPreview) .naiCollectionInner{box-sizing:border-box;width:100%;height:100%;display:flex;flex-direction:column;overflow:auto}
-    .naiTrioWorkspace{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) minmax(260px,1fr);gap:14px}
-    .naiTrioWorkspace>canvas,.naiTrioStage canvas{width:100%;height:100%;object-fit:contain;min-height:0}
-    .naiTrioControls{min-height:0;overflow:auto;display:flex;flex-direction:column;gap:8px;padding:2px}
-    .naiTrioControls label{display:grid;gap:4px}.naiTrioControls .naiEvolutionPicker{overflow:auto;min-height:140px}
-    .naiTrioControls button[aria-pressed=true]{outline:2px solid #e7bd76}
+    .naiTrioPreview .naiCollectionInner{box-sizing:border-box;width:100%;height:100%;display:flex;flex-direction:column;overflow:auto}
+    .naiTrioStage canvas{width:100%;height:100%;object-fit:contain;min-height:0}
+    .naiTrioEditor .naiDuoSides{grid-template-columns:repeat(3,minmax(0,1fr))}
+    .naiTrioFields{display:flex;gap:10px}.naiTrioFields label{display:grid;flex:1;min-width:0}.naiTrioFields input{min-width:0;width:100%}
+    .naiTrioCrop summary{cursor:pointer}.naiTrioCrop>div{display:grid;grid-template-columns:minmax(70px,1fr) 2fr;align-items:center;gap:4px 12px}
+    .naiTrioCrop canvas{width:100%;height:clamp(90px,16vh,160px);object-fit:contain;grid-row:span 3}.naiTrioCrop label{display:flex;align-items:center;gap:8px}.naiTrioCrop input{min-width:0;flex:1}
     .naiTrioStage{flex:1;min-height:0}.naiTrioStage button{padding:0;width:100%;height:100%;background:none;border:0}
-    @media(max-width:640px){.naiTrioWorkspace{grid-template-columns:1fr;grid-template-rows:minmax(150px,36dvh) minmax(180px,1fr)}}
     .naiEvolution .naiCollectionInner{width:min(960px,100%);box-sizing:border-box}
     .naiEvolution h3{margin:16px 0 8px}
     .naiEvolutionForms,.naiEvolutionPreview{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(145px,100%),1fr));gap:12px}
@@ -90,10 +89,11 @@
   `;
   root.append(style);
 
-  function setPhotos(group, library) {
+  function setPhotos(group, library, orderedIds) {
     const members = new Set(group.media_ids || []);
-    return new Map(library.media.filter(item =>
-      members.has(item.id) && item.character_id === group.character_id && (item.media_type || 'image') === 'image'
+    const items = orderedIds ? orderedIds.map(id => root.naiFindMedia(id, library)) : library.media;
+    return new Map(items.filter(item =>
+      item && members.has(item.id) && item.character_id === group.character_id && (item.media_type || 'image') === 'image'
       && !item.in_review && !item.in_purgatory && !item.flagged_for_removal
     ).map(item => [item.id, item]));
   }
@@ -314,6 +314,42 @@
   };
 
   const sides = ['Front', 'Back'];
+  function faceSlots(labels, choose, accessibleName) {
+    const slots = make('div');
+    slots.className = 'naiDuoSides';
+    const faces = labels.map((name,i) => {
+      const slot = button('', () => choose(i));
+      slot.setAttribute('aria-label', accessibleName(name));
+      const photo = make('span');
+      photo.className = 'naiDuoSlotPhoto';
+      const caption = make('span');
+      caption.className = 'naiDuoSlotCaption';
+      const filename = make('small');
+      caption.append(make('strong', name), filename);
+      slot.append(photo, caption);
+      slots.append(slot);
+      return {slot, photo, filename};
+    });
+    function update(ids, photos, active) {
+      faces.forEach(({slot,photo,filename},i)=>{
+        const item=photos.get(ids[i]);
+        slot.setAttribute('aria-pressed',String(i===active));
+        if(photo.dataset.selectedId!==(item?.id || '')){
+          photo.replaceChildren();
+          if(item){
+            const image=make('img');
+            image.alt='';
+            image.src=root.naiVersionMediaUrl(new URL('/api/media/'+encodeURIComponent(item.id)+'/original',location.href));
+            photo.append(image);
+          }
+          photo.dataset.selectedId=item?.id || '';
+        }
+        filename.textContent=item ? item.original_name || 'Set photo' : ids[i] ? 'Photo unavailable · choose a replacement' : 'Choose a photo';
+        filename.title=filename.textContent;
+      });
+    }
+    return {slots,faces,update};
+  }
   function previewDuo(ids, photos, owner, request, setName, overall) {
     const urls = [];
     const dialog = root.naiCards.modal('Duo preview', () => urls.forEach(url => URL.revokeObjectURL(url)));
@@ -369,7 +405,8 @@
   }
 
   root.naiEditSetTrio = function(group, library, request, onSave, slot) {
-    if (root.naiViewerOnly) return;
+    const owner = library.characters.find(character => character.id === group.character_id);
+    if (!owner || (group.kind || 'set') !== 'set' || root.naiViewerOnly) return;
     const expected = group.after_hours_trios?.[slot] ?? null;
     const dialog = root.naiCards.modal('Trio · ' + group.name);
     if (expected && expected.version !== 1) {
@@ -379,7 +416,7 @@
     const indices = naiCardEditionAssets.trio.layout.faces.map(f => f.index);
     const ids = expected?.media_ids.slice() || [null,null,null];
     const crops = structuredClone(expected?.crops || {});
-    const photos = setPhotos(group,library);
+    const photos = setPhotos(group,library,root.naiCardPickerOrder(group));
     removeReservedPhotos(photos,library,group.id,'trio',slot);
     const originals = new Map();
     function loadPhoto(id) {
@@ -408,7 +445,7 @@
     }
     const canvas=make('canvas'), previewButton=button('Preview Trio',preview);
     const save=button('Save Trio',()=>persist(draft()));
-    const tabs=indices.map((index,i)=>button(index,()=>{active=i;refresh();}));
+    const faces=faceSlots(indices,i=>{active=i;refresh();},name=>name);
     const back=button('Move earlier',()=>move(-1)), forward=button('Move later',()=>move(1));
     function move(delta) {
       const to=active+delta;
@@ -421,6 +458,7 @@
       const empty=ids.indexOf(null);
       if(empty>=0)active=empty;
       refresh();
+      faces.faces[active].slot.focus({preventScroll:true});
     },id=>ids.includes(id));
     const sliders=Object.entries({x:'Horizontal crop',y:'Vertical crop',zoom:'Zoom'}).map(([key,label])=>{
       const input=make('input');input.type='range';input.min=key==='zoom'?'1':'0';
@@ -428,20 +466,26 @@
       input.oninput=()=>{crops[ids[active]][key]=Number(input.value);paint();};
       return {key,input,element:field(label,input)};
     });
-    const controls=make('div');controls.className='naiTrioControls';
-    const nav=make('div');nav.className='naiEvolutionActions';nav.append(...tabs,back,forward);
-    const actions=make('div');actions.className='naiEvolutionActions';actions.append(previewButton,save);
+    const crop=make('details');crop.className='naiTrioCrop';
+    const cropControls=make('div');cropControls.append(canvas,...sliders.map(s=>s.element));
+    crop.append(make('summary','Adjust selected face crop'),cropControls);
+    crop.ontoggle=()=>{if(crop.open)paint();};
+    const fields=make('div');fields.className='naiTrioFields';fields.append(field('Trio title',name),field('Card number',number));
+    const actions=make('div');actions.className='naiEvolutionActions';actions.append(back,forward,previewButton,save);
+    save.dataset.primary='true';
     if(expected)actions.append(button('Remove Trio',()=>{if(confirm('Remove this Trio from the Set?'))persist(null);}));
-    controls.append(field('Card name',name),field('Card number',number),nav,...sliders.map(s=>s.element),actions,...picker.nodes);
-    dialog.wrap.classList.add('naiTrioEditor');
-    dialog.body.className='naiTrioWorkspace';dialog.body.append(canvas,controls);
+    const selection=make('div');selection.className='naiDuoSelection';selection.append(faces.slots,fields,crop,actions);
+    const heading=make('h3');heading.setAttribute('aria-live','polite');
+    const choices=make('div');choices.className='naiDuoLibrary';choices.append(heading,...picker.nodes);
+    dialog.wrap.classList.add('naiDuoEditor','naiTrioEditor');
+    dialog.body.className='naiDuoWorkspace';dialog.body.append(selection,choices);
     name.oninput=number.oninput=()=>refresh(false);
     async function paint() {
       const token=++serial, face=active;
       try {
         const photo=await loadPhoto(ids[face]);
         if(token!==serial || !dialog.wrap.isConnected)return;
-        await root.naiDrawTrioFace(canvas,draft(),face,photo,overall() ?? '—');
+        await root.naiDrawTrioFace(canvas,draft(),face,photo,overall() ?? '—',owner.name);
       } catch(error){ if(token===serial)dialog.error.textContent='Could not load this face: '+error.message; }
     }
     function refresh(rebuild=true) {
@@ -449,25 +493,26 @@
       previewButton.disabled=!complete;
       save.disabled=!complete || !name.value.trim() || !number.value.trim() || group.in_purgatory;
       back.disabled=active===0;forward.disabled=active===2;
-      tabs.forEach((b,i)=>{b.setAttribute('aria-pressed',String(i===active));b.title=photos.get(ids[i])?.original_name || 'Choose a photo';});
+      faces.update(ids,photos,active);
+      heading.textContent='Choose the '+indices[active]+' photo';
       for(const {key,input} of sliders){input.disabled=!crops[ids[active]];input.value=crops[ids[active]]?.[key] ?? (key==='zoom'?1:.5);}
       if(rebuild)picker.render();
-      paint();
+      if(crop.open)paint();
     }
     async function preview() {
       const recipe=draft(), shared=overall() ?? '—';
       await dialog.run(async()=>{
         const faces=await Promise.all(ids.map(async(id,i)=>{
-          const c=make('canvas');await root.naiDrawTrioFace(c,recipe,i,await loadPhoto(id),shared);return c;
+          const c=make('canvas');await root.naiDrawTrioFace(c,recipe,i,await loadPhoto(id),shared,owner.name);return c;
         }));
         const view=root.naiCards.modal(recipe.name || group.name), cycle=button('Next face',next);
-        view.wrap.classList.add('naiTrioPreview');
+        view.wrap.classList.add('naiDuoViewer','naiTrioPreview');
         const stage=button('',next);stage.setAttribute('aria-label','Next Trio face');
-        const caption=make('span');caption.setAttribute('aria-live','polite');
+        const caption=make('strong');caption.className='naiDuoSideLabel';caption.setAttribute('aria-live','polite');
         let face=0;
         function show(){stage.replaceChildren(faces[face]);caption.textContent=indices[face];}
         function next(){face=(face+1)%3;show();}
-        view.head.append(caption,cycle);view.body.className='naiTrioStage';view.body.append(stage);show();cycle.focus();
+        view.head.lastElementChild.before(caption,cycle);view.body.className='naiTrioStage';view.body.append(stage);show();cycle.focus();
       });
       refresh(false);
     }
@@ -480,7 +525,7 @@
     refresh();
     request({method:'POST',path:'/api/battles/summary',headers:{'Content-Type':'application/json'},
       data:JSON.stringify({character_id:group.character_id,kind:'images'})})
-      .then(result=>{board=result.entries || [];if(dialog.wrap.isConnected)paint();}).catch(()=>{});
+      .then(result=>{board=result.entries || [];if(dialog.wrap.isConnected && crop.open)paint();}).catch(()=>{});
   };
 
 
@@ -494,25 +539,12 @@
       dialog.error.textContent = 'Update the Library to edit this Duo format.';
       return;
     }
-    const photos = setPhotos(group, library);
+    const photos = setPhotos(group, library, root.naiCardPickerOrder(group));
     removeReservedPhotos(photos,library,group.id,'duo',slot);
     const ids = sides.map((_, i) => expected?.media_ids?.[i] || null);
     let side = 0;
-    const slots = make('div');
-    slots.className = 'naiDuoSides';
-    const sideSlots = sides.map((name, i) => {
-      const slot = button('', () => { side = i; render(); });
-      slot.setAttribute('aria-label', 'Choose ' + name.toLowerCase() + ' photo');
-      const photo = make('span');
-      photo.className = 'naiDuoSlotPhoto';
-      const caption = make('span');
-      caption.className = 'naiDuoSlotCaption';
-      const filename = make('small');
-      caption.append(make('strong', name), filename);
-      slot.append(photo, caption);
-      slots.append(slot);
-      return {slot, photo, filename};
-    });
+    const faces = faceSlots(sides, i => { side = i; render(); },
+      name => 'Choose ' + name.toLowerCase() + ' photo');
     const actions = make('div');
     actions.className = 'naiEvolutionActions';
     const swap = button('Swap sides', () => { ids.reverse(); render(); });
@@ -544,11 +576,11 @@
       if (!photos.has(ids[1 - side])) side = 1 - side;
       dialog.error.textContent = '';
       render();
-      sideSlots[side].slot.focus({preventScroll:true});
+      faces.faces[side].slot.focus({preventScroll:true});
     }, id => ids.includes(id));
     const selection = make('div');
     selection.className = 'naiDuoSelection';
-    selection.append(slots, actions);
+    selection.append(faces.slots, actions);
     const choices = make('div');
     choices.className = 'naiDuoLibrary';
     choices.append(heading, ...picker.nodes);
@@ -579,21 +611,7 @@
     }
 
     function render() {
-      sideSlots.forEach(({slot, photo, filename}, i) => {
-        const item = photos.get(ids[i]);
-        slot.setAttribute('aria-pressed', String(i === side));
-        if (item && photo.dataset.selectedId !== item.id) {
-          const image = make('img');
-          image.alt = '';
-          const url = new URL('/api/media/' + encodeURIComponent(item.id) + '/original', location.href);
-          image.src = root.naiVersionMediaUrl(url);
-          photo.replaceChildren(image);
-          photo.dataset.selectedId = item.id;
-        }
-        filename.textContent = item ? item.original_name || 'Set photo'
-          : ids[i] ? 'Photo unavailable · choose a replacement' : 'Choose a photo';
-        filename.title = filename.textContent;
-      });
+      faces.update(ids, photos, side);
       const complete = ids[0] !== ids[1] && ids.every(id => photos.has(id));
       swap.disabled = !complete;
       preview.disabled = !complete;

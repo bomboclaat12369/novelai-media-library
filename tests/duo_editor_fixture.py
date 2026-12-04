@@ -40,7 +40,7 @@ def seed(store, preview_dir=None):
         ids.append(media['id'])
         if main:
             ranked.append(media['id'])
-    group = store.create_set(owner, 'Nocturne' if preview_dir else 'Studio', ids[:3] + ids[5:], ids[0],
+    group = store.create_set(owner, 'Nocturne' if preview_dir else 'Studio', ids[:3] + ids[5:][::-1], ids[0],
                              cover_source='manual', preserve_placement=True)
     store.create_set(owner, 'Set only', ids[3:5], preserve_placement=True)
     store.set_evolution(group['id'], {'expected':None, 'evolution':{'version':1, 'status':'ready', 'media_ids':ids[:3]}})

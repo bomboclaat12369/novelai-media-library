@@ -373,6 +373,13 @@
     }
     return items.map(m=>m.id);
   }
+  // Preserve the order the user saw, including offscreen tiles in a virtualized Set.
+  // Keep the rest available when the Set view had a search or filter applied.
+  root.naiCardPickerOrder = set => {
+    const members = availableSetIds(set).map(mediaById);
+    if (openSetId !== set.id) return root.naiSortLibraryMedia(members).map(item => item.id);
+    return [...new Set([...visibleSetIds(set), ...set.media_ids])];
+  };
   root.naiRefreshCollectionView=(snapshot)=>{if(snapshot)library=snapshot;if(openSetId){renderOpenSet();return true;}if(setsView){renderSetsView();return true;}return false;};
 
   function baseCatButtons() {
