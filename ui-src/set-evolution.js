@@ -16,6 +16,14 @@
   }
   const style = make('style');
   style.textContent = `
+    :is(.naiTrioEditor,.naiTrioPreview) .naiCollectionInner{box-sizing:border-box;width:100%;height:100%;display:flex;flex-direction:column;overflow:auto}
+    .naiTrioWorkspace{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) minmax(260px,1fr);gap:14px}
+    .naiTrioWorkspace>canvas,.naiTrioStage canvas{width:100%;height:100%;object-fit:contain;min-height:0}
+    .naiTrioControls{min-height:0;overflow:auto;display:flex;flex-direction:column;gap:8px;padding:2px}
+    .naiTrioControls label{display:grid;gap:4px}.naiTrioControls .naiEvolutionPicker{overflow:auto;min-height:140px}
+    .naiTrioControls button[aria-pressed=true]{outline:2px solid #e7bd76}
+    .naiTrioStage{flex:1;min-height:0}.naiTrioStage button{padding:0;width:100%;height:100%;background:none;border:0}
+    @media(max-width:640px){.naiTrioWorkspace{grid-template-columns:1fr;grid-template-rows:minmax(150px,36dvh) minmax(180px,1fr)}}
     .naiEvolution .naiCollectionInner{width:min(960px,100%);box-sizing:border-box}
     .naiEvolution h3{margin:16px 0 8px}
     .naiEvolutionForms,.naiEvolutionPreview{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(145px,100%),1fr));gap:12px}
@@ -348,6 +356,134 @@
     flip.focus();
   }
 
+  function removeReservedPhotos(photos, library, groupId, kind, slot) {
+    for (const group of library.sets || []) {
+      const duos = [[null, group.after_hours_duo], ...Object.entries(group.after_hours_duos || {})];
+      for (const [type, recipes] of [['duo', duos], ['trio', Object.entries(group.after_hours_trios || {})]]) {
+        for (const [key, recipe] of recipes) {
+          if (group.id === groupId && type === kind && key === slot) continue;
+          if (Array.isArray(recipe?.media_ids)) for (const id of recipe.media_ids) photos.delete(id);
+        }
+      }
+    }
+  }
+
+  root.naiEditSetTrio = function(group, library, request, onSave, slot) {
+    if (root.naiViewerOnly) return;
+    const expected = group.after_hours_trios?.[slot] ?? null;
+    const dialog = root.naiCards.modal('Trio · ' + group.name);
+    if (expected && expected.version !== 1) {
+      dialog.error.textContent = 'Update the Library to edit this Trio.';
+      return;
+    }
+    const indices = naiCardEditionAssets.trio.layout.faces.map(f => f.index);
+    const ids = expected?.media_ids.slice() || [null,null,null];
+    const crops = structuredClone(expected?.crops || {});
+    const photos = setPhotos(group,library);
+    removeReservedPhotos(photos,library,group.id,'trio',slot);
+    const originals = new Map();
+    function loadPhoto(id) {
+      if (!id || !photos.has(id)) return null;
+      if (!originals.has(id)) {
+        const image = new Image();
+        image.src = root.naiVersionMediaUrl(new URL('/api/media/'+encodeURIComponent(id)+'/original',location.href));
+        originals.set(id,image.decode().then(()=>image).catch(error=>{ originals.delete(id); throw error; }));
+      }
+      return originals.get(id);
+    }
+    let active=0, serial=0, board=[];
+    const name=make('input'), number=make('input');
+    name.maxLength=80; name.value=expected?.name ?? group.name;
+    number.maxLength=20; number.value=expected?.card_number ?? '';
+    function field(label,input) {
+      const wrap=make('label',label);wrap.append(input);return wrap;
+    }
+    const draft=()=>({version:1,name:name.value.trim(),card_number:number.value.trim(),
+      media_ids:ids.slice(),crops:Object.fromEntries(ids.filter(Boolean).map(id=>[id,crops[id]]))});
+    function overall() {
+      const ranked=board.find(row=>row.images?.length===3 && ids.every(id=>row.images.includes(id)));
+      if(ranked)return root.naiCards.ovr(ranked,board);
+      const originals=board.filter(row=>ids.includes(row.id)).sort((a,b)=>b.rating-a.rating);
+      return originals.length ? root.naiCards.ovr(originals[0],board) : null;
+    }
+    const canvas=make('canvas'), previewButton=button('Preview Trio',preview);
+    const save=button('Save Trio',()=>persist(draft()));
+    const tabs=indices.map((index,i)=>button(index,()=>{active=i;refresh();}));
+    const back=button('Move earlier',()=>move(-1)), forward=button('Move later',()=>move(1));
+    function move(delta) {
+      const to=active+delta;
+      [ids[active],ids[to]]=[ids[to],ids[active]];
+      active=to;refresh();
+    }
+    const picker=photoPicker(photos,id=>{
+      ids[active]=id;
+      crops[id] ??= {x:.5,y:.5,zoom:1};
+      const empty=ids.indexOf(null);
+      if(empty>=0)active=empty;
+      refresh();
+    },id=>ids.includes(id));
+    const sliders=Object.entries({x:'Horizontal crop',y:'Vertical crop',zoom:'Zoom'}).map(([key,label])=>{
+      const input=make('input');input.type='range';input.min=key==='zoom'?'1':'0';
+      input.max=key==='zoom'?'4':'1';input.step='.01';
+      input.oninput=()=>{crops[ids[active]][key]=Number(input.value);paint();};
+      return {key,input,element:field(label,input)};
+    });
+    const controls=make('div');controls.className='naiTrioControls';
+    const nav=make('div');nav.className='naiEvolutionActions';nav.append(...tabs,back,forward);
+    const actions=make('div');actions.className='naiEvolutionActions';actions.append(previewButton,save);
+    if(expected)actions.append(button('Remove Trio',()=>{if(confirm('Remove this Trio from the Set?'))persist(null);}));
+    controls.append(field('Card name',name),field('Card number',number),nav,...sliders.map(s=>s.element),actions,...picker.nodes);
+    dialog.wrap.classList.add('naiTrioEditor');
+    dialog.body.className='naiTrioWorkspace';dialog.body.append(canvas,controls);
+    name.oninput=number.oninput=()=>refresh(false);
+    async function paint() {
+      const token=++serial, face=active;
+      try {
+        const photo=await loadPhoto(ids[face]);
+        if(token!==serial || !dialog.wrap.isConnected)return;
+        await root.naiDrawTrioFace(canvas,draft(),face,photo,overall() ?? '—');
+      } catch(error){ if(token===serial)dialog.error.textContent='Could not load this face: '+error.message; }
+    }
+    function refresh(rebuild=true) {
+      const complete=ids.every(id=>photos.has(id)) && new Set(ids).size===3;
+      previewButton.disabled=!complete;
+      save.disabled=!complete || !name.value.trim() || !number.value.trim() || group.in_purgatory;
+      back.disabled=active===0;forward.disabled=active===2;
+      tabs.forEach((b,i)=>{b.setAttribute('aria-pressed',String(i===active));b.title=photos.get(ids[i])?.original_name || 'Choose a photo';});
+      for(const {key,input} of sliders){input.disabled=!crops[ids[active]];input.value=crops[ids[active]]?.[key] ?? (key==='zoom'?1:.5);}
+      if(rebuild)picker.render();
+      paint();
+    }
+    async function preview() {
+      const recipe=draft(), shared=overall() ?? '—';
+      await dialog.run(async()=>{
+        const faces=await Promise.all(ids.map(async(id,i)=>{
+          const c=make('canvas');await root.naiDrawTrioFace(c,recipe,i,await loadPhoto(id),shared);return c;
+        }));
+        const view=root.naiCards.modal(recipe.name || group.name), cycle=button('Next face',next);
+        view.wrap.classList.add('naiTrioPreview');
+        const stage=button('',next);stage.setAttribute('aria-label','Next Trio face');
+        const caption=make('span');caption.setAttribute('aria-live','polite');
+        let face=0;
+        function show(){stage.replaceChildren(faces[face]);caption.textContent=indices[face];}
+        function next(){face=(face+1)%3;show();}
+        view.head.append(caption,cycle);view.body.className='naiTrioStage';view.body.append(stage);show();cycle.focus();
+      });
+      refresh(false);
+    }
+    async function persist(trio) {
+      let saved;
+      await dialog.run(async()=>{saved=await request({method:'POST',path:'/api/sets/'+group.id+'/trio/'+slot,
+        headers:{'Content-Type':'application/json'},data:JSON.stringify({expected,trio})});});
+      if(saved){dialog.close();await onSave(saved);}else refresh();
+    }
+    refresh();
+    request({method:'POST',path:'/api/battles/summary',headers:{'Content-Type':'application/json'},
+      data:JSON.stringify({character_id:group.character_id,kind:'images'})})
+      .then(result=>{board=result.entries || [];if(dialog.wrap.isConnected)paint();}).catch(()=>{});
+  };
+
+
   root.naiEditSetDuo = function(group, library, request, onSave, slot=null) {
     const owner = library.characters.find(character => character.id === group.character_id);
     if (!owner || (group.kind || 'set') !== 'set' || root.naiViewerOnly) return;
@@ -359,13 +495,7 @@
       return;
     }
     const photos = setPhotos(group, library);
-    for (const other of library.sets || []) {
-      const recipes = [[null, other.after_hours_duo], ...Object.entries(other.after_hours_duos || {})];
-      for (const [key, recipe] of recipes) {
-        if (other.id === group.id && key === slot) continue;
-        for (const id of recipe?.media_ids || []) photos.delete(id);
-      }
-    }
+    removeReservedPhotos(photos,library,group.id,'duo',slot);
     const ids = sides.map((_, i) => expected?.media_ids?.[i] || null);
     let side = 0;
     const slots = make('div');

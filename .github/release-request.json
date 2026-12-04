@@ -1,9 +1,11 @@
 {
   "schema": 1,
-  "id": "workbench-download-review-speed-2.0.98",
+  "id": "three-card-monte-library-2.9.49",
   "components": [
+    "standalone",
+    "runtime",
     "workbench"
   ],
   "publish": true,
-  "workbench_notes": "Downloaded-copy review prepares the next pair while you review the current one. Confirming an ordinary pair saves the match and Library choice without rebuilding the entire collection or waiting for the status timer."
+  "workbench_notes": "Includes companion support for saving ordered Three-Card Monte Trios with individual photo crops."
 }

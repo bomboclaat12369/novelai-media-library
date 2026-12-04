@@ -35,6 +35,11 @@ if config.get('edition_catalog'):
         for field in ('art', 'backArt'):
             if field in catalog['duo']:
                 catalog['duo'][field] = embedded(catalog['duo'][field], 'image/webp')
+    if config.get('trio_layout'):
+        source=Path(config['trio_layout'])
+        layout=json.loads(source.read_text(encoding='utf-8'))
+        catalog['trio']={'layout':layout,'frame':embedded(source.parent/layout['frame']),
+                         'corners':[embedded(source.parent/face['corner']) for face in layout['faces']]}
     for kind in ('ranks','fonts'):
         catalog[kind]={key:embedded(path) for key,path in catalog[kind].items()}
     asset_code+='const naiCardEditionAssets=Object.freeze('+json.dumps(catalog,separators=(',',':'))+');\n'

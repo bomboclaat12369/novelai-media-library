@@ -148,6 +148,28 @@ def json_bytes(obj: Any) -> bytes:
     return json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
+def valid_trio_recipe(recipe):
+    if (not isinstance(recipe, dict) or set(recipe) != {'version','name','card_number','media_ids','crops'}
+            or type(recipe['version']) is not int or recipe['version'] != 1):
+        return False
+    for key, limit in [('name', 80), ('card_number', 20)]:
+        value = recipe[key]
+        if not isinstance(value, str) or not value.strip() or len(value) > limit:
+            return False
+    ids = recipe['media_ids']
+    if not isinstance(ids, list) or len(ids) != 3 or not all(isinstance(i,str) and i for i in ids) or len(set(ids)) != 3:
+        return False
+    crops = recipe['crops']
+    if not isinstance(crops, dict) or set(crops) != set(ids):
+        return False
+    for crop in crops.values():
+        if (not isinstance(crop, dict) or set(crop) != {'x','y','zoom'} or
+                any(type(crop[k]) not in (int,float) or not lo <= crop[k] <= hi
+                    for k,lo,hi in [('x',0,1),('y',0,1),('zoom',1,4)])):
+            return False
+    return True
+
+
 def set_duo_recipes(group):
     first = group.get('after_hours_duo')
     if first is not None:
@@ -5172,6 +5194,61 @@ class LibraryStore:
             self.save()
             return copy.deepcopy(group)
 
+    def _require_unused_card_photos(self, group, kind, slot, media_ids):
+        for other in self.data.get('sets', []):
+            trios = other.get('after_hours_trios', {})
+            for card_kind, recipes in [('duo', set_duo_recipes(other)),
+                                       ('trio', trios.items() if isinstance(trios, dict) else ())]:
+                for key, recipe in recipes:
+                    if other['id'] == group['id'] and (card_kind, key) == (kind, slot):
+                        continue
+                    if isinstance(recipe, dict) and isinstance(recipe.get('media_ids'), list) and any(
+                            mid in recipe['media_ids'] for mid in media_ids):
+                        raise ValueError('A selected photo already belongs to another Duo or Trio.')
+
+    @TrackingJournal.action('manual')
+    def set_trio(self, set_id, slot, body):
+        with self.lock:
+            group = self.set_item(set_id)
+            if not group or group.get('kind', 'set') != 'set':
+                raise ValueError('Choose a library Set.')
+            if not re.fullmatch(r'[0-9a-f]{32}', slot) or not isinstance(body, dict) or not {'expected','trio'} <= body.keys():
+                raise ValueError('Reopen the Trio editor before saving.')
+            recipes = group.get('after_hours_trios', {})
+            if not isinstance(recipes, dict):
+                raise ValueError('Unsupported Trio collection.')
+            previous = recipes.get(slot)
+            if previous is not None and (not isinstance(previous, dict) or type(previous.get('version')) is not int or previous['version'] != 1):
+                raise ValueError('Update the Library to edit this Trio.')
+            trio = body['trio']
+            if trio is not None:
+                if not valid_trio_recipe(trio):
+                    raise ValueError('Enter a name, number and three distinct Set photos with valid crops.')
+                ids = trio['media_ids']
+                if group.get('in_purgatory'):
+                    raise ValueError('Restore this Set before saving a Trio.')
+                media = {mid:self.media_item(mid) for mid in ids}
+                problem = self._set_photo_problem(group, ids, media)
+                if problem:
+                    raise ValueError(problem)
+                self._require_unused_card_photos(group, 'trio', slot, ids)
+                self._require_set_originals(ids, media)
+            if previous == trio:
+                return copy.deepcopy(group)
+            if previous != body['expected']:
+                raise ValueError('This Trio changed. Reopen it before saving.')
+            if trio is None:
+                recipes.pop(slot, None)
+            else:
+                recipes[slot] = copy.deepcopy(trio)
+            if recipes:
+                group['after_hours_trios'] = recipes
+            else:
+                group.pop('after_hours_trios', None)
+            self._advance_set_recency(group,set_change_iso())
+            self.save()
+            return copy.deepcopy(group)
+
     @TrackingJournal.action('manual')
     def set_duo(self, set_id, body, slot=None):
         """Keep the two side identities on the Set, including if a member later moves."""
@@ -5206,13 +5283,7 @@ class LibraryStore:
                 if problem:
                     raise ValueError(problem)
                 self._require_set_originals(ids, media)
-                for other in self.data.get('sets', []):
-                    for other_slot, recipe in set_duo_recipes(other):
-                        if other['id'] == set_id and other_slot == slot:
-                            continue
-                        if isinstance(recipe, dict) and isinstance(recipe.get('media_ids'), list) and any(
-                                mid in recipe['media_ids'] for mid in ids):
-                            raise ValueError('A selected photo already belongs to another Duo.')
+                self._require_unused_card_photos(group, 'duo', slot, ids)
             if previous == duo:
                 return copy.deepcopy(group)
             if previous != body['expected']:
@@ -8937,6 +9008,10 @@ class MediaHandler(BaseHTTPRequestHandler):
             match = re.fullmatch(r"/api/sets/([0-9a-f]+)/evolution", path)
             if match:
                 self._send_json(200, self.store.set_evolution(match.group(1), self._read_json()))
+                return
+            match = re.fullmatch(r"/api/sets/([0-9a-f]+)/trio/([0-9a-f]{32})", path)
+            if match:
+                self._send_json(200, self.store.set_trio(match[1], match[2], self._read_json()))
                 return
             match = re.fullmatch(r"/api/sets/([0-9a-f]+)/duo(?:/([0-9a-f]{32}))?", path)
             if match:

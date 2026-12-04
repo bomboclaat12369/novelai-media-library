@@ -23,6 +23,8 @@
     "ui-src/set-scan.js",
     "ui-src/set-picker.js",
     "ui-src/sets.js",
+    "assets/cards/trio/three-card-monte/render.js",
+    "ui-src/trio-renderer.js",
     "ui-src/set-evolution.js",
     "ui-src/set-import.js",
     "payload/userscript-2.8.82.crop-bridge.txt",
@@ -58,8 +60,8 @@
     "payload/userscript-2.9.48.project-tools.txt",
     "payload/userscript-2.8.3.transport-end.txt"
   ],
-  "release_build": 202,
-  "version": "2.9.48",
+  "release_build": 203,
+  "version": "2.9.49",
   "title_artwork": {
     "team_captain": "assets/cards/captain-royal-ink.webp",
     "former_number_one": "assets/cards/former-number-one-legacy-gold.webp"
@@ -73,5 +75,6 @@
     "payload/userscript-2.9.24.missing-files.txt": "duplicate-review/missing-files.js",
     "payload/userscript-2.9.48.card-debug.txt": "ui-src/card-debug.js",
     "payload/userscript-2.9.48.battles.txt": "ui-src/battles.js"
-  }
+  },
+  "trio_layout": "assets/cards/trio/three-card-monte/layout.json"
 }

@@ -526,10 +526,21 @@
     duoButton.type='button';duoButton.id='naiCurateDuo';
     const moreDuos=document.createElement('div');
     moreDuos.className='naiSetReminders';
+    const trios=document.createElement('div');trios.className='naiSetReminders';
     function labelCards(group){
       const status=group.after_hours_evolution?.status;
       evolutionButton.textContent='Curate After Hours evolution'+(status==='ready'?' · Ready':status==='candidate'?' · Candidate':'');
       duoButton.textContent=group.after_hours_duo?'Edit Duo':'Create Duo';
+      trios.replaceChildren();
+      const addTrioAction=(label,slot)=>{
+        const button=document.createElement('button');button.type='button';button.textContent=label;
+        button.onclick=()=>editCards(root.naiEditSetTrio,slot || crypto.randomUUID().replaceAll('-',''));
+        trios.append(button);
+      };
+      for(const [slot,recipe] of Object.entries(group.after_hours_trios || {})){
+        addTrioAction('Edit Trio · '+(recipe?.name || 'Trio')+' '+(recipe?.card_number || ''),slot);
+      }
+      addTrioAction('Create Trio');
       moreDuos.replaceChildren();
       const addButton=(text,slot)=>{
         const button=document.createElement('button');
@@ -557,7 +568,7 @@
     }
     evolutionButton.onclick=()=>editCards(root.naiEditSetEvolution);
     duoButton.onclick=()=>editCards(root.naiEditSetDuo);
-    dialog.wrap.querySelector('.naiSetDialogStatus').before(evolutionButton,duoButton,moreDuos);
+    dialog.wrap.querySelector('.naiSetDialogStatus').before(evolutionButton,duoButton,moreDuos,trios);
     dialog.save.onclick=()=>dialog.run(async()=>{
       if(!name.value.trim())throw Error('Enter a Set name.');
       const changes={};
