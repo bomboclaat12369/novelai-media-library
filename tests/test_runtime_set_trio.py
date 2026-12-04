@@ -91,4 +91,3 @@ class TrioTests(unittest.TestCase):
         self.assertNotIn(second,group['media_ids'])
         self.assertEqual(group['after_hours_trios'][self.slot],self.recipe)
         self.assertEqual(self.write(self.recipe,self.recipe),400)
-

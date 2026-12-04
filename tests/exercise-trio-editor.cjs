@@ -46,4 +46,3 @@ const {chromium}=require('playwright');
     assert.deepEqual(errors,[]);console.log('Verified shared fixture, three distinct canvases, immediate cycle, photo-bound crop, reorder, reopen, remove and create at phone width.');
   } finally {await browser.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});
-

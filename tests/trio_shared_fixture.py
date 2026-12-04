@@ -41,4 +41,3 @@ def seed(destination):
 
 if __name__ == '__main__':
     seed(Path(sys.argv[1]))
-
