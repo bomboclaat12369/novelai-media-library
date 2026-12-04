@@ -146,15 +146,15 @@ class BattleDuoTests(unittest.TestCase):
         for mid in (a,b,c):
             self.store.media_item(mid)['in_all'] = False
         slot = '3'*32
-        recipe = {'version':1,'media_ids':[b,a,c],'name':'Evening Deal','card_number':'TR-017',
+        recipe = {'version':1,'media_ids':[b,a,c],'name':'Evening Deal',
                   'crops':{mid:{'x':i/2,'y':.5,'zoom':1+i} for i,mid in enumerate((a,b,c))}}
         self.store.set_trio(group['id'],slot,{'expected':None,'trio':recipe})
         state = self.battle('cards')
         trio, = [row for row in state['entries'] if row['id'].startswith('trio:')]
         duo = self.duo(state)
         self.assertEqual({row['id'] for row in state['entries']},{trio['id'],duo['id'],other})
-        self.assertEqual((trio['images'],trio['crops'],trio['name'],trio['card_number']),
-                         (recipe['media_ids'],recipe['crops'],'Evening Deal','TR-017'))
+        self.assertEqual((trio['images'],trio['crops'],trio['name']),
+                         (recipe['media_ids'],recipe['crops'],'Evening Deal'))
         self.assertEqual((trio['rating'],trio['played']),(strongest['rating'],strongest['played']))
         self.assertEqual(state['votes'],3)
         challenge = self.battle('challenge',state,entry_id=a,opponent_id=d)

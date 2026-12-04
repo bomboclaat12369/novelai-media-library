@@ -17,7 +17,7 @@ class TrioTests(unittest.TestCase):
         self.group = self.store.create_set(self.character['id'], 'Table', self.ids)
         self.slot = '1'*32
         self.url = '/api/sets/'+self.group['id']+'/trio/'+self.slot
-        self.recipe = dict(version=1, name='Card', card_number='013', media_ids=self.ids[:3],
+        self.recipe = dict(version=1, name='Card', media_ids=self.ids[:3],
                            crops={k:dict(x=.25,y=.7,zoom=1.5) for k in self.ids[:3]})
 
     def tearDown(self):
@@ -49,9 +49,24 @@ class TrioTests(unittest.TestCase):
         restored=type(self.store)(self.store.root).set_item(self.group['id'])
         self.assertEqual(restored['after_hours_trios'][self.slot],self.recipe)
 
+    def test_legacy_number_is_ignored_without_rewriting_saved_card(self):
+        legacy = {**self.recipe, 'card_number':'123'}
+        self.group['after_hours_trios'] = {self.slot:copy.deepcopy(legacy)}
+        self.store.save()
+        def competitor():
+            rows = self.store.battles.request('summary',{'character_id':self.character['id']})['entries']
+            return next(row for row in rows if row.get('recipe_id') == self.slot)
+        row = competitor()
+        self.assertNotIn('position',row)
+        self.assertNotIn('card_number',row)
+        self.assertEqual(self.group['after_hours_trios'][self.slot],legacy)
+        self.assertEqual(self.write(self.recipe,legacy),200)
+        self.assertEqual(self.group['after_hours_trios'][self.slot],legacy)
+        self.assertEqual(competitor()['id'],row['id'])
+
     def test_invalid_recipes_and_unavailable_sources(self):
         for field,value in [('media_ids',self.ids[:2]),('media_ids',[self.ids[0]]*3),('version',True),
-                            ('name','  '),('card_number',''),('crops',{}),('crops',dict.fromkeys(self.ids[:3],dict(x=True,y=0,zoom=1)))]:
+                            ('name','  '),('crops',{}),('crops',dict.fromkeys(self.ids[:3],dict(x=True,y=0,zoom=1)))]:
             with self.subTest(field=field):
                 self.assertEqual(self.write({**self.recipe,field:value}),400)
         for key in ('in_review','in_purgatory','flagged_for_removal'):

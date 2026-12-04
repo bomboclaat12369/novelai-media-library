@@ -214,14 +214,15 @@
       canvas.height = 1500;
       const overall = showRating ? root.naiCards.ovr(face, rows) : null;
       const characterName = root.naiGetLibrary()?.characters.find(character => character.id === owner)?.name;
-      canvas.setAttribute('aria-label', [characterName, face.name, face.card_number, ['A♣','2♥','3♠'][index],
+      const number = root.naiCards.positionLabel(face, showRating);
+      canvas.setAttribute('aria-label', [characterName, face.name, number, ['A♣','2♥','3♠'][index],
         overall == null ? '' : overall + ' OVR'].filter(Boolean).join(' · '));
       card.dataset.trioFace = String(index);
       card.dataset.trioReady = 'false';
       card.append(canvas);
       const draw = async () => {
         try {
-          await root.naiDrawTrioFace(canvas, {...face, media_ids:face.images}, index, photo, overall, characterName);
+          await root.naiDrawTrioFace(canvas, {...face, media_ids:face.images}, index, photo, overall, characterName, number);
           card.dataset.trioReady = 'true';
         } catch (failure) {
           error.textContent = 'Trio preview unavailable. ' + failure.message;

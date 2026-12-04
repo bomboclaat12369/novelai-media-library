@@ -44,12 +44,12 @@
     "payload/userscript-2.8.76.search-fields.txt",
     "payload/userscript-2.9.16.ranks.txt",
     "payload/userscript-2.9.49.ranking-library.txt",
-    "payload/userscript-2.9.49.collection.txt",
+    "payload/userscript-2.9.51.collection.txt",
     "payload/userscript-2.9.48.editions.txt",
     "payload/userscript-2.9.20.base-layout.txt",
     "payload/userscript-2.9.37.encore.txt",
     "payload/userscript-2.9.49.card-debug.txt",
-    "payload/userscript-2.9.50.battles.txt",
+    "payload/userscript-2.9.51.battles.txt",
     "payload/userscript-2.9.12.profiles.txt",
     "payload/userscript-2.8.93.viewer-layout.txt",
     "payload/userscript-2.9.9.presentation.txt",
@@ -60,8 +60,8 @@
     "payload/userscript-2.9.48.project-tools.txt",
     "payload/userscript-2.8.3.transport-end.txt"
   ],
-  "release_build": 204,
-  "version": "2.9.50",
+  "release_build": 205,
+  "version": "2.9.51",
   "title_artwork": {
     "team_captain": "assets/cards/captain-royal-ink.webp",
     "former_number_one": "assets/cards/former-number-one-legacy-gold.webp"
@@ -74,7 +74,7 @@
     "payload/userscript-2.9.48.project-tools.txt": "ui-src/project-tools.js",
     "payload/userscript-2.9.24.missing-files.txt": "duplicate-review/missing-files.js",
     "payload/userscript-2.9.49.card-debug.txt": "ui-src/card-debug.js",
-    "payload/userscript-2.9.50.battles.txt": "ui-src/battles.js"
+    "payload/userscript-2.9.51.battles.txt": "ui-src/battles.js"
   },
   "trio_layout": "assets/cards/trio/three-card-monte/layout.json"
 }

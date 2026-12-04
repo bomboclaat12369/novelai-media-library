@@ -429,13 +429,12 @@
       return originals.get(id);
     }
     let active=0, serial=0, board=[];
-    const name=make('input'), number=make('input');
+    const name=make('input');
     name.maxLength=80; name.value=expected?.name ?? group.name;
-    number.maxLength=20; number.value=expected?.card_number ?? '';
     function field(label,input) {
       const wrap=make('label',label);wrap.append(input);return wrap;
     }
-    const draft=()=>({version:1,name:name.value.trim(),card_number:number.value.trim(),
+    const draft=()=>({version:1,name:name.value.trim(),
       media_ids:ids.slice(),crops:Object.fromEntries(ids.filter(Boolean).map(id=>[id,crops[id]]))});
     function overall() {
       const ranked=board.find(row=>row.images?.length===3 && ids.every(id=>row.images.includes(id)));
@@ -470,7 +469,7 @@
     const cropControls=make('div');cropControls.append(canvas,...sliders.map(s=>s.element));
     crop.append(make('summary','Adjust selected face crop'),cropControls);
     crop.ontoggle=()=>{if(crop.open)paint();};
-    const fields=make('div');fields.className='naiTrioFields';fields.append(field('Trio title',name),field('Card number',number));
+    const fields=make('div');fields.className='naiTrioFields';fields.append(field('Trio title',name));
     const actions=make('div');actions.className='naiEvolutionActions';actions.append(back,forward,previewButton,save);
     save.dataset.primary='true';
     if(expected)actions.append(button('Remove Trio',()=>{if(confirm('Remove this Trio from the Set?'))persist(null);}));
@@ -479,7 +478,7 @@
     const choices=make('div');choices.className='naiDuoLibrary';choices.append(heading,...picker.nodes);
     dialog.wrap.classList.add('naiDuoEditor','naiTrioEditor');
     dialog.body.className='naiDuoWorkspace';dialog.body.append(selection,choices);
-    name.oninput=number.oninput=()=>refresh(false);
+    name.oninput=()=>refresh(false);
     async function paint() {
       const token=++serial, face=active;
       try {
@@ -491,7 +490,7 @@
     function refresh(rebuild=true) {
       const complete=ids.every(id=>photos.has(id)) && new Set(ids).size===3;
       previewButton.disabled=!complete;
-      save.disabled=!complete || !name.value.trim() || !number.value.trim() || group.in_purgatory;
+      save.disabled=!complete || !name.value.trim() || group.in_purgatory;
       back.disabled=active===0;forward.disabled=active===2;
       faces.update(ids,photos,active);
       heading.textContent='Choose the '+indices[active]+' photo';

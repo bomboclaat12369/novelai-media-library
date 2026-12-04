@@ -545,7 +545,7 @@
         trios.append(button);
       };
       for(const [slot,recipe] of Object.entries(group.after_hours_trios || {})){
-        addTrioAction('Edit Trio · '+(recipe?.name || 'Trio')+' '+(recipe?.card_number || ''),slot);
+        addTrioAction('Edit Trio · '+(recipe?.name || 'Trio'),slot);
       }
       addTrioAction('Create Trio');
       moreDuos.replaceChildren();

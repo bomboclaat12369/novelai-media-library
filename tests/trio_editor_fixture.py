@@ -28,6 +28,11 @@ def exercise(fixture, channel, battles):
     with tempfile.TemporaryDirectory() as tmp:
         copied = Path(tmp)/'library'
         shutil.copytree(fixture,copied)
+        # Reproduce a 2.9.50 manual number in the disposable copy only.
+        database = copied/'library.json'
+        saved = json.loads(database.read_bytes())
+        next(iter(saved['sets'][0]['after_hours_trios'].values()))['card_number'] = '123'
+        database.write_text(json.dumps(saved), encoding='utf8')
         store = runtime['LibraryStore'](copied)
         if battles:
             rate_fixture(store)

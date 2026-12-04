@@ -14,7 +14,7 @@ const {chromium}=require('playwright');
     await page.locator('#naiSetRenameBtn').click();
     const edit=page.locator('.naiTrioEditor'),preview=page.locator('.naiTrioPreview');
     const press=(outer,name)=>outer.getByRole('button',{name,exact:true}).click();
-    async function open(){await page.getByRole('button',{name:'Edit Trio · '+recipe.name+' '+recipe.card_number,exact:true}).click();}
+    async function open(){await page.getByRole('button',{name:'Edit Trio · '+recipe.name,exact:true}).click();}
     const labels = [];
     await page.exposeFunction('recordTrioLabel', text => labels.push(text));
     await page.evaluate(() => {
@@ -32,7 +32,7 @@ const {chromium}=require('playwright');
     const boxes = await Promise.all([slots.nth(0),slots.nth(1),slots.nth(2),edit.locator('.naiDuoLibrary')].map(el=>el.boundingBox()));
     assert(boxes.every((box,i)=>i===0 || box.x >= boxes[i-1].x+boxes[i-1].width-1));
     assert.equal(boxes[0].y,boxes[2].y);
-    assert.equal(await edit.getByLabel('Card number').inputValue(),recipe.card_number);
+    assert.equal(await edit.getByLabel('Card number').count(),0);
     await press(edit,'Preview Trio');
     const faces=[];
     for(const index of ['A♣','2♥','3♠','A♣']){
@@ -42,7 +42,7 @@ const {chromium}=require('playwright');
     }
     const ownerName=(await get()).characters.find(c=>c.id===original.character_id).name;
     assert(labels.includes(ownerName.toUpperCase()) || labels.includes(ownerName));
-    assert(!labels.some(text=>text.toLowerCase()===recipe.name.toLowerCase()));
+    assert(!labels.some(text=>text.toLowerCase()===recipe.name.toLowerCase() || text==='#123' || text==='123'));
     assert.equal(new Set(faces).size,3);assert.equal(faces[0],faces[3]);
     await press(preview,'Close');
     await press(edit,'Move later');
@@ -57,12 +57,12 @@ const {chromium}=require('playwright');
     assert.equal(await edit.getByLabel('Zoom',{exact:true}).inputValue(),'2');
     page.once('dialog',d=>d.accept());await press(edit,'Remove Trio');await edit.waitFor({state:'detached'});
     await page.getByRole('button',{name:'Create Trio',exact:true}).click();
-    await edit.getByLabel('Trio title').fill('Second deal');await edit.getByLabel('Card number').fill('018');
+    await edit.getByLabel('Trio title').fill('Second deal');
     for(const id of recipe.media_ids)await edit.locator('[data-photo-id="'+id+'"]').click();
     await page.setViewportSize({width:430,height:840});await press(edit,'Preview Trio');await press(preview,'Next face');
     await press(preview,'Close');await press(edit,'Save Trio');await edit.waitFor({state:'detached'});
     const [again]=Object.values((await get()).sets[0].after_hours_trios);
-    assert.deepEqual(again.media_ids,recipe.media_ids);assert.equal(again.card_number,'018');
+    assert.deepEqual(again.media_ids,recipe.media_ids);assert.equal(Object.hasOwn(again,'card_number'),false);
     assert.deepEqual(errors,[]);console.log('Verified shared fixture, three distinct canvases, immediate cycle, photo-bound crop, reorder, reopen, remove and create at phone width.');
   } finally {await browser.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

@@ -8,7 +8,7 @@
     img.src = url;
     return img.decode().then(() => img);
   }
-  root.naiDrawTrioFace = async function(canvas, recipe, face, image, overall, characterName) {
+  root.naiDrawTrioFace = async function(canvas, recipe, face, image, overall, characterName, number) {
     const assets = naiCardEditionAssets.trio;
     if (!artwork) {
       artwork = Promise.all([assets.frame, ...assets.corners].map(decoded)).catch(error => {
@@ -35,6 +35,6 @@
       ctx.restore();
     }
     ThreeCardMonte.drawOverlay(ctx, layout, layers[0], layers[face+1],
-      {overall, name:characterName, cardNumber:recipe.card_number});
+      {overall, name:characterName, cardNumber:number});
   };
 })();

@@ -149,13 +149,12 @@ def json_bytes(obj: Any) -> bytes:
 
 
 def valid_trio_recipe(recipe):
-    if (not isinstance(recipe, dict) or set(recipe) != {'version','name','card_number','media_ids','crops'}
+    if (not isinstance(recipe, dict) or set(recipe) - {'card_number'} != {'version','name','media_ids','crops'}
             or type(recipe['version']) is not int or recipe['version'] != 1):
         return False
-    for key, limit in [('name', 80), ('card_number', 20)]:
-        value = recipe[key]
-        if not isinstance(value, str) or not value.strip() or len(value) > limit:
-            return False
+    name = recipe['name']
+    if not isinstance(name, str) or not name.strip() or len(name) > 80:
+        return False
     ids = recipe['media_ids']
     if not isinstance(ids, list) or len(ids) != 3 or not all(isinstance(i,str) and i for i in ids) or len(set(ids)) != 3:
         return False
@@ -1175,7 +1174,7 @@ class BattleRankings:
                         for mid in sides:
                             entries.pop(mid, None)
                         details = {'duo_side':'front'} if kind_name == 'duo' else {
-                            'trio_face':0, 'recipe_id':recipe_id, 'card_number':recipe['card_number'],
+                            'trio_face':0, 'recipe_id':recipe_id,
                             'crops':copy.deepcopy(recipe['crops']),
                         }
                         entries[ident] = {
@@ -5241,7 +5240,11 @@ class LibraryStore:
             trio = body['trio']
             if trio is not None:
                 if not valid_trio_recipe(trio):
-                    raise ValueError('Enter a name, number and three distinct Set photos with valid crops.')
+                    raise ValueError('Enter a name and three distinct Set photos with valid crops.')
+                trio = {k:v for k,v in trio.items() if k != 'card_number'}
+                # Retain historical metadata for older readers without using it for display.
+                if previous and 'card_number' in previous:
+                    trio['card_number'] = previous['card_number']
                 ids = trio['media_ids']
                 if group.get('in_purgatory'):
                     raise ValueError('Restore this Set before saving a Trio.')

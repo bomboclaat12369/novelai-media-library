@@ -10,6 +10,17 @@ Media Library and Battles 2.9.49, companion 2.7.94 (also bundled with Workbench 
 
 The Set ID is `5ad77c04f895458fa1f0c0c14dd81cfe`. The saved Trio key is `a315a315a315a315a315a315a315a315`. Only the second photo is in Main. Crops are keyed by original media ID and travel with the photo when reordered. Coordinates describe the fraction of excess rendered width or height cropped from the left or top after scaling to cover the 840 × 1120 photo window and applying zoom.
 
+## Leaderboard number correction
+
+Library and Battles 2.9.51 derive the on-card number from the current image-board
+position, using the same display rule as Duo. The historical fixture above retains
+its original manual value. The browser checks insert a legacy value of 123 into a
+temporary copy, exercise numberless creation, compare all three faces with MMR
+shown and check the number after a recorded change in position. Set editor
+previews and unplayed competitors have no displayed number. Hiding matchup
+ratings also hides the number. The Set title and character name are independent
+of the position. After Hours 1.8.0 used the earlier saved format.
+
 ## Repeat the checks
 
 Build the standalone with the pinned project dependencies. The browser checks use Playwright and Edge. Each command below copies the fixture to temporary storage before exercising it.

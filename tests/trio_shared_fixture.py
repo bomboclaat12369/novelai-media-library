@@ -30,7 +30,7 @@ def seed(destination):
         ids.append(m['id'])
     group = store.create_set(owner,'Card table',ids,preserve_placement=True)
     order = [ids[2],ids[0],ids[1]]
-    recipe = dict(version=1,name='Evening Deal',card_number='TR-017',media_ids=order,
+    recipe = dict(version=1,name='Evening Deal',media_ids=order,
                   crops=dict(zip(order,[dict(x=.2,y=.7,zoom=1.4),dict(x=.65,y=.35,zoom=1.15),dict(x=.8,y=.4,zoom=1.8)])))
     store.set_trio(group['id'],SLOT,{'expected':None,'trio':recipe})
     if store._thumbnail_worker:

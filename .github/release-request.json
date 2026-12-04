@@ -1,6 +1,7 @@
 {
   "schema": 1,
-  "id": "trio-duo-editor-and-character-name-2.9.50",
-  "components": ["standalone"],
-  "publish": true
+  "id": "trio-live-leaderboard-number-2.9.51",
+  "components": ["standalone","runtime","workbench"],
+  "publish": true,
+  "workbench_notes": "Includes the Library companion update for automatic Trio leaderboard numbers."
 }
