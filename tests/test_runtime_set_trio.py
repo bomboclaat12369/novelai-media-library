@@ -62,3 +62,33 @@ class TrioTests(unittest.TestCase):
         self.store.set_duo(self.group['id'],{'expected':None,'duo':dict(version=1,media_ids=self.ids[1:3])})
         self.assertEqual(self.write(self.recipe),400)
 
+
+    def test_membership_move_undo_and_history_preserve_the_saved_recipe(self):
+        import json
+        store=self.store
+        first,second,third,fourth,fifth=self.ids
+        duo={'version':1,'media_ids':[fourth,fifth]}
+        store.set_duo(self.group['id'],{'expected':None,'duo':duo})
+        evolution={'version':1,'status':'ready','media_ids':[first,second,third]}
+        store.set_evolution(self.group['id'],{'expected':None,'evolution':evolution})
+        self.assertEqual(self.write(self.recipe),200)
+        self.assertEqual(self.group['after_hours_duo'],duo)
+        self.assertEqual(self.group['after_hours_evolution'],evolution)
+        events=[json.loads(line) for line in store.tracking.export().splitlines() if line]
+        changes=[e['payload'] for e in events if e['kind']=='library.sets' and e['entity']==self.group['id']]
+        self.assertTrue(any(p['actor']=='manual' and p['change'].get('changes',{}).get(
+            'after_hours_trios',{}).get('after')=={self.slot:self.recipe} for p in changes))
+        store.delete_media(second)
+        store.undo_last(store.data['undo_history'][-1]['id'])
+        self.assertEqual(self.write(self.recipe,self.recipe),200)
+        catalog={mid:{'id':mid,'sha':store.media_item(mid)['sha256'],
+                      'path':str(store.root/store.media_item(mid)['stored_rel'])} for mid in self.ids}
+        draft={'format':'folder-organizer-2','scope':'test','config':{'roots':[str(store.root)]},
+               'source_catalog':catalog,'sets':[{'id':'dest','name':'Moved photo','saved':True,'members':[second]}]}
+        plan=store.organizer_preview({'character_id':self.character['id'],'draft':draft})
+        store.organizer_apply({'token':plan['token'],'conflicts':'move'})
+        group=store.set_item(self.group['id'])
+        self.assertNotIn(second,group['media_ids'])
+        self.assertEqual(group['after_hours_trios'][self.slot],self.recipe)
+        self.assertEqual(self.write(self.recipe,self.recipe),400)
+

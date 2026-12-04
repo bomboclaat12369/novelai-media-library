@@ -3844,11 +3844,13 @@ class LibraryStore:
             if not original.is_relative_to(root) or not original.is_file():
                 raise ValueError('An original photo is missing. Recover it or choose another photo.')
 
-    def _refresh_set_metadata(self) -> bool:
+    def _refresh_set_metadata(self, groups=None) -> bool:
         """Recheck derived Set state against current membership before committing it."""
         media = {m["id"]: m for m in self.data.get("media", [])}
         changed = False
-        for group in (*self.data.get("sets", []), *self.data.get("review_sets", [])):
+        if groups is None:
+            groups = (*self.data.get("sets", []), *self.data.get("review_sets", []))
+        for group in groups:
             evolution = group.get('after_hours_evolution')
             if isinstance(evolution, dict) and type(evolution.get('version')) is int and evolution['version'] == 1:
                 # Check before removing departed members: even a four-to-three change needs another review.
@@ -8028,7 +8030,7 @@ class LibraryStore:
                     updated["cover_media_id"] = next(iter(updated["media_ids"]), None)
                     updated["cover_source"] = "auto"
                 self._advance_set_recency(updated,stamp)
-                changes.append({"id": item["id"], "before": copy.deepcopy(item), "after": copy.deepcopy(updated)})
+                changes.append({"id": item["id"], "before": copy.deepcopy(item), "after": updated})
                 next_sets.append(updated)
             entry = {"kind": "delete", "label": "Delete media", "media_id": media_id,
                      "filename": m.get("original_name", ""), "media": copy.deepcopy(m),
@@ -8036,6 +8038,10 @@ class LibraryStore:
             self.data["media"] = [x for x in previous_media if x["id"] != media_id]
             self.data["sets"] = next_sets
             try:
+                # Capture the actual saved Set, including derived Evolution and cover changes.
+                self._refresh_set_metadata([change["after"] for change in changes])
+                for change in changes:
+                    change["after"] = copy.deepcopy(change["after"])
                 self._save_undo(entry)
             except Exception:
                 self.data["media"], self.data["sets"] = previous_media, previous_sets
