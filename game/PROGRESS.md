@@ -1,5 +1,13 @@
 # After Hours — game development and releases
 
+## 1.8.0 — Three-Card Monte Trios
+
+The shared Library fixture Evening Deal (TR-017) passed the pack reveal
+and album checks. Both views cycled the three original photos in saved
+order with their individual crops and matching corner tiles. Reloading
+restored the selected face. A career created in 1.7.1 retained its
+back-facing Duo and both earned Evolution forms after opening in 1.8.0.
+
 ## Version 1.7.1 — multiple Duo cards in a Set
 
 A Set can supply several independent front/back pairs. Existing Duos keep

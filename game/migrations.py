@@ -125,7 +125,8 @@ def validate(state, catalog):
         if not isinstance(state['owned'], dict) or len(state['owned']) > 250000: raise ValueError()
         for ident, own in state['owned'].items():
             if ident not in catalog['cards'] or not integer(own['copies'], 1) or not integer(own['xp']) or not integer(own['uses']) or not integer(own['mastery'], 0, 5): raise ValueError()
-            if 'duo_side' in own and (catalog['cards'][ident].get('source') != 'duo' or own['duo_side'] not in evolution.DUO_SIDES):
+            if any(kind+'_side' in own and (catalog['cards'][ident].get('source') != kind or own[kind+'_side'] not in sides)
+                    for kind, sides in evolution.CARD_SIDES.items()):
                 raise ValueError()
         for owner, worker in state['people'].items():
             if owner not in catalog['people'] or worker['card'] not in state['owned']: raise ValueError()
@@ -187,7 +188,8 @@ def validate(state, catalog):
             if pack['type'] not in engine.PACKS or len(pack['results'])!=5: raise ValueError()
             if any(c['id'] not in state['owned'] for c in pack['results']): raise ValueError()
             for result in pack['results']:
-                if 'duo_side' in result and (catalog['cards'][result['id']].get('source') != 'duo' or result['duo_side'] not in evolution.DUO_SIDES):
+                if any(kind+'_side' in result and (catalog['cards'][result['id']].get('source') != kind or result[kind+'_side'] not in sides)
+                        for kind, sides in evolution.CARD_SIDES.items()):
                     raise ValueError()
             if any(not integer(i,0,4) for i in pack.get('revealed',[])): raise ValueError()
     except (KeyError, TypeError, ValueError, AttributeError):

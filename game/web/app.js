@@ -102,11 +102,20 @@ function restartGame(){
 const person=id=>boot.catalog.people[id];
 const card=id=>boot.catalog.cards[id];
 function evolutionOf(id){return derived.evolutions?.[id];}
-function duoSide(id){return save?.owned[id]?.duo_side||'front';}
-function displayedArt(id,side){
- return derived.duos?.[id]?.[side||duoSide(id)] || evolutionOf(id)?.forms.at(-1);
+const faces={duo:{front:'Front',back:'Back'},trio:{first:'A♣',second:'2♥',third:'3♠'}};
+function selectedSide(id){
+ const kind=card(id).source;
+ return save?.owned[id]?.[kind+'_side']||Object.keys(faces[kind])[0];
 }
-function hasStarter(owner){return Object.values(boot.catalog.cards).some(c=>c.owner===owner&&c.available&&c.source!=='evolution'&&c.source!=='duo');}
+function nextSide(id,side){
+ const sides=Object.keys(faces[card(id).source]);
+ return sides[(sides.indexOf(side)+1)%sides.length];
+}
+function displayedArt(id,side){
+ const kind=card(id)?.source;
+ return faces[kind]?derived[kind+'s']?.[id]?.[side||selectedSide(id)]:evolutionOf(id)?.forms.at(-1);
+}
+function hasStarter(owner){return Object.values(boot.catalog.cards).some(c=>c.owner===owner&&c.available&&c.source!=='evolution'&&!faces[c.source]);}
 function ownedFor(owner){return Object.keys(save.owned).filter(id=>card(id)?.owner===owner);}
 function portrait(c,extra=''){
  const p=person(c.owner)||{name:'Unavailable',color:0};
@@ -115,17 +124,17 @@ function portrait(c,extra=''){
 }
 function brand(){return '<div class="brand"><img src="/game/favicon.svg" alt=""><div><strong>After Hours</strong><small>COLLECT · MANAGE · GROW</small></div></div>';}
 function flipButton(id,side,packIndex){
- const next=side==='front'?'back':'front';
+ const kind=card(id).source,next=nextSide(id,side);
  const slot=Number.isInteger(packIndex)?` data-index="${packIndex}"`:'';
- return `<button data-action="flip-duo" data-card="${escapeHTML(id)}" data-side="${next}"${slot}>Flip to ${next}</button>`;
+ return `<button data-action="flip-${kind}" data-card="${escapeHTML(id)}" data-side="${next}"${slot}>Flip to ${kind==='duo'?next:faces[kind][next]}</button>`;
 }
 function cardHTML(c,{controls=false,isNew=null,packIndex,packSide}={}){
  const p=person(c.owner),o=save?.owned[c.id],line=evolutionOf(c.id);
- const duo=c.source==='duo'&&o;
- const side=duo?(packSide||duoSide(c.id)):null;
- const duoLabel=duo?`<small class="evolution-label">Duo · ${escapeHTML(c.name)} · ${side==='front'?'Front':'Back'}</small>`:'';
- const flip=duo?`<div class="card-actions">${flipButton(c.id,side,packIndex)}</div>`:'';
- return `<article class="card rarity-${c.rarity}"><div class="approved-card" data-card-art="${escapeHTML(c.id)}"${side?` data-side="${side}"`: ''}></div><div class="cardinfo">${isNew!==null?`<span class="new-label">${isNew?'NEW DISCOVERY':'EXTRA COPY'}</span>`:''}<strong>${escapeHTML(p.name)}</strong>${duoLabel}${line?`<small class="evolution-label">${escapeHTML(c.name)} · Form ${line.forms.length}/${line.total}</small>`:''}<small>${rarities[c.rarity]} · ${escapeHTML(specialties[c.specialty])}</small><small>${o?`Mastery ${o.mastery}/5 · ${o.copies} copies${o.studio_award?' · Studio award':''}`:'Not collected yet'}</small>${!c.available?((line||duo)?'<small>Set unavailable for new pulls</small>':'<small>Source unavailable · progress retained</small>'):''}${flip}${controls?`<div class="card-actions"><button data-action="inspect" data-card="${escapeHTML(c.id)}" ${!o?'disabled':''}>View</button>${o&&save.people[c.owner]?`<button data-action="equip" data-owner="${escapeHTML(c.owner)}" data-card="${escapeHTML(c.id)}" ${save.phase!=='prepare'?'disabled':''}>${save.people[c.owner].card===c.id?'Equipped':'Equip'}</button>`:''}${o&&o.copies>1&&o.mastery<5?`<button data-action="mastery" data-card="${escapeHTML(c.id)}" ${save.phase!=='prepare'?'disabled':''}>Use extra · +30 XP</button>`:''}</div>`:''}</div></article>`;
+ const sided=faces[c.source]&&o;
+ const side=sided?(packSide||selectedSide(c.id)):null;
+ const faceLabel=sided?`<small class="evolution-label">${cardKind(c)} · ${escapeHTML(c.name)} · ${faces[c.source][side]}</small>`:'';
+ const flip=sided?`<div class="card-actions">${flipButton(c.id,side,packIndex)}</div>`:'';
+ return `<article class="card rarity-${c.rarity}"><div class="approved-card" data-card-art="${escapeHTML(c.id)}"${side?` data-side="${side}"`: ''}></div><div class="cardinfo">${isNew!==null?`<span class="new-label">${isNew?'NEW DISCOVERY':'EXTRA COPY'}</span>`:''}<strong>${escapeHTML(p.name)}</strong>${faceLabel}${line?`<small class="evolution-label">${escapeHTML(c.name)} · Form ${line.forms.length}/${line.total}</small>`:''}<small>${rarities[c.rarity]} · ${escapeHTML(specialties[c.specialty])}</small><small>${o?`Mastery ${o.mastery}/5 · ${o.copies} copies${o.studio_award?' · Studio award':''}`:'Not collected yet'}</small>${!c.available?((line||sided)?'<small>Set unavailable for new pulls</small>':'<small>Source unavailable · progress retained</small>'):''}${flip}${controls?`<div class="card-actions"><button data-action="inspect" data-card="${escapeHTML(c.id)}" ${!o?'disabled':''}>View</button>${o&&save.people[c.owner]?`<button data-action="equip" data-owner="${escapeHTML(c.owner)}" data-card="${escapeHTML(c.id)}" ${save.phase!=='prepare'?'disabled':''}>${save.people[c.owner].card===c.id?'Equipped':'Equip'}</button>`:''}${o&&o.copies>1&&o.mastery<5?`<button data-action="mastery" data-card="${escapeHTML(c.id)}" ${save.phase!=='prepare'?'disabled':''}>Use extra · +30 XP</button>`:''}</div>`:''}</div></article>`;
 }
 function hydrateCards(parent=root){
  for(const slot of parent.querySelectorAll('[data-card-art]')){
@@ -150,7 +159,7 @@ function staffHTML(owner){
  const p=person(owner),w=save.people[owner],c=card(w.card);
  return `<article class="staff c${p.color}">${portrait(c,`<span class="badge">${rarities[c.rarity]}</span>`)}<div class="staffinfo"><h3>${escapeHTML(p.name)}</h3><small>Career level ${1+Math.floor(w.xp/100)} · ${escapeHTML(specialties[c.specialty])}</small><div class="energy"><span style="width:${w.energy}%"></span></div><small>Energy ${Math.round(w.energy)}/100</small>
   ${staffAssignment(owner)}
-  <label for="card-${escapeHTML(owner)}">Active card · ${ownedFor(owner).length} owned</label><select id="card-${escapeHTML(owner)}" data-equip="${escapeHTML(owner)}" ${save.phase!=='prepare'?'disabled':''}>${ownedFor(owner).map(id=>`<option value="${escapeHTML(id)}" ${id===w.card?'selected':''}>${escapeHTML(specialties[card(id).specialty])} · ${rarities[card(id).rarity]} · ${card(id).source==='duo'?'Duo · ':''}${escapeHTML(card(id).name)}</option>`).join('')}</select><button class="ghost small full" style="margin-top:10px" data-action="inspect" data-card="${escapeHTML(c.id)}">View active card</button>${typeof wardrobeButton==='function'?wardrobeButton(owner):''}</div></article>`;
+  <label for="card-${escapeHTML(owner)}">Active card · ${ownedFor(owner).length} owned</label><select id="card-${escapeHTML(owner)}" data-equip="${escapeHTML(owner)}" ${save.phase!=='prepare'?'disabled':''}>${ownedFor(owner).map(id=>`<option value="${escapeHTML(id)}" ${id===w.card?'selected':''}>${escapeHTML(specialties[card(id).specialty])} · ${rarities[card(id).rarity]} · ${faces[card(id).source]?cardKind(card(id))+' · ':''}${escapeHTML(card(id).name)}</option>`).join('')}</select><button class="ghost small full" style="margin-top:10px" data-action="inspect" data-card="${escapeHTML(c.id)}">View active card</button>${typeof wardrobeButton==='function'?wardrobeButton(owner):''}</div></article>`;
 }
 function legacyClub(){
  const n=save.night,active=Object.keys(save.people).filter(p=>!['rest','train'].includes(n?.assignments[p]||derived.assignments[p])).length,last=save.reports.at(-1);
@@ -237,7 +246,7 @@ function packs(){
   return `<article class="pack ${id}"><div class="pack-art"><div class="wrapper"><span class="diamond">◇</span><strong>${escapeHTML(p.name)}</strong><small>5 COLLECTIBLE CARDS</small></div></div><h2>${escapeHTML(p.name)}</h2><p>${packDescriptions[id]}</p>${id==='spotlight'?spotlight:id==='themed'?`<select aria-label="Pack category" id="themed-target">${themes.map(t=>`<option>${escapeHTML(t)}</option>`).join('')}</select>`:'<div class="pack-detail">Character odds are balanced independently of image count.</div>'}${disabled?'':packBudget(p.price)}<div class="purchase"><strong class="cost">${money(p.price)}</strong><button class="${id==='premium'?'primary':'ghost'}" data-action="pack" data-pack="${id}" ${disabled?'disabled':''}>Open pack</button></div></article>`;}).join('')}</div>
  <div class="panel" style="margin-top:24px"><h3>What is inside?</h3><p class="note">Standard slots choose a girl uniformly, then use rarity weights of ${boot.collection_rules?.rarity_weights.join(' / ')||'55 / 27 / 12 / 5 / 1'} for Common through Legendary among her available tiers. Missing tiers are removed and weights renormalized. Guaranteed slots draw from the qualifying pool. Spotlight packs use the selected girl's pool; themed packs use the selected category. Duplicates remain useful for mastery. All prices and odds are adjustable balance settings.</p></div>`;
 }
-function cardKind(c){return c.source==='duo'?'Duo':c.source==='evolution'?'Evolution':'Photo';}
+function cardKind(c){return c.source==='trio'?'Trio':c.source==='duo'?'Duo':c.source==='evolution'?'Evolution':'Photo';}
 function missingCardsTable(cards){
  const groups=new Map();
  for(const c of cards){
@@ -320,16 +329,16 @@ function showPack(){
  const p=save.pending_pack;
  shownPack=p.id;revealed=new Set(p.revealed||[]);
  const all=revealed.size===p.results.length;
- modal.innerHTML=`<div class="modal-head"><div><div class="eyebrow">${escapeHTML(boot.packs[p.type].name)} · opening ${p.id}</div><h2 style="margin-top:8px">Make room for something new.</h2></div><span class="pill">${all?p.results.filter(r=>r.new).length+' new discoveries':revealed.size+' / '+p.results.length+' revealed'}</span></div><div class="reveal-grid">${p.results.map((r,i)=>revealed.has(i)?cardHTML(card(r.id),{isNew:r.new,packIndex:i,packSide:r.duo_side||'front'}):`<button class="card-back" data-action="reveal-card" data-index="${i}" aria-label="Reveal card ${i+1}"><span>◇</span><strong>AFTER HOURS</strong><small>Tap to reveal</small></button>`).join('')}</div><div class="modal-footer"><p class="note">Your cards and purchase are already saved.<br>Extra copies can advance mastery. A new girl's card waives her hiring fee.</p>${all?'<button class="primary" data-action="reveal_done">Add to my collection →</button>':'<button class="primary" data-action="reveal-all">Reveal all five</button>'}</div>`;
+ modal.innerHTML=`<div class="modal-head"><div><div class="eyebrow">${escapeHTML(boot.packs[p.type].name)} · opening ${p.id}</div><h2 style="margin-top:8px">Make room for something new.</h2></div><span class="pill">${all?p.results.filter(r=>r.new).length+' new discoveries':revealed.size+' / '+p.results.length+' revealed'}</span></div><div class="reveal-grid">${p.results.map((r,i)=>revealed.has(i)?cardHTML(card(r.id),{isNew:r.new,packIndex:i,packSide:card(r.id).source==='trio'?(r.trio_side||'first'):(r.duo_side||'front')}):`<button class="card-back" data-action="reveal-card" data-index="${i}" aria-label="Reveal card ${i+1}"><span>◇</span><strong>AFTER HOURS</strong><small>Tap to reveal</small></button>`).join('')}</div><div class="modal-footer"><p class="note">Your cards and purchase are already saved.<br>Extra copies can advance mastery. A new girl's card waives her hiring fee.</p>${all?'<button class="primary" data-action="reveal_done">Add to my collection →</button>':'<button class="primary" data-action="reveal-all">Reveal all five</button>'}</div>`;
  hydrateCards(modal);if(!modal.open)modal.showModal();
 }
 function inspect(id,number){
  const c=card(id);if(!save.owned[id])return;
- if(c.source==='duo'){
-  const side=duoSide(id),art=displayedArt(id,side);
-  modal.innerHTML=`<div class="modal-head"><div><h2>${escapeHTML(c.name)}</h2><p class="note">${escapeHTML(person(c.owner).name)} · Duo · ${rarities[c.rarity]}</p></div><button data-action="close-modal" aria-label="Close card">✕</button></div>
-   <div class="evolution-view duo-view"><button type="button" class="duo-photo" data-action="flip-duo" data-card="${escapeHTML(id)}" data-side="${side==='front'?'back':'front'}" aria-label="Flip to ${side==='front'?'back':'front'} photo"><span class="approved-card" data-card-art="${escapeHTML(id)}" data-side="${side}"></span></button>
-   <div><h3>${side==='front'?'Front':'Back'}</h3>
+ if(faces[c.source]){
+  const side=selectedSide(id),art=displayedArt(id,side),next=nextSide(id,side);
+  modal.innerHTML=`<div class="modal-head"><div><h2>${escapeHTML(c.name)}</h2><p class="note">${escapeHTML(person(c.owner).name)} · ${cardKind(c)} · ${rarities[c.rarity]}</p></div><button data-action="close-modal" aria-label="Close card">✕</button></div>
+   <div class="evolution-view duo-view"><button type="button" class="duo-photo" data-action="flip-${c.source}" data-card="${escapeHTML(id)}" data-side="${next}" aria-label="Flip to ${faces[c.source][next]} photo"><span class="approved-card" data-card-art="${escapeHTML(id)}" data-side="${side}"></span></button>
+   <div><h3>${faces[c.source][side]}</h3>
    <div class="form-picker">${flipButton(id,side)}</div>
    <details class="duo-info"><summary>Info</summary><p class="note">${escapeHTML(specialties[c.specialty])} · Mastery ${save.owned[id].mastery}/5 · Copies ${save.owned[id].copies}</p><p class="note">Your album and equipped card show this side.</p>
    ${art?.original_available?`<a href="/game/api/image/${encodeURIComponent(id)}?original=1&amp;side=${side}" target="_blank" rel="noopener">View original ↗</a>`:''}</details></div></div>`;
@@ -375,18 +384,18 @@ root.addEventListener('click',async e=>{
  if(action==='reveal-all'){await act('reveal',{all:true});showPack();return;}
  if(action==='inspect'){inspect(b.dataset.card);return;}
  if(action==='view-form'){inspect(b.dataset.card,Number(b.dataset.form));return;}
- if(action==='flip-duo'){
+ if(action==='flip-duo'||action==='flip-trio'){
   const {card:id,side,index}=b.dataset;
   const inspecting=!!b.closest('.duo-view');
   const infoOpen=inspecting&&modal.querySelector('.duo-info').open;
   const packSlot=index!==undefined;
   const body={card:id,side};
   if(packSlot)body.index=Number(index);
-  await act('duo_side',body);
-  if(duoSide(id)!==side)return;
+  await act(card(id).source+'_side',body);
+  if(selectedSide(id)!==side)return;
   if(inspecting&&modal.open){inspect(id);modal.querySelector('.duo-info').open=infoOpen;}
   const view=inspecting||packSlot?modal:$('#app');
-  const selector=`[data-action="flip-duo"][data-card="${CSS.escape(id)}"]`+(packSlot?`[data-index="${index}"]`:'');
+  const selector=`[data-action="${action}"][data-card="${CSS.escape(id)}"]`+(packSlot?`[data-index="${index}"]`:'');
   const button=view.querySelector(inspecting?(b.classList.contains('duo-photo')?'.duo-view .duo-photo':'.duo-view .form-picker button'):selector);
   button?.closest('.card,.duo-view')?.querySelector('.approved-card')?.classList.add('duo-turn');
   button?.focus({preventScroll:true});

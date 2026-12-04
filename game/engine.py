@@ -8,7 +8,7 @@ from . import management as m
 from . import evolution, flavor, wardrobe
 from . import meetings, stage_labels, bookings
 
-VERSION = '1.7.1-local'
+VERSION = '1.8.0-local'
 NIGHT_SPEEDS = (1, 2, 4, 8)
 PACK_RARITY_WEIGHTS = (55, 27, 12, 5, 1)
 PACKS = {'standard': {'name':'Standard','price':100,'count':5},
@@ -359,18 +359,19 @@ def command(original,catalog,action,body=None,labels=None):
             raise RuleError('Equip an owned card of this girl.')
         state['people'][owner]['card']=ident
         record(state,'card_equipped',owner=owner,card=ident)
-    elif action=='duo_side':
+    elif action in ('duo_side','trio_side'):
+        kind = action.removesuffix('_side')
         ident = body.get('card')
         side = body.get('side')
-        if ident not in state['owned'] or catalog['cards'][ident].get('source') != 'duo' or side not in evolution.DUO_SIDES:
-            raise RuleError('Choose the front or back of an owned Duo.')
+        if ident not in state['owned'] or catalog['cards'][ident].get('source') != kind or side not in evolution.CARD_SIDES[kind]:
+            raise RuleError('Choose a face of an owned card.')
         if 'index' in body:
             index = body['index']
             pack = state['pending_pack']
             if not pack or type(index) is not int or index not in pack.get('revealed', []) or pack['results'][index]['id'] != ident:
-                raise RuleError('Reveal this Duo in the current pack before flipping it.')
-            pack['results'][index]['duo_side'] = side
-        state['owned'][ident]['duo_side'] = side
+                raise RuleError('Reveal this card in the current pack before flipping it.')
+            pack['results'][index][action] = side
+        state['owned'][ident][action] = side
     elif action=='price':
         prep_only(state)
         if body.get('pricing') not in PRICES: raise RuleError('Unknown price policy.')

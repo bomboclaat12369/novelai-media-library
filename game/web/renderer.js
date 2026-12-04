@@ -12,6 +12,7 @@
   let initialization = null;
   let phase = 'idle';
   let failure = null;
+  let trioAssets = null;
 
   function entryFor(card, isDemo) {
     // Source rank presentation is independent of the game's rarity and bonuses.
@@ -44,7 +45,7 @@
     for (const card of Object.values(catalog.cards)) {
       const entry = entryFor(card, Boolean(catalog.demo));
       entries.set(card.id, entry);
-      if (card.source !== 'evolution' && card.source !== 'duo') {
+      if (!['evolution','duo','trio'].includes(card.source)) {
         if (!rows.has(card.owner)) rows.set(card.owner, []);
         rows.get(card.owner).push(entry);
       }
@@ -151,6 +152,63 @@
     return form ? url + '&form=' + form.number : url;
   }
 
+  function loadTrioArt() {
+    if (!trioAssets) {
+      const directory = '/game/assets/cards/trio/three-card-monte/';
+      trioAssets = (async () => {
+        const response = await fetch(directory + 'layout.json');
+        if (!response.ok) throw Error('The Trio layout could not load.');
+        const layout = await response.json();
+        const images = await Promise.all([layout.frame, ...layout.faces.map(face => face.corner)].map(async file => {
+          const img = new Image();
+          img.src = directory + file;
+          await img.decode();
+          return img;
+        }));
+        return {layout, frame:images[0], corners:images.slice(1)};
+      })().catch(error => { trioAssets = null; throw error; });
+    }
+    return trioAssets;
+  }
+
+  function trioCard(card, form, photo, owner) {
+    const node = document.createElement('div');
+    node.className = 'game-trio';
+    node.style.cssText = 'position:relative;overflow:hidden;background:#171516';
+    const aperture = document.createElement('div');
+    aperture.style.cssText = 'position:absolute;overflow:hidden';
+    const crop = form?.crop || {x:.5,y:.5,zoom:1};
+    if (photo.tagName === 'IMG') {
+      // Cover a zoomed window, anchoring both the window and the photo at the saved focal point.
+      photo.style.cssText = 'position:absolute;max-width:none;max-height:none;object-fit:cover';
+      photo.style.width = photo.style.height = (100*crop.zoom)+'%';
+      photo.style.left = (100*(1-crop.zoom)*crop.x)+'%';
+      photo.style.top = (100*(1-crop.zoom)*crop.y)+'%';
+      photo.style.objectPosition = (100*crop.x)+'% '+(100*crop.y)+'%';
+    }
+    aperture.append(photo);
+    const overlay = document.createElement('canvas');
+    overlay.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;pointer-events:none';
+    node.append(aperture, overlay);
+    const face = ['first','second','third'].indexOf(form?.side);
+    const overall = root.naiCards.ovr(entries.get(card.id), owner?.duo_rating_rows || []) ?? '—';
+    loadTrioArt().then(({layout,frame,corners}) => {
+      if (!node.isConnected) return;
+      const {width,height} = layout.canvas, box = layout.photoWindow;
+      Object.assign(aperture.style, {left:100*box.x/width+'%',top:100*box.y/height+'%',
+        width:100*box.width/width+'%',height:100*box.height/height+'%'});
+      const index = Math.max(0, face);
+      overlay.width = width;
+      overlay.height = height;
+      ThreeCardMonte.drawOverlay(overlay.getContext('2d'), layout, frame, corners[index],
+        {name:card.name,cardNumber:card.card_number,overall});
+      node.title = [card.name, card.card_number, overall+' OVR', layout.faces[index].index].join(' · ');
+      overlay.setAttribute('aria-label', node.title);
+      node.dataset.trioFace = layout.faces[index].index;
+    }).catch(() => { node.replaceChildren(placeholder('Trio artwork unavailable',card.name)); });
+    return node;
+  }
+
   function mount(container, nextCatalog, card, options = {}) {
     if (phase !== 'ready') throw failure || new Error('Wait for AfterHoursCards.init before mounting cards.');
     if (nextCatalog !== catalog) update(nextCatalog);
@@ -178,7 +236,9 @@
       photo.src = url;
     }
     const mediaID = form?.media_id || card.id;
-    if (owned && card.source === 'evolution' && form) {
+    if (owned && card.source === 'trio') {
+      node = trioCard(card, form, photo, owner);
+    } else if (owned && card.source === 'evolution' && form) {
       node = root.naiCards.evolutionCard(photo, name, owner?.collection?.frames?.['image:' + mediaID], form.number, options.total);
     } else {
       // Duo identity and stats belong to the pair. The photo ID selects the side's saved crop.

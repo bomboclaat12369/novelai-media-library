@@ -156,7 +156,7 @@ a chosen photo from the ready selection preserves the career record and
 hides the withdrawn artwork on refresh. Set-only photos stay in their Set.
 
 A Set can hold several **Duos**, each with its own front and back. Each
-photo belongs to one Duo. Refresh the catalog to add the saved pairs to
+photo can belong to one Duo or Trio across the Library. Refresh the catalog to add the saved pairs to
 the pack pool. The original Duo keeps its ownership, mastery and selected
 side. Pull a Duo from a pack to reveal its front. Choose **Flip to back**
 in the pack opening or your collection to see the second photo immediately.
@@ -164,6 +164,13 @@ Flipping also chooses the side displayed in the album and while equipped.
 Both sides share one card, specialty, copy count and mastery. Each new pack
 copy opens front-first. The Duo inherits its highest eligible Main photo's
 After Hours rarity in that career. A pair of Set-only photos enters as Common.
+
+A **Trio** is one Three-Card Monte collectible with three photos. Refresh
+the catalog after saving a Trio in the Library. A pack pull opens on A♣.
+Flip through 2♥, 3♠ and back to A♣ in the reveal or your collection.
+All three photos are available as soon as you pull the card. Each uses its
+own saved crop. The card keeps its name, number and Battles overall on each
+face, and your career remembers the face you selected.
 
 Ordinary slots choose a character uniformly, then weight their available
 rarities 55/27/12/5/1. Missing tiers are removed and weights renormalized.
@@ -188,8 +195,8 @@ independent viewing and ownership rules remain separate.
 ## Video rewards, wardrobe and vouchers
 
 Owning any collectible photo in the same Set unlocks that Set’s eligible
-clips for the character. Both faces of an owned Duo and each earned Evolution
-form qualify. Open **Collection → Earned videos** to play a clip or choose it
+clips for the character. Every face of an owned Duo or Trio and each earned
+Evolution form qualify. Open **Collection → Earned videos** to play a clip or choose it
 from **Booking media** in the room. Playback uses the same fixed portrait frame.
 For clips without a collectible Set match, open **Saves & catalog → Edit video
 pairings**, choose a clip and a photo of the same character, then save. Pairings

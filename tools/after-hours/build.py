@@ -54,6 +54,8 @@ def contents(rev):
              "game/release-version.txt", config_path,
              "game/stage-data/catalog.json", "game/stage-data/stage-labels.json"}
     names.update(f"game/{name}.py" for name in GAME_MODULES)
+    trio = "assets/cards/trio/three-card-monte/"
+    names.update(trio + part for part in ("layout.json", "render.js", "frame.webp", "ace-clubs.webp", "two-hearts.webp", "three-spades.webp"))
     wardrobe = "game/wardrobe-data/outfits.json"
     names.add(wardrobe)
     for outfit in json.loads(git("show", f"{rev}:{wardrobe}")).values():

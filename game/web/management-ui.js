@@ -426,7 +426,7 @@ function saves(){
  ${backupRows.map(b=>`<p class="backup-row"><span>${esc(b.label||'Revision '+Number(b.id.split('.')[0]))} · ${Math.round(b.bytes/1024)} KB</span><button data-action="restore-backup" data-backup="${esc(b.id)}">Restore backup</button></p>`).join('')||'<p>No backups yet.</p>'}
  </section><section class="panel"><h2>Catalog additions</h2>
  <p>${Object.keys(boot.catalog.people).length} retained identities · ${Object.keys(boot.catalog.cards).length} cards</p>
- <p>Refresh after adding eligible Main photos, staff, Duos, or ready evolutions. New arrivals enter hiring and packs without starting payroll.</p>
+ <p>Refresh after adding eligible Main photos, staff, Duos, Trios, or ready evolutions. New arrivals enter hiring and packs without starting payroll.</p>
  <button data-action="refresh-catalog" ${dis(save.phase!=='prepare')}>Refresh catalog read-only</button>
  <p class="note">Rarity, mastery and discovery history stay fixed. Missing files retain their cards. Imported save paths cannot choose source media.</p>
  <h3>Optional stories</h3><p class="note">Narrative history is reserved separately. Story import, relationships and generation remain deferred and never block business progression.</p>

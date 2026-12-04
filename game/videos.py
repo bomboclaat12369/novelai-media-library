@@ -39,7 +39,7 @@ def photos_in_cards(catalog, owned=None):
         if card['source'] == 'library' and (owned is not None or card['available']):
             rows[ident] = (card['owner'], card['name'], ident)
         if card['source'] in evolution.SET_CARDS:
-            forms = card['forms'] if owned is None or card['source'] == 'duo' else evolution.earned_forms(card, owned[ident])
+            forms = card['forms'] if owned is None or card['source'] in evolution.CARD_SIDES else evolution.earned_forms(card, owned[ident])
             for form in forms:
                 if form.get('media_id'):
                     rows[form['media_id']] = (card['owner'], form.get('name') or form['media_id'], ident)
@@ -84,7 +84,7 @@ def validate_receipts(state, catalog):
             if ident not in state['owned'] or not card or card['owner'] != owner:
                 raise ValueError('Missing earned card for this video.')
             if card['source'] in evolution.SET_CARDS:
-                forms = card['forms'] if card['source']=='duo' else evolution.earned_forms(card, state['owned'][ident])
+                forms = card['forms'] if card['source'] in evolution.CARD_SIDES else evolution.earned_forms(card, state['owned'][ident])
                 if not any(f['key']==evolution.form_key(ident,photo) or f.get('media_id')==photo for f in forms):
                     raise ValueError('Missing earned form for this video.')
             elif card['source'] != 'library' or photo != ident:

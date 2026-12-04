@@ -11,6 +11,7 @@ from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
 from types import SimpleNamespace
+from .evolution import CARD_SIDES
 
 
 @lru_cache(maxsize=1)
@@ -29,18 +30,18 @@ def rows(data, battles, selections):
     ranking.store=SimpleNamespace(data=data,character=lambda owner:people[owner],_in_main=module.LibraryStore._in_main)
     result, duos, duo_boards = {}, {}, {}
     pairs = {}
-    for group, kind, ident, sides in selections:
-        if kind == 'duo':
-            pairs.setdefault(group['character_id'], []).append((ident, sides))
+    for group, kind, ident, sides, _ in selections:
+        if kind in CARD_SIDES:
+            pairs.setdefault(group['character_id'], []).append((kind, ident, sides))
     for owner in people:
         board=battles.get('boards',{}).get(owner+':images',{'ratings':{}})
         entries=ranking._entries(owner,'images')
         if owner in pairs:
             peers = set(entries)
             pair_rows = {}
-            for ident, sides in pairs[owner]:
+            for kind, ident, sides in pairs[owner]:
                 # Image Battles identifies the photo pair independently of its display order.
-                pair_id = 'duo:' + uuid.uuid5(uuid.NAMESPACE_URL, json.dumps(sorted(sides))).hex
+                pair_id = kind + ':' + uuid.uuid5(uuid.NAMESPACE_URL, json.dumps(sorted(sides))).hex
                 if pair_id not in pair_rows:
                     if pair_id in board['ratings']:
                         score = ranking._score(board, pair_id)

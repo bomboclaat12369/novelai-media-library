@@ -75,7 +75,7 @@ class Handler(BaseHTTPRequestHandler):
                                 'evolutions':evolution.progress(self.server.store.catalog,s['owned']),
                                 'wardrobe':wardrobe.views(s,self.server.store.catalog),
                                 'videos':videos.library_views(self.server.store.catalog,s),
-                                'duos':evolution.duo_views(self.server.store.catalog,s['owned']),**management.derived(s)}
+                                **{kind+'s':evolution.side_views(self.server.store.catalog,s['owned'],kind) for kind in evolution.CARD_SIDES},**management.derived(s)}
         result['stage_labels']=self.server.store.label_info()
         return result
 
@@ -222,13 +222,15 @@ class Handler(BaseHTTPRequestHandler):
                 card=store.catalog['cards'].get(ident)
             if not state or ident not in state['owned']: return self.send(403,{'error':'Collect this card in the game before viewing its artwork.'})
             query=urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query,keep_blank_values=True)
-            if card and card.get('source')=='duo':
-                side=query.get('side',[state['owned'][ident].get('duo_side','front')])
-                if len(side)!=1 or side[0] not in evolution.DUO_SIDES or 'form' in query:
-                    return self.send(404,{'error':'Choose the front or back of this Duo.'})
-                card=card['forms'][evolution.DUO_SIDES.index(side[0])]
+            if card and card.get('source') in evolution.CARD_SIDES:
+                kind=card['source']
+                sides=evolution.CARD_SIDES[kind]
+                side=query.get('side',[state['owned'][ident].get(kind+'_side',sides[0])])
+                if len(side)!=1 or side[0] not in sides or 'form' in query:
+                    return self.send(404,{'error':'Choose an available card face.'})
+                card=card['forms'][sides.index(side[0])]
             elif 'side' in query:
-                return self.send(404,{'error':'This card has no Duo sides.'})
+                return self.send(404,{'error':'This card has no selectable sides.'})
             elif card and card.get('source')=='evolution':
                 earned=evolution.earned_forms(card,state['owned'][ident])
                 requested=query.get('form',[str(len(earned))])

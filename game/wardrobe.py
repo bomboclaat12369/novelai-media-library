@@ -53,7 +53,7 @@ def matching_card(state, catalog, outfit):
         card = cards[ident]
         if card['owner'] != outfit['owner'] or card.get('source') not in evolution.SET_CARDS:
             continue
-        forms = card['forms'] if card['source'] == 'duo' else evolution.earned_forms(card, item)
+        forms = card['forms'] if card['source'] in evolution.CARD_SIDES else evolution.earned_forms(card, item)
         keys = {evolution.form_key(ident, photo) for photo in photos}
         if any(form['key'] in keys for form in forms):
             return ident

@@ -48,7 +48,7 @@ function venueContext(slots=venueSlots()){
  const available=photo?.image&&save.owned[photo.id]&&(art?.image_available??photo.available);
  const query=[];
  if(available&&(art?.original_available??photo.original_available))query.push('original=1');
- if(available&&photo.source==='duo')query.push('side='+duoSide(photo.id));
+ if(available&&faces[photo.source])query.push('side='+selectedSide(photo.id));
  if(available&&photo.source==='evolution'&&art?.number)query.push('form='+art.number);
  const url=available?'/game'+photo.image+(query.length?'?'+query.join('&'):''):null;
  const clips=derived.videos?.[chosen.owner]||[],clip=clips.find(c=>c.id===roomClip.get(chosen.owner));
