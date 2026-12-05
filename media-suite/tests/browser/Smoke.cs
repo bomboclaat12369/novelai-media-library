@@ -10,6 +10,18 @@ using System.Threading;
 using System.Threading.Tasks;
 using NovelAI.MediaSuite;
 
+if (args[0] == "--writing-checks") { await WritingChecks.Run(); return; }
+if (args[0] == "--verify-writing-seed") { await WritingChecks.VerifySeed(args[1],args[2]); return; }
+if (args[0] == "--writing-host")
+{
+    var scratch = Path.GetFullPath(args[1]);
+    if (!Directory.Exists(scratch) || Directory.GetFileSystemEntries(scratch).Length != 0) throw new Exception("An empty fixture directory is required.");
+    var isolated = Path.Combine(scratch,"Suite profile");
+    WritingChecks.Seed(isolated);
+    var pref = new Preferences {LastSection="Writing"};
+    using var fixtureHost = new BrowserHost(pref,isolated,new Services(pref,scratch),new WritingDesk(isolated,WritingChecks.Provider()));
+    await fixtureHost.StartAsync(); Console.WriteLine(fixtureHost.Address.AbsoluteUri); Console.ReadLine(); return;
+}
 var root = Path.GetFullPath(args[0]);
 if (!File.Exists(Path.Combine(root, "Original game save.sqlite3"))) throw new Exception("A disposable suite fixture is required.");
 Trace.Listeners.Add(new TextWriterTraceListener(Console.Error));
@@ -42,7 +54,8 @@ var services = new Services(settings, state, start: info => {
 }, libraryPage: new Uri($"http://127.0.0.1:{ports[0]}/library/"), gamePage: new Uri($"http://127.0.0.1:{ports[1]}/game/"));
 try
 {
-    using var host = new BrowserHost(settings, profile, services);
+    WritingChecks.Seed(profile);
+    using var host = new BrowserHost(settings, profile, services, new WritingDesk(profile, WritingChecks.Provider()));
     using var localApps = new HttpClient(new HttpClientHandler {UseProxy=false,AllowAutoRedirect=false});
     services.CompanionUpdates = new CompanionUpdates(profile,localApps);
     using var gameFeed = new HttpClient(new NoGameRelease());

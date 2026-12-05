@@ -1,10 +1,12 @@
 # Media Suite for Windows
 
-Open Media Library, Battles, Workbench and After Hours in one regular Microsoft Edge tab. Each mode fills the tab. Click **Mode** in the bottom-right corner to open the menu above it. A checkmark shows the current mode. Each page keeps your place when you switch, and the suite remembers the last mode for your next launch. Battles uses the character selected in Media Library when opening a matchup.
+Open Media Library, Battles, Workbench, NovelAI Writing and After Hours in one regular Microsoft Edge tab. Each mode fills the tab. Click **Mode** in the bottom-right corner to open the menu above it. A checkmark shows the current mode. Each page keeps your place when you switch, and the suite remembers the last mode for your next launch. Battles uses the character selected in Media Library when opening a matchup.
+
+**Mode → NovelAI Writing** opens the private manuscript. Edit a passage or choose **Continue with NovelAI**. A returned draft appears below its source. Edit it, retry with a direction, or choose **Keep**. The same view receives drafts reviewed in the writing chat. [Writing setup and local chat bridge](WRITING.md)
 
 ## Install
 
-For first-time setup, run **Install-Media-Suite.cmd** from the [Windows suite release](https://github.com/bomboclaat12369/novelai-media-library/releases/tag/media-suite-v1.4.0). Your Desktop and Start shortcuts use the frontmost Edge browser window and its profile. If that window already has a suite tab, the shortcut selects it. When all Edge windows are closed, the shortcut starts Edge normally. To install from the ZIP, extract it and double-click **Install Media Suite.cmd**.
+For first-time setup, run **Install-Media-Suite.cmd** from the [Windows suite release](https://github.com/bomboclaat12369/novelai-media-library/releases/tag/media-suite-v1.5.0). Your Desktop and Start shortcuts use the frontmost Edge browser window and its profile. If that window already has a suite tab, the shortcut selects it. When all Edge windows are closed, the shortcut starts Edge normally. To install from the ZIP, extract it and double-click **Install Media Suite.cmd**.
 
 From version 1.4.0, choose **Mode → Updates… → Update Media Suite**. One press checks the Windows launcher, Media Library and Battles, Workbench, and After Hours and applies available verified releases. Each open tab keeps its Edge window, profile, address and selected mode. The updater refreshes a changed app when needed. Open reviews and active operations can defer an update. The dialog shows each program’s result and tells you when to retry.
 
@@ -39,4 +41,4 @@ The launcher reads your existing suite locations from %LOCALAPPDATA%\NovelAI Med
 
 Use .NET SDK 8, Python with Pillow and Microsoft Edge. Run `python media-suite/make-icon.py`, then `dotnet publish media-suite/MediaSuite.csproj -c Release -r win-x64 --self-contained true` and `python media-suite/package.py`. The service tests run with `dotnet run --project media-suite/tests/core/CoreChecks.csproj -c Release`.
 
-The hosted Windows workflow tests the packaged shortcut in two Edge profiles, checks automatic updates, drives all four real pages with disposable data and verifies a Workbench import through a mode switch. A suite release verifies the public ZIP and downloader, then promotes the manifest to `release-media-suite.json` on main. The release receipt records verification of the downloads and feed. Increment the suite project version for a changed public binary. See [main thread handoff](MAIN-CODEX.md).
+The hosted Windows workflow tests the packaged shortcut in two Edge profiles, checks automatic updates, drives all five modes with disposable data and verifies a Workbench import through a mode switch. The writing test uses a simulated NovelAI provider. A suite release verifies the public ZIP and downloader, then promotes the manifest to `release-media-suite.json` on main. The release receipt records verification of the downloads and feed. Increment the suite project version for a changed public binary. See [main thread handoff](MAIN-CODEX.md).

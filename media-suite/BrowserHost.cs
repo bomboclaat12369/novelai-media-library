@@ -56,8 +56,10 @@ internal sealed partial class BrowserHost : IDisposable
     internal Uri Address { get; private set; }
     private volatile bool ready;
 
-    internal BrowserHost(Preferences settings, string folder, Services services)
-    { this.settings = settings; this.folder = folder; this.services = services; }
+    internal BrowserHost(Preferences settings, string folder, Services services, WritingDesk writing = null)
+    { this.settings = settings; this.folder = folder; this.services = services; this.writing = writing ?? new WritingDesk(folder); }
+
+    private readonly WritingDesk writing;
 
     internal async Task StartAsync(bool keepAddresses = false)
     {
@@ -139,13 +141,18 @@ internal sealed partial class BrowserHost : IDisposable
         res.Headers.XContentTypeOptions = "nosniff";
         res.Headers["Referrer-Policy"] = "origin";
         res.Headers["Content-Security-Policy"] = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; " +
-            "frame-src " + string.Join(" ", applications.Values.Distinct().Select(p => p.Address?.GetLeftPart(UriPartial.Authority))) +
+            "frame-src 'self' " + string.Join(" ", applications.Values.Distinct().Select(p => p.Address?.GetLeftPart(UriPartial.Authority))) +
             "; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
         if (req.Method == "GET")
         {
             switch (path)
             {
                 case "/": await Asset(context, "index.html", "text/html; charset=utf-8"); return;
+                case "/writing":
+                    res.Headers["Content-Security-Policy"] = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'none'";
+                    await Asset(context, "writing.html", "text/html; charset=utf-8"); return;
+                case "/writing.js": await Asset(context, "writing.js", "text/javascript; charset=utf-8"); return;
+                case "/writing.css": await Asset(context, "writing.css", "text/css; charset=utf-8"); return;
                 case "/suite.js": await Asset(context, "suite.js", "text/javascript; charset=utf-8"); return;
                 case "/updates.js": await Asset(context, "updates.js", "text/javascript; charset=utf-8"); return;
                 case "/suite.css": await Asset(context, "suite.css", "text/css; charset=utf-8"); return;
@@ -168,6 +175,11 @@ internal sealed partial class BrowserHost : IDisposable
         if (req.Method != "POST") { res.StatusCode = 405; return; }
         if (req.Headers.Origin != Address.GetLeftPart(UriPartial.Authority) || req.Headers["X-Suite-Request"] != token)
         { res.StatusCode = 403; return; }
+        if (path.StartsWith("/api/writing/", StringComparison.Ordinal))
+        {
+            await writing.Handle(context, path["/api/writing/".Length..]);
+            return;
+        }
         if (req.ContentLength.GetValueOrDefault() > 32768 || req.Headers.ContainsKey("Transfer-Encoding"))
         { res.StatusCode = 413; return; }
         try
@@ -195,6 +207,8 @@ internal sealed partial class BrowserHost : IDisposable
                 }
                 if (parts[1] == "open")
                 {
+                    if (section == Section.Writing)
+                    { await res.WriteAsJsonAsync(new {url = new Uri(Address, "/writing").AbsoluteUri}); return; }
                     int revision;
                     lock (preferencesLock) revision = locationRevision;
                     if (section == Section.AfterHours && string.IsNullOrEmpty(services.ActiveLibrary)) _ = WarmLibrary();

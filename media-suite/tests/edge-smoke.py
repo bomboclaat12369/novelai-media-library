@@ -10,6 +10,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from playwright.sync_api import expect, sync_playwright
+from writing_ui import verify_writing
 
 
 @contextmanager
@@ -106,7 +107,7 @@ def verify(page, address, root):
     corner = bottom_right()
     toggle.click()
     modes = picker.get_by_role("navigation", name="Suite modes").get_by_role("button")
-    expect(modes).to_have_text(["Media Library", "Battles", "Workbench", "After Hours"])
+    expect(modes).to_have_text(["Media Library", "Battles", "Workbench", "NovelAI Writing", "After Hours"])
     expect(picker.locator('[aria-current="page"]')).to_have_text("Media Library")
     expect(picker.get_by_role("button", name="Media Library")).to_be_focused()
     box = picker.bounding_box()
@@ -138,6 +139,7 @@ def verify(page, address, root):
     assert page.request.get(address + "api/session").status == 403
     assert page.request.get(address, headers={"Host": "example.org"}).status == 403
 
+    verify_writing(page, address, root, section)
     bench = section("Workbench", "Workbench", keys=("Home", "ArrowDown", "ArrowDown"))
     expect(bench.locator("#programUpdate")).to_be_hidden()
     toggle.click()

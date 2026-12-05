@@ -1,0 +1,91 @@
+"""Local chat bridge for Mode → NovelAI Writing. Run --help for the commands."""
+import argparse
+import json
+import os
+import sys
+import uuid
+from pathlib import Path
+from urllib.error import HTTPError, URLError
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+
+
+class LocalOnly(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise ValueError("The Suite moved. Reopen it and run the command again.")
+
+
+class Desk:
+    def __init__(self, profile):
+        port = json.loads((profile / "chrome-ports.json").read_text(encoding="utf-8-sig"))[0]
+        if type(port) is not int or not 1024 <= port <= 65535:
+            raise ValueError("The Suite has no valid local port.")
+        self.origin = f"http://127.0.0.1:{port}"
+        self.http = build_opener(ProxyHandler({}), LocalOnly())
+        session = Request(self.origin + "/api/session", headers={"X-Suite-Request": "session"})
+        with self.http.open(session, timeout=5) as response:
+            self.token = json.load(response)["token"]
+
+    def call(self, action, **data):
+        req = Request(self.origin + "/api/writing/" + action, json.dumps(data, ensure_ascii=False).encode(),
+                      headers={"Origin": self.origin, "X-Suite-Request": self.token, "Content-Type": "application/json"})
+        with self.http.open(req, timeout=145) as response:
+            return json.load(response)
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--profile", type=Path, default=Path(os.environ["LOCALAPPDATA"]) / "NovelAI Media Suite")
+    sub = p.add_subparsers(dest="command", required=True)
+    sub.add_parser("status", help="Show setup and draft IDs without printing prose").add_argument("--page")
+    context = sub.add_parser("context", help="Save accepted context and its revision for planning")
+    context.add_argument("--page")
+    context.add_argument("--direction-file", type=Path, help="Include Lorebook keys mentioned in the planned scene")
+    context.add_argument("--out", type=Path, required=True)
+    sub.add_parser("plan", help="Queue a private plan JSON without generating").add_argument("file", type=Path)
+    sub.add_parser("generate", help="Send one explicitly requested generation to NovelAI").add_argument("id")
+    response = sub.add_parser("response", help="Save the original response and its generation context for review")
+    response.add_argument("id")
+    response.add_argument("--out", type=Path, required=True)
+    deliver = sub.add_parser("deliver", help="Put a reviewed response into the open editor as a draft")
+    deliver.add_argument("id")
+    deliver.add_argument("--note-file", type=Path)
+    deliver.add_argument("--text-file", type=Path, help="Optional edited draft; original output is retained")
+    args = p.parse_args()
+    desk = Desk(args.profile)
+    if args.command == "status":
+        s = desk.call("snapshot", page=args.page)
+        return {k: s[k] for k in ("configured", "page", "storyVersion", "contextVersion", "loreCount", "incomingPage", "pilotAt")} | {
+            "jobs": [{k: j[k] for k in ("id", "phase", "base")} for j in s["jobs"]]}
+    if args.command in ("context", "response"):
+        data = desk.call(args.command, **({"page": args.page, "direction": args.direction_file.read_text(encoding="utf-8-sig")
+                         if args.direction_file else ""} if args.command == "context" else {"id": args.id}))
+        args.out.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        return {"file": str(args.out), "revision": data.get("storyVersion", data.get("base"))}
+    if args.command == "plan":
+        plan = json.loads(args.file.read_text(encoding="utf-8-sig"))
+        data = {k: plan[k] for k in ("page", "base", "direction")}
+        data.update({k: plan[k] for k in ("id", "intent", "parent", "lore", "evidence", "contextVersion") if k in plan})
+        data.setdefault("id", uuid.uuid4().hex)
+        return desk.call("plan", **data, chatReview=True)
+    if args.command == "generate":
+        result = desk.call("generate", id=args.id)
+        if result.get("error"):
+            raise ValueError(result["error"])
+        return result
+    return desk.call("deliver", id=args.id, note=args.note_file.read_text(encoding="utf-8-sig") if args.note_file else None,
+                     text=args.text_file.read_text(encoding="utf-8-sig") if args.text_file else None)
+
+
+if __name__ == "__main__":
+    try:
+        print(json.dumps(main(), ensure_ascii=True))
+    except HTTPError as error:
+        try:
+            message = json.load(error).get("error")
+        except ValueError:
+            message = None
+        sys.exit(message or f"The local Suite returned HTTP {error.code}. Check Mode → Updates.")
+    except (URLError, FileNotFoundError, TimeoutError) as error:
+        sys.exit(f"Open Media Suite and check the local file paths. {error}")
+    except (ValueError, KeyError, OSError) as error:
+        sys.exit(str(error))

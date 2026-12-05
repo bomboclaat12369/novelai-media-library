@@ -10,7 +10,7 @@ using System.Threading.Tasks;
 
 namespace NovelAI.MediaSuite
 {
-    internal enum Section { Library, Battles, Workbench, AfterHours }
+    internal enum Section { Library, Battles, Workbench, AfterHours, Writing }
 
     [DataContract]
     internal sealed class Health

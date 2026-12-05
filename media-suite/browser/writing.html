@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en" data-theme="warm" data-spacing="roomy">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>NovelAI Writing</title>
+  <link rel="stylesheet" href="/writing.css">
+  <script src="/writing.js" defer></script>
+</head>
+<body>
+  <header>
+    <div class="bar">
+      <h1>NovelAI Writing</h1>
+      <nav aria-label="Manuscript tools">
+        <button id="files">Manuscript</button>
+        <button id="context">Story context</button>
+        <button id="settings">Writing settings</button>
+      </nav>
+    </div>
+    <div class="bar location">
+      <div class="pager">
+        <button id="prev" aria-label="Previous passage">‹</button>
+        <select id="pages" aria-label="Go to passage"></select>
+        <button id="next" aria-label="Next passage">›</button>
+      </div>
+      <button id="incoming" hidden>View draft</button>
+      <span id="save-status" role="status"></span>
+    </div>
+  </header>
+  <main>
+    <p id="message" role="alert" hidden></p>
+    <section aria-labelledby="title" id="manuscript" hidden>
+      <div class="heading"><h2 id="title">My story</h2><button id="edit">Edit passage</button></div>
+      <article id="passage" aria-label="Accepted passage"></article>
+      <div id="story-editor" hidden></div>
+      <section id="drafts" aria-label="Drafts for this passage"></section>
+      <div class="compose">
+        <label for="direction">Direction <span>(optional)</span></label>
+        <textarea id="direction" rows="2" placeholder="What should happen next?"></textarea>
+        <div class="actions"><button class="primary" id="continue">Continue with NovelAI</button><span>Xialong</span></div>
+        <p id="setup-note" hidden>Add your NovelAI token in Writing settings to generate.</p>
+      </div>
+    </section>
+  </main>
+  <dialog id="settings-dialog" aria-labelledby="settings-title">
+    <h2 id="settings-title">Writing settings</h2>
+    <fieldset><legend>Reader</legend>
+      <div class="pair"><label>Theme<select id="theme"><option value="warm">Warm brown</option><option value="navy">Midnight navy</option><option value="light">Light paper</option></select></label>
+      <label>Paragraph spacing<select id="spacing"><option value="compact">Compact</option><option value="roomy">Roomy</option><option value="extra">Extra roomy</option></select></label></div>
+    </fieldset>
+    <fieldset><legend>Xialong</legend>
+      <label for="api-token">Persistent API token</label><input id="api-token" type="password" autocomplete="off" spellcheck="false">
+      <p id="token-hint">In NovelAI, open User Settings → Account → Get Persistent API Token. Windows protects the saved token for your user account.</p>
+      <label>Generation preset<input id="preset-file" type="file" accept=".preset,application/json"></label>
+      <p id="preset-summary"></p>
+      <div class="pair"><label>Temperature<input id="temperature" type="number" step="0.01" min="0" max="2"></label>
+      <label>Output tokens<input id="tokens" type="number" min="1" max="1024"></label></div>
+    </fieldset>
+    <button id="pilot">Test Xialong</button>
+    <p id="pilot-result">Generate one short railway-station sample to check your connection.</p>
+    <p class="dialog-error" role="alert"></p>
+    <footer><button data-close>Close</button><button class="primary" id="save-settings">Save settings</button></footer>
+  </dialog>
+  <dialog id="context-dialog" aria-labelledby="context-title">
+    <h2 id="context-title">Story context</h2>
+    <label>Memory<textarea id="memory" rows="5"></textarea></label>
+    <label>Author’s Note<textarea id="authors-note" rows="3"></textarea></label>
+    <fieldset><legend>Lorebook</legend>
+      <p id="lore-summary"></p>
+      <label>Import Lorebook<input id="lore-file" type="file" accept=".lorebook,application/json"></label>
+    </fieldset>
+    <p class="dialog-error" role="alert"></p>
+    <footer><button data-close>Close</button><button class="primary" id="save-context">Save context</button></footer>
+  </dialog>
+  <dialog id="files-dialog" aria-labelledby="files-title">
+    <h2 id="files-title">Manuscript</h2>
+    <button id="export">Export accepted story as TXT</button>
+    <fieldset><legend>Import from NovelAI</legend>
+      <label>Story TXT<input id="import-file" type="file" accept=".txt,text/plain"></label>
+      <label>Last accepted line<input id="last-line" type="number" min="1"></label>
+      <button id="all-lines" disabled>Use entire file</button>
+      <p id="import-preview"></p>
+      <p>The import becomes your working copy. The original file and your previous working copy stay in private history.</p>
+      <button id="import" disabled>Import accepted lines</button>
+    </fieldset>
+    <button id="restore-import" hidden>Switch to previous working copy</button>
+    <p class="dialog-error" role="alert"></p><footer><button data-close>Close</button></footer>
+  </dialog>
+</body>
+</html>
