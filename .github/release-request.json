@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "id": "edit-original-folder-and-rotate-2.9.55",
+  "id": "edit-original-folder-and-rotate-2.9.55-retry",
   "components": ["standalone","runtime","workbench"],
   "publish": true,
   "workbench_notes": "Includes the Library companion for revealing originals and saving image rotation."
