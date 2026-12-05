@@ -1,6 +1,7 @@
 {
   "schema": 1,
-  "id": "set-order-needs-replacement-2.9.54",
-  "components": ["standalone"],
-  "publish": true
+  "id": "edit-original-folder-and-rotate-2.9.55",
+  "components": ["standalone","runtime","workbench"],
+  "publish": true,
+  "workbench_notes": "Includes the Library companion for revealing originals and saving image rotation."
 }

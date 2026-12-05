@@ -4,6 +4,7 @@ import argparse
 import base64
 import copy
 import hashlib
+import io
 import json
 import math
 import mimetypes
@@ -7339,6 +7340,61 @@ class LibraryStore:
         finally:
             temp.unlink(missing_ok=True)
 
+    def rotate_image(self, media_id, direction, expected_sha):
+        if direction not in ('left', 'right') or not isinstance(expected_sha, str) or not re.fullmatch(r'[a-f0-9]{64}', expected_sha):
+            raise ValueError('Choose a rotation for the current image.')
+        with self.lock:
+            item = self.media_item(media_id)
+            if not item or item.get('media_type') != 'image':
+                raise ValueError('Choose a saved image to rotate.')
+            if item.get('sha256') != expected_sha:
+                raise ValueError('The source changed. Reopen Edit Library before rotating.')
+            path, _ = self.media_path(media_id)
+            name = item['original_name']
+        if Image is None:
+            raise ValueError('Image rotation requires Pillow in the companion.')
+        from PIL.PngImagePlugin import PngInfo
+        turn = Image.Transpose.ROTATE_90 if direction == 'left' else Image.Transpose.ROTATE_270
+        with Image.open(path) as source:
+            # Save actual turned pixels, including the displayed EXIF orientation.
+            # Lossless output avoids generation loss on repeated edits.
+            output_format = 'TIFF' if source.format == 'TIFF' or source.mode in ('CMYK', 'F', 'LAB') else 'PNG'
+            options = {}
+            if source.info.get('icc_profile'):
+                options['icc_profile'] = source.info['icc_profile']
+            if source.info.get('dpi'):
+                options['dpi'] = tuple(reversed(source.info['dpi']))
+            if source.format == 'PNG':
+                metadata = PngInfo()
+                for key, value in source.text.items():
+                    metadata.add_text(key, value)
+                options['pnginfo'] = metadata
+            count = getattr(source, 'n_frames', 1)
+            frames, durations = [], []
+            for index in range(count):
+                source.seek(index)
+                upright = ImageOps.exif_transpose(source)
+                if not index and source.format != 'TIFF' and upright.info.get('exif'):
+                    exif = upright.getexif()
+                    exif.pop(274, None)
+                    options['exif'] = exif.tobytes()
+                if output_format == 'PNG' and (count > 1 or upright.mode in ('P', 'PA') or 'transparency' in upright.info):
+                    upright = upright.convert('RGBA')
+                frames.append(upright.transpose(turn))
+                durations.append(source.info.get('duration', 0))
+            if count > 1:
+                options.update(save_all=True, append_images=frames[1:])
+                if output_format == 'PNG':
+                    poster = bool(source.info.get('default_image'))
+                    options.update(duration=durations[1:] if poster else durations,
+                                   loop=source.info.get('loop', 1), default_image=poster)
+            output = io.BytesIO()
+            frames[0].save(output, format=output_format, **options)
+        suffixes = ('.tif', '.tiff') if output_format == 'TIFF' else ('.png',)
+        filename = name if Path(name).suffix.lower() in suffixes else str(Path(name).with_suffix(suffixes[0]))
+        return self.replace_media_bytes(output.getvalue(), filename, media_id, Image.MIME[output_format],
+                                        rotation=direction, expected_sha=expected_sha)
+
     @TrackingJournal.action("manual")
     def replace_media_bytes(
         self,
@@ -7346,6 +7402,7 @@ class LibraryStore:
         original_name: str,
         media_id: str,
         content_type: str | None,
+        *, rotation=None, expected_sha=None,
     ) -> dict[str, Any]:
         """Replace one image's source while retaining its stable media record.
 
@@ -7368,6 +7425,8 @@ class LibraryStore:
                     raise KeyError("Media not found")
                 if item.get("media_type") != "image":
                     raise ValueError("Only images can have their source replaced")
+                if expected_sha is not None and item.get('sha256') != expected_sha:
+                    raise ValueError('The source changed. Reopen Edit Library before rotating.')
                 owner = self.character(item.get("character_id", ""))
                 if not owner:
                     raise KeyError("Character not found")
@@ -7405,11 +7464,15 @@ class LibraryStore:
                 item["thumb_rel"] = None
                 item["content_type"] = content_type
                 item["sha256"] = sha
-                item["source"] = {"kind": "local", "original_name": safe_name}
-                item["in_all"] = bool(item.get("in_all", True))
-                item["needs_replacement"] = False
-                item["replacement_auto"] = False
-                item.pop("replacement_override_sha", None)
+                if rotation:
+                    if item.get("replacement_override_sha") == expected_sha:
+                        item["replacement_override_sha"] = sha
+                else:
+                    item["source"] = {"kind": "local", "original_name": safe_name}
+                    item["in_all"] = bool(item.get("in_all", True))
+                    item["needs_replacement"] = False
+                    item["replacement_auto"] = False
+                    item.pop("replacement_override_sha", None)
                 item["width"] = item["height"] = None
                 item["file_bytes"] = destination.stat().st_size
                 if Image is not None:
@@ -7418,9 +7481,11 @@ class LibraryStore:
                             item["width"], item["height"] = image.size
                     except Exception:
                         pass
-                self._apply_resolution_flag(item)
+                if not rotation:
+                    self._apply_resolution_flag(item)
                 try:
-                    self._save_undo({"kind": "replace", "label": "Replace image source", "media_id": media_id,
+                    label = f"Rotate image {rotation}" if rotation else "Replace image source"
+                    self._save_undo({"kind": "replace", "label": label, "media_id": media_id,
                                      "filename": str(old.get("original_name", "")) + " → " + safe_name,
                                      "before": before,
                                      "after": {k: copy.deepcopy(item[k]) for k in self._replacement_fields if k in item}})
@@ -8927,6 +8992,21 @@ class MediaHandler(BaseHTTPRequestHandler):
                 self._read_json()
                 self._send_json(200, self.store.start_metadata_index())
                 return
+            match = re.fullmatch(r"/api/media/([0-9a-f]+)/rotate", path)
+            if match:
+                body = self._read_json()
+                updated = self.store.rotate_image(match[1], body.get('direction'), body.get('expected_sha'))
+                self._send_json(200, updated)
+                return
+            match = re.fullmatch(r"/api/media/([0-9a-f]+)/reveal", path)
+            if match:
+                self._read_json()
+                file, _ = self.store.media_path(match[1], thumb=False)
+                if not file.is_file():
+                    raise FileNotFoundError('The original image file is missing.')
+                reveal_original(file)
+                self._send_json(200, {'ok': True})
+                return
             match = re.fullmatch(r"/api/media/([0-9a-f]+)/needs-replacement", path)
             if match:
                 body = self._read_json()
@@ -9266,6 +9346,25 @@ class MediaHTTPServer(ThreadingHTTPServer):
         self.standalone = StandaloneUI(store.root)
         self.ui_updates = UIUpdates(self.standalone)
         store.cleanup_upload_orphans()
+
+
+def reveal_original(path: Path) -> None:
+    if sys.platform.startswith('win'):
+        import ctypes
+        ole = ctypes.OleDLL('ole32')
+        shell = ctypes.OleDLL('shell32')
+        ole.CoInitialize(None)
+        item = ctypes.c_void_p()
+        try:
+            shell.SHParseDisplayName(ctypes.c_wchar_p(str(path)), None, ctypes.byref(item), 0, None)
+            shell.SHOpenFolderAndSelectItems(item, 0, None, 0)
+        finally:
+            ctypes.windll.ole32.CoTaskMemFree(item)
+            ctypes.windll.ole32.CoUninitialize()
+    elif sys.platform == 'darwin':
+        subprocess.Popen(['open', '-R', str(path)])
+    else:
+        subprocess.Popen(['xdg-open', str(path.parent)])
 
 
 def open_folder(path: Path) -> None:

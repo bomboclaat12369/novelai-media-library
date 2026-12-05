@@ -116,12 +116,10 @@ test('viewer edit button assigns categories and replaces an image without changi
     assert.ok(category);
     assert.equal(f.root.getElementById('editAllMedia').checked, true);
     category.click();
-    const original=f.root.querySelector('.naiEditMediaHead a'),url=new URL(original.href);
-    assert.equal(original.textContent,'Open original');assert.equal(original.target,'_blank');
-    assert.ok(original.relList.contains('noopener'));assert.equal(url.pathname,'/api/media/saved-edit/original');
-    assert.equal(url.searchParams.get('source'),'first-source');
-    // Skip native tab navigation in the DOM fixture and exercise the editor's click handling.
-    original.addEventListener('click',ev=>ev.preventDefault(),{once:true});original.click();
+    const original=f.root.querySelector('button.naiEditOriginal');
+    assert.equal(original.textContent,'Open original');
+    original.click();
+    await waitFor(()=>f.writes.some(r=>r.method==='POST' && r.route==='/api/media/saved-edit/reveal'),f.errors);
     assert.ok(original.isConnected);assert.ok(category.checked);
     f.root.getElementById('saveMediaCats').click();
     await delay(170);
@@ -145,6 +143,7 @@ test('viewer edit button assigns categories and replaces an image without changi
     assert.deepEqual(item.categories, ['dress']);
     assert.deepEqual(f.library.sets[0].media_ids, ['saved-edit','saved-other']);
     assert.deepEqual(f.writes, [
+      {route:'/api/media/saved-edit/reveal',method:'POST'},
       {route:'/api/media/saved-edit/categories',method:'POST'},
       {route:'/api/media/saved-edit/replace',method:'POST'},
     ]);

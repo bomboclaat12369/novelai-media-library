@@ -207,6 +207,85 @@ class RuntimeStabilityTests(unittest.TestCase):
             worker.join(timeout=3)
             self.assertFalse(worker.is_alive())
 
+    def test_rotate_saved_pixels_metadata_identity_and_undo(self):
+        from PIL import Image
+        from PIL.PngImagePlugin import PngInfo
+        pixels=Image.new('RGBA',(50,30),'green')
+        pixels.putpixel((0,0),(255,0,0,124))
+        buf=io.BytesIO()
+        meta=PngInfo()
+        meta.add_text('Description','fixture metadata')
+        pixels.save(buf,'PNG',pnginfo=meta)
+        with patch.object(self.store,'_queue_image_thumbnail'):
+            item,_=self.store.import_bytes(buf.getvalue(),'original.png',self.character['id'],[],{'kind':'fixture'},'image/png')
+            slot,old_hash,source=item['id'],item['sha256'],item['source'].copy()
+            group=self.store.create_set(self.character['id'],'Photos',[slot])
+            self.store.set_needs_replacement(slot,True)
+            route='/api/media/'+slot+'/rotate'
+            request={'direction':'right','expected_sha':old_hash}
+            code,updated=self.post(route,request)
+            self.assertEqual(code,200,updated)
+            new_hash=updated['sha256']
+            self.assertNotEqual(new_hash,old_hash)
+            self.assertEqual((updated['id'],updated['source'],updated['width'],updated['height']),(slot,source,30,50))
+            self.assertTrue(updated['needs_replacement'])
+            self.assertEqual(updated['replacement_override_sha'],new_hash)
+            self.assertEqual(self.store.set_item(group['id'])['media_ids'],[slot])
+            self.assertEqual(self.post(route,request)[0],400)
+            path,_=self.store.media_path(slot)
+            with Image.open(path) as result:
+                self.assertEqual(result.tobytes(),pixels.transpose(Image.Transpose.ROTATE_270).tobytes())
+                self.assertEqual(result.text['Description'],'fixture metadata')
+            self.assertEqual(self.post(route,{'direction':'left','expected_sha':new_hash})[0],200)
+            with Image.open(self.store.media_path(slot)[0]) as result:
+                self.assertEqual(result.tobytes(),pixels.tobytes())
+            for direction in ('left','right'):
+                last=self.store.undo_history()['entries'][0]
+                self.assertEqual(last['label'],'Rotate image '+direction)
+                self.store.undo_last(last['id'])
+            self.assertEqual(self.store.media_path(slot)[0].read_bytes(),buf.getvalue())
+
+    def test_rotate_jpeg_respects_exif_and_animation_keeps_both_frames(self):
+        from PIL import Image, ImageOps
+        with patch.object(self.store,'_queue_image_thumbnail'):
+            photo=Image.new('RGB',(40,25),'red')
+            photo.paste('blue',(0,0,10,15))
+            exif=Image.Exif()
+            exif[274]=6
+            buf=io.BytesIO()
+            photo.save(buf,format='JPEG',exif=exif)
+            with Image.open(io.BytesIO(buf.getvalue())) as decoded:
+                expected=ImageOps.exif_transpose(decoded).transpose(Image.Transpose.ROTATE_90)
+            item,_=self.store.import_bytes(buf.getvalue(),'exif.jpg',self.character['id'],[],{},'image/jpeg')
+            saved=self.store.rotate_image(item['id'],'left',item['sha256'])
+            self.assertEqual(saved['original_name'],'exif.png')
+            with Image.open(self.store.media_path(item['id'])[0]) as result:
+                self.assertEqual(result.tobytes(),expected.tobytes())
+                self.assertEqual(result.getexif().get(274,1),1)
+            buf=io.BytesIO()
+            photo.save(buf,format='GIF',save_all=True,append_images=[Image.new('RGB',photo.size,'white')],
+                       duration=[100,250],loop=3)
+            item,_=self.store.import_bytes(buf.getvalue(),'animated.gif',self.character['id'],[],{},'image/gif')
+            saved=self.store.rotate_image(item['id'],'right',item['sha256'])
+            with Image.open(self.store.media_path(saved['id'])[0]) as result:
+                self.assertEqual((result.size,result.n_frames,result.info['loop']),((25,40),2,3))
+                self.assertEqual(result.info['duration'],100)
+                result.seek(1)
+                self.assertEqual(result.info['duration'],250)
+
+    def test_reveal_opens_selected_original_and_rejects_missing_source(self):
+        item=self.import_image(1)
+        original=self.store.root/item['stored_rel']
+        route='/api/media/'+item['id']+'/reveal'
+        with patch.dict(RUNTIME['MediaHandler'].do_POST.__globals__, reveal_original=unittest.mock.Mock()) as handler:
+            launch=handler['reveal_original']
+            self.assertEqual(self.post(route,{}),(200,{'ok':True}))
+            launch.assert_called_once_with(original.resolve())
+            launch.reset_mock()
+            original.unlink()
+            self.assertEqual(self.post(route,{})[0],400)
+            launch.assert_not_called()
+
     def test_replace_source_preserves_relationships_and_position(self):
         category = self.store.add_category(self.character['id'], 'Dress')
         with patch.object(self.store, '_queue_image_thumbnail'):

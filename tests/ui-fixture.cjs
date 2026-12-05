@@ -43,6 +43,7 @@ async function fixture({media = [], configure = null, sourceModules = []} = {}) 
         if (method !== 'GET' && !['/api/standalone/check','/api/battles/summary','/api/collection/state'].includes(route)) writes.push({route,method});
         if (route === '/api/health') value = {ok:true,version:8,mixed_collections:true,replacement_flags:true,featured_flags:true,undo_history:true,persistent_rapid_review:true,chunked_uploads:true,video_set_only:true};
         else if (route === '/api/library') value = library;
+        else if(method==='POST' && route.endsWith('/reveal'))value={ok:true};
         else if(route==='/api/standalone/check')value={version:updateVersion};
         else if(route==='/api/battles/summary')value={entries:[],votes:0,revision:'fixture'};
         else if(route==='/api/collection/state')value={collection:{captain_id:null,frames:{},name:'Fixture'},name: 'Fixture'};
