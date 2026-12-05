@@ -199,7 +199,7 @@ def verify(page, address, root):
     returned = section("Workbench", "Workbench")
     assert returned.evaluate("window.suiteMark") == "same-document"
     assert "Post 2" in returned.locator("#title").inner_text()
-    assert len(page.context.pages) == 1
+    assert page.context.pages == [page], [p.url for p in page.context.pages]
     assert len({urlsplit(f.url).netloc for f in (page, library, bench, game)}) == 4
     assert page.evaluate("document.querySelector('iframe').contentDocument === null")
     forged = page.request.post(bench.url.replace("/organizer", "/api/organizer/related"),

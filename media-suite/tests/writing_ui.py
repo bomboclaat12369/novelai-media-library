@@ -68,19 +68,27 @@ def verify_writing(page, address, root, section):
     direct.get_by_role("textbox", name="Edit draft").fill(" The envelope arrived.")
     direct.get_by_role("button", name="Keep", exact=True).click()
     expect(frame.locator("#passage")).to_contain_text("The keeper pocketed the key. The envelope arrived.")
-    frame.locator("#files").click()
-    with page.expect_download() as download:
-        frame.locator("#export").click()
-    assert Path(download.value.path()).read_text(encoding="utf-8") == "A bell sounded. The keeper pocketed the key. The envelope arrived."
-    frame.locator("#files-dialog [data-close]").click()
-    reopened = page.context.new_page()
+    # A fresh Edge profile verifies persistence independently of the reader's browser storage.
+    # Edge exposes its native download flyout to Playwright as a browser_ui target.
+    export_profile = page.context.browser.new_context()
     try:
+        reopened = export_profile.new_page()
         reopened.goto(address)
         reader = reopened.frame_locator('iframe[name="suite-Writing"]')
         expect(reader.locator("#passage")).to_contain_text("The envelope arrived.")
         expect(reader.locator(f'[data-job="{plan}"]')).to_contain_text("Checked against the station record.")
+        reader.locator("#files").click()
+        with reopened.expect_download() as download:
+            reader.locator("#export").click()
+        assert Path(download.value.path()).read_text(encoding="utf-8") == "A bell sounded. The keeper pocketed the key. The envelope arrived."
+        session = export_profile.new_cdp_session(reopened)
+        tab = session.send("Target.getTargetInfo")["targetInfo"]
+        targets = session.send("Target.getTargets")["targetInfos"]
+        user_tabs = [t["targetId"] for t in targets if t["type"] == "page" and t.get("browserContextId") == tab["browserContextId"]]
+        assert user_tabs == [tab["targetId"]], "Export opened an additional browser tab."
     finally:
-        reopened.close()
+        export_profile.close()
+    assert page.context.pages == [page], [p.url for p in page.context.pages]
     print("Verified the Suite Mode menu, Reader, protected setup, chat bridge, live draft delivery while editing, stale draft, Keep, TXT export and reopen.", flush=True)
 
 
