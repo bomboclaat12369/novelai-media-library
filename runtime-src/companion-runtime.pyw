@@ -2451,6 +2451,114 @@ class OriginalPostHistory:
                     add(observed['catalog_record'], observed.get('original_name'))
         return list(seen.values())
 
+    @classmethod
+    def collect_order(cls, posts, record):
+        """Save the strongest position observed for this photo in each named post."""
+        if not isinstance(record, dict):
+            return
+        sources = record.get('sources') or {}
+        origins = [record]
+        if isinstance(record.get('origins'), list):
+            origins.extend(record['origins'])
+        if isinstance(sources, dict):
+            origins.extend(dict(value, key=key) for key, value in sources.items() if isinstance(value, dict))
+        for origin in origins:
+            if not isinstance(origin, dict) or origin.get('kind') not in ('forum', 'instagram'):
+                continue
+            post = origin.get('key')
+            if not isinstance(post, str) or not post.startswith(origin['kind'] + ':'):
+                continue
+            name = cls.basename(origin.get('original_path') or origin.get('path') or record.get('path'))
+            position = origin.get('position')
+            if isinstance(position, list) and position and all(type(n) is int and n >= 0 for n in position):
+                key = (0, tuple(position))
+            elif name:
+                key = (1, original_post_order(name, post), name)
+            else:
+                continue
+            if post not in posts or key < posts[post]:
+                posts[post] = key
+
+    @staticmethod
+    def ordered_members(members, evidence, media):
+        by_post = {}
+        for mid in members:
+            for post, rank in evidence.get(mid, {}).items():
+                by_post.setdefault(post, {})[mid] = rank
+        ordered = []
+        while by_post:
+            post = min(by_post, key=lambda key: (-len(by_post[key]), key))
+            rows = by_post.pop(post)
+            # Workbench can recover a missing forum ordinal from its download filename
+            # when other members have recorded link positions.
+            has_positions = any(rank[0] == 0 for rank in rows.values())
+            def key(mid):
+                rank = rows[mid]
+                if has_positions and rank[0] and post.startswith('forum:smg:'):
+                    match = re.match(r'(\d{1,255})_(\d{1,255})_', rank[2])
+                    if match and post.endswith(':' + match[1]):
+                        rank = (0, (int(match[2]),))
+                return rank, media[mid]['sha256'], mid
+            ordered.extend(sorted(rows, key=key))
+            for mid in rows:
+                for other in evidence[mid]:
+                    if other in by_post:
+                        by_post[other].pop(mid, None)
+                        if not by_post[other]:
+                            del by_post[other]
+        known = set(ordered)
+        return ordered + [mid for mid in members if mid not in known]
+
+    def order_sets(self, groups, incoming=None):
+        """Reorder existing member IDs using current imports and digest-bound transfer history."""
+        groups = [group for group in groups if not group.get('manual_order')]
+        if not groups:
+            return False
+        import sqlite3
+        media = {m['id']: m for m in self.store.data['media']}
+        wanted = {mid for group in groups if len(group['media_ids']) > 1 for mid in group['media_ids'] if mid in media}
+        evidence = {}
+        if wanted:
+            with self.lock, closing(sqlite3.connect(self.store.tracking.path, timeout=30)) as db:
+                self.refresh(db)
+                owners = {}
+                for store, collection, owner in db.execute('SELECT DISTINCT store,collection,owner FROM post_batches'):
+                    owners.setdefault((store, collection), set()).add(owner)
+                for mid in wanted:
+                    item = media[mid]
+                    posts = evidence[mid] = {}
+                    self.collect_order(posts, item.get('source'))
+                    digests = {item['sha256']}
+                    # Receipts carry explicit keeper choices and downloader positions,
+                    # including exact reimports whose Library file predates Workbench.
+                    for raw, in db.execute("SELECT payload FROM tracking_events WHERE kind='source.appearance' AND entity=?", (mid,)):
+                        obs = json.loads(raw)
+                        if obs.get('sha256') == item['sha256']:
+                            self.collect_order(posts, obs.get('source'))
+                            record = obs.get('catalog_record') or {}
+                            self.collect_order(posts, record)
+                            digests.update(self.hashes(record))
+                    record = (incoming or {}).get(mid)
+                    if record:
+                        self.collect_order(posts, record)
+                        digests.update(self.hashes(record))
+                    for digest in digests:
+                        for store, collection, raw in db.execute('''SELECT r.store,r.collection,r.data
+                                FROM post_hashes h JOIN post_records r ON r.id=h.record
+                                WHERE h.sha=? AND length(r.collection)>0''', (digest,)):
+                            if owners.get((store, collection)) == {item['character_id']}:
+                                self.collect_order(posts, json.loads(raw))
+        for group in groups:
+            members = group['media_ids']
+            ordered = self.ordered_members(members, evidence, media)
+            if ordered != members:
+                group['media_ids'] = ordered
+                if group.get('under_review'):
+                    group['review_revision'] = uuid.uuid4().hex
+            group['organizer_member_order'] = ('post-v1' if any(evidence.get(mid) for mid in members)
+                                              else 'unrecorded-v1')
+        return True
+
     def view(self, mid, requested=None, offset=None):
         import sqlite3
         with self.store.lock:
@@ -3374,9 +3482,10 @@ class LibraryStore:
         self._tracking_start()
         self._legacy_set_dates = self._recover_set_recency()
         self.original_posts = OriginalPostHistory(self)
+        recovered_order = self._recover_organizer_order()
         matching_deps=self.root/'.outfit-search'/('python-'+str(sys.version_info.major)+'.'+str(sys.version_info.minor))
         if matching_deps.is_dir() and str(matching_deps) not in sys.path:sys.path.insert(0,str(matching_deps))
-        if self._refresh_set_metadata():
+        if self._refresh_set_metadata() or recovered_order:
             self.save()
         self._upload_lock = threading.RLock()
         self._uploads: dict[str, dict[str, Any]] = {}
@@ -3384,6 +3493,22 @@ class LibraryStore:
         self.battles = BattleRankings(self)
         self.outfit_matcher = OutfitMatcher(self)
         self.missing_files = MissingFileFinder(self.missing_file_records, self.lock)
+
+    def _recover_organizer_order(self):
+        regular, held = set(), set()
+        for namespace, links in self.data.get('organizer_links', {}).items():
+            regular.update((namespace.rpartition(':')[2], sid) for sid in links.values())
+        for namespace, receipts in self.data.get('organizer_review_links', {}).items():
+            for receipt in receipts.values():
+                key = (namespace.rpartition(':')[2], receipt['id'])
+                if receipt.get('disposition') == 'promoted':
+                    regular.add(key)
+                elif receipt.get('disposition') == 'held':
+                    held.add(key)
+        pending = [g for table, links in [('sets', regular), ('review_sets', held)]
+                   for g in self.data.get(table, []) if (g['character_id'], g['id']) in links
+                   and not g.get('organizer_member_order')]
+        return self.original_posts.order_sets(pending)
 
     def _tracking_start(self):
         import sqlite3
@@ -4757,10 +4882,15 @@ class LibraryStore:
                 receipts = (self.data.setdefault('organizer_review_links', {}).setdefault(session['namespace'], {})
                             if session['review_transfer'] else {})
                 transfer_at=set_change_iso()
+                order_groups = []
                 for group in groups:
                     if group.get('review_mode'):
                         sid, disposition, changed = self._apply_organizer_review(group, session, category_map, transfer_at)
                         ident = group['id']
+                        if changed:
+                            target = self.review_set_item(sid) if disposition == 'held' else self.set_item(sid)
+                            if target:
+                                order_groups.append(target)
                         for source_id in group['source_members']:
                             if source_id not in solo:
                                 self.media_item(mapping[source_id]).get('source', {}).pop('organizer_pending', None)
@@ -4815,6 +4945,10 @@ class LibraryStore:
                             item['in_review']=False;item['in_purgatory']=False;item['set_added_at']=now_iso()
                         if item.get('source',{}).get('organizer_pending'):item['source'].pop('organizer_pending',None)
                     links[group['id']]=sid
+                    order_groups.append(target)
+                if order_groups:
+                    incoming = {mid:catalog[ident] for ident,mid in mapping.items() if ident in catalog}
+                    self.original_posts.order_sets(order_groups, incoming)
                 individual_results={};review_moves=[]
                 for ident,options in solo.items():
                     mid=mapping[ident];item=self.media_item(mid) or pending_by_id.get(mid)
@@ -7657,6 +7791,8 @@ class LibraryStore:
             previous = set(regular['media_ids'])
             members = [mid for mid in members if mid not in previous]
             regular['media_ids'] = regular['media_ids'] + members
+            if held.get('organizer_member_order') and members:
+                self.original_posts.order_sets([regular])
         else:
             regular = {key:value for key,value in held.items() if key not in ('review_revision','under_review')}
             self.data['sets'].append(regular)

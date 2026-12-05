@@ -129,6 +129,60 @@ class ReviewSetTests(unittest.TestCase):
             self.store.organizer_import({'token': preview['token'], 'id': row['id']})
         return self.store.organizer_apply({'token': preview['token']})
 
+    def test_post_order_import_and_automatic_recovery_from_saved_receipts(self):
+        # The highest-coverage post overlaps the second. Names deliberately
+        # disagree with download positions and the picks span both posts.
+        picks = ['unknown-b', 'e', 'b', 'd', 'a', 'unknown-a', 'c']
+        request = self.organizer_draft(picks)
+        draft = request['draft']
+        catalog = draft['source_catalog']
+        for pid, names in [('12', 'cba'), ('13', 'ed'), ('13', 'b')]:
+            for n, name in enumerate(names, 1):
+                catalog[name].setdefault('origins', []).append(dict(
+                    key='forum:smg:' + pid, kind='forum', path=catalog[name]['path'],
+                    position=[n + (5 if names == 'b' else 0)]))
+        # Four distinct members make post 12 win regardless of click order.
+        catalog['d']['origins'].append(dict(key='forum:smg:12', kind='forum', path=catalog['d']['path'], position=[2, 1]))
+        group = dict(id='shoot', saved=True, name='Shoot', members=picks)
+        draft['sets'] = [group]
+        self.transfer_organizer(request)
+        target = self.store.data['sets'][0]
+        by_name = {m['original_name'].split('.')[0]: m['id'] for m in self.store.data['media']}
+        expected = [by_name[k] for k in ['c', 'b', 'd', 'a', 'e', 'unknown-b', 'unknown-a']]
+        self.assertEqual(target['media_ids'], expected)
+        sid = target['id']
+        before = target['updated_at']
+        # Simulate an older imported Set and older Library media with no inline origins.
+        target.pop('organizer_member_order')
+        target['media_ids'] = [by_name[k] for k in picks]
+        for item in self.store.data['media']:
+            item['source'] = {}
+        self.store.save()
+        self.store._thumbnail_queue.join()
+        self.store = type(self.store)(self.store.root)
+        repaired = self.store.set_item(sid)
+        self.assertEqual((repaired['media_ids'], repaired['updated_at']), (expected, before))
+        self.assertEqual(repaired['organizer_member_order'], 'post-v1')
+        self.assertFalse(self.store._recover_organizer_order())
+
+    def test_held_post_order_and_explicit_library_order(self):
+        request = self.organizer_draft(['slide_10', 'slide_2', 'slide_1'])
+        draft = request['draft']
+        for record in draft['source_catalog'].values():
+            record['origins'] = [dict(key='instagram:user:carousel', kind='instagram', path=record['path'])]
+        draft['sets'] = [dict(id='held', saved=True, under_review=True, name='Carousel',
+                              members=list(draft['source_catalog']), cover_source='manual', cover_media_id='slide_10')]
+        response = self.transfer_organizer(request)
+        held = self.store.review_set_item(response['review_mapping']['held'])
+        names = [self.store.media_item(mid)['original_name'] for mid in held['media_ids']]
+        self.assertEqual(names, ['slide_1.png', 'slide_2.png', 'slide_10.png'])
+        self.assertEqual(held['cover_media_id'], held['media_ids'][-1])
+        held.pop('organizer_member_order')
+        held['media_ids'].reverse()
+        held['manual_order'] = True
+        self.assertFalse(self.store._recover_organizer_order())
+        self.assertEqual(held['cover_media_id'], held['media_ids'][0])
+
     def test_organizer_transfers_review_shoots_with_regular_and_main_imports(self):
         owner = self.character['id']
         self.store.create_set(owner, 'Winter Shoot', [])

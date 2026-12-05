@@ -135,8 +135,12 @@ for (const [person,ownerId] of [['Alice','744a53a2ad5b4aa59696ea97e7c645f4'],['M
       assert.deepEqual(set.media_ids,saved);
       // With automatic order the explicitly pinned thumbnail leads, even when marked.
       set.manual_order=false;
+      set.organizer_member_order='post-v1';
       await f.root.naiOpenGroup(set.id);
       assert.equal(ids()[0],'pin');
+      set.cover_source='auto';
+      await f.root.naiOpenGroup(set.id);
+      assert.equal(ids()[0],'tiny');
       assert.deepEqual(f.errors,[]);
     } finally { f.dom.window.close(); }
   });

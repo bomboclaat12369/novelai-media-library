@@ -351,7 +351,8 @@
       return m && m.character_id === set.character_id && (set.id===RECENT_SET_ID || !m.in_review);
     });
     const cover = ids.indexOf(set?.cover_media_id);
-    if (cover > 0 && !set.manual_order && !arranging) ids.unshift(ids.splice(cover, 1)[0]);
+    const pinCover = set?.organizer_member_order !== 'post-v1' || set.cover_source === 'manual';
+    if (cover > 0 && pinCover && !set.manual_order && !arranging) ids.unshift(ids.splice(cover, 1)[0]);
     return ids;
   }
 

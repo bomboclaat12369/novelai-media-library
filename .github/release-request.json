@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "id": "edit-original-folder-and-rotate-2.9.55-retry",
+  "id": "workbench-original-post-set-order-2.9.56",
   "components": ["standalone","runtime","workbench"],
   "publish": true,
-  "workbench_notes": "Includes the Library companion for revealing originals and saving image rotation."
+  "workbench_notes": "Imported Sets follow original post order, starting with the post containing the most Set members. Previously transferred Sets are corrected automatically from saved source history."
 }

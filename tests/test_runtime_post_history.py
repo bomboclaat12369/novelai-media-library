@@ -99,6 +99,27 @@ class PostHistoryTests(unittest.TestCase):
         fresh = fixtures.RUNTIME['LibraryStore'](self.store.root)
         self.assertEqual([p['key'] for p in fresh.original_posts.view(focus['id'])['posts']], [POST])
 
+    def test_older_set_recovers_sequence_from_its_own_collection_only(self):
+        owner = self.character['id']
+        photos = [self.import_image(i) for i in range(1, 4)]
+        ids = [m['id'] for m in photos]
+        group = self.store.create_set(owner, 'Legacy import', ids[::-1])
+        self.store.data['organizer_links'] = {'fixture:' + owner: {'shoot': group['id']}}
+        observations = []
+        for collection, person, post in [(COLLECTION, owner, REPOST), ('f' * 32, 'other', POST)]:
+            observations.append(snapshot('inventory.batch', collection,
+                                         dict(collection_id=collection, config=dict(character_id=person))))
+            for n, photo in enumerate(photos, 1):
+                origin = source(post, 'old-copy.png')
+                origin['position'] = [n if person == owner else 10 - n]
+                record = dict(sha=photo['sha256'], origins=[origin])
+                observations.append(snapshot('source.catalog', collection + ':' + photo['sha256'], record))
+        self.store.tracking.ingest(observations)
+        self.store.save()
+        self.store._thumbnail_queue.join()
+        fresh = fixtures.RUNTIME['LibraryStore'](self.store.root)
+        self.assertEqual(fresh.set_item(group['id'])['media_ids'], ids)
+
     def test_exact_reimports_explicit_keeper_legacy_and_unknown_links(self):
         owner = self.character['id']
         first = self.import_image(1)
