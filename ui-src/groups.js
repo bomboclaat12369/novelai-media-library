@@ -18,6 +18,9 @@
     #naiMemberships button{font-size:11px;padding:4px 7px;max-width:100%;overflow-wrap:anywhere}
     .naiSmallIcon{width:14px;height:14px;display:inline-block;vertical-align:middle;flex-shrink:0;pointer-events:none;filter:drop-shadow(0 1px 2px #000) drop-shadow(0 0 1px #000)}
     .naiGroupBadge,.naiMainBadge,.naiVideoBadge{position:absolute;z-index:3;display:grid;place-items:center;width:16px;height:16px;padding:0;background:none;color:#eeeaff;line-height:1;pointer-events:none}
+    .naiDuoBadge{position:absolute;left:4px;bottom:4px;z-index:3;padding:2px 6px;border:1px solid #d7a7ac;border-radius:4px;background:#482537;color:#fff3f0;font:600 11px/1.2 system-ui;pointer-events:none}
+    .tile:has(.naiLibraryRank)>.naiDuoBadge,.tile:has(.naiRecentSetCaption)>.naiDuoBadge{bottom:26px}
+    .naiDuoLightFlip{position:absolute;bottom:14px;left:50%;transform:translateX(-50%);z-index:5}
     .naiGroupBadge{bottom:4px;right:4px}.naiMainBadge{top:5px;left:27px;color:#a1e1d0}.naiVideoBadge{bottom:4px;left:4px;color:#fff}
     .tile:has(> .naiGroupBadge) > .naiReplacementBadge{bottom:24px}
     .tile:has(> .naiRecentSetCaption) > .naiGroupBadge{bottom:24px}
@@ -35,9 +38,58 @@
     if(lib!==snapshot){snapshot=lib;index=new Map();for(const s of lib?.sets || [])if((s.kind||'set')==='set')for(const mid of s.media_ids || []){if(!index.has(mid))index.set(mid,[]);index.get(mid).push(s);}}
     return index.get(id)||[];
   }
+  let indexedSets, duoByPhoto=new Map();
+  function duoFor(id,lib){
+    if(!lib?.sets)return null;
+    if(indexedSets!==lib.sets){
+      indexedSets=lib.sets;duoByPhoto=new Map();
+      for(const group of lib.sets){
+        if((group.kind || 'set')!=='set' || group.in_purgatory)continue;
+        const recipes=[group.after_hours_duo,...Object.values(group.after_hours_duos || {})].filter(Boolean);
+        if(!recipes.length)continue;
+        const members=new Set(group.media_ids);
+        for(const recipe of recipes){
+          const ids=recipe.media_ids;
+          if(recipe.version!==1 || !Array.isArray(ids) || ids.length!==2 || ids[0]===ids[1] ||
+             !ids.every(mid=>members.has(mid) && !duoByPhoto.has(mid)))continue;
+          const duo={ids,owner:group.character_id};
+          ids.forEach(mid=>duoByPhoto.set(mid,duo));
+        }
+      }
+    }
+    const duo=duoByPhoto.get(id);
+    if(!duo)return null;
+    return duo.ids.every(mid=>{
+      const m=root.naiFindMedia(mid,lib);
+      return m && m.character_id===duo.owner && (m.media_type || 'image')==='image' &&
+        !m.in_review && !m.in_purgatory && !m.flagged_for_removal;
+    }) ? duo.ids : null;
+  }
+  root.naiDuoPartner=(id,lib)=>{
+    const ids=duoFor(id,lib);
+    if(!ids)return null;
+    const side=id===ids[0]?1:0;
+    return {id:ids[side],label:side?'View Duo back':'View Duo front'};
+  };
+  root.naiOrderDuos=(sorted,lib)=>{
+    const visible=new Map(sorted.map(m=>[m.id,m])), emitted=new Set(), result=[];
+    for(const m of sorted){
+      if(emitted.has(m.id))continue;
+      const pair=duoFor(m.id,lib);
+      if(pair && pair.every(id=>visible.has(id))){
+        result.push(visible.get(pair[0]),visible.get(pair[1]));
+        pair.forEach(id=>emitted.add(id));
+      }else result.push(m);
+    }
+    return result;
+  };
   root.naiPaintGroupBadge=(tile,m,lib)=>{
     const groups=memberships(m.id,lib);
     if(!groups.length)return;
+    if(duoFor(m.id,lib)){
+      const duo=document.createElement('span');
+      duo.className='naiDuoBadge';duo.textContent='Duo';tile.append(duo);
+    }
     const badge=document.createElement('span');badge.className='naiGroupBadge';badge.innerHTML=root.naiIconSvg('link');
     badge.title=groups.map(s=>`${kind(s)}: ${s.name}`).join('\n');badge.setAttribute('aria-label',badge.title);tile.appendChild(badge);
   };
@@ -46,6 +98,13 @@
     if(!panel){panel=document.createElement('div');panel.id='naiMemberships';root.getElementById('qualityInfo').after(panel);}
     panel.replaceChildren();panel.hidden=!m;
     if(!m)return;
+    const partner=root.naiDuoPartner(m.id,lib);
+    if(partner){
+      const flip=document.createElement('button');
+      flip.type='button';flip.textContent=partner.label;
+      flip.onclick=()=>root.naiOpenDuoPartner(m.id);
+      panel.append(flip);
+    }
     root.naiPostHistoryButton?.(panel,m);
     for(const s of memberships(m.id,lib)){
       const b=document.createElement('button');b.innerHTML=root.naiIconSvg('link');b.append(document.createTextNode(` ${kind(s)}: ${s.name}`));b.dataset.groupId=s.id;

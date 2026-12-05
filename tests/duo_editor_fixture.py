@@ -62,13 +62,19 @@ def seed(store, preview_dir=None):
         store._thumbnail_worker.join()
 
 
-def exercise(directory, runtime_path, html_path, browser, preview_dir=None, battles=False):
+def exercise(directory, runtime_path, html_path, browser, preview_dir=None, battles=False, browsing=False):
     directory.mkdir(parents=True, exist_ok=True)
     if any(directory.iterdir()):
         raise ValueError('Choose an empty directory for the Duo fixture.')
     runtime = runpy.run_path(str(runtime_path))
     store = runtime['LibraryStore'](directory)
     seed(store, preview_dir)
+    if browsing:
+        group = store.data['sets'][0]
+        ids = group['media_ids']
+        store.set_duo(group['id'], {'expected':None, 'duo':{'version':1,'media_ids':[ids[2],ids[0]]}})
+        partner = next(mid for mid in ids[3:] if store.media_item(mid).get('in_all'))
+        store.set_duo(group['id'], {'expected':None, 'duo':{'version':1,'media_ids':[ids[1],partner]}},'1'*32)
     if battles:
         for group in store.data['sets']:
             store.set_duo(group['id'], {'expected':None, 'duo':{'version':1,'media_ids':group['media_ids'][:2][::-1]}})
@@ -88,6 +94,8 @@ def exercise(directory, runtime_path, html_path, browser, preview_dir=None, batt
     worker.start()
     try:
         script = 'exercise-battle-duos.cjs' if battles else 'exercise-duo-editor.cjs'
+        if browsing:
+            script = 'exercise-library-duo-browsing.cjs'
         subprocess.run(['node', str(ROOT / 'tests' / script),
                         f'http://127.0.0.1:{server.server_port}', browser,
                         *([str(preview_dir)] if preview_dir else [])], check=True, cwd=ROOT)
@@ -96,7 +104,9 @@ def exercise(directory, runtime_path, html_path, browser, preview_dir=None, batt
         server.server_close()
         worker.join()
     after = store.public_library()
-    if battles:
+    if browsing:
+        assert before == after and original_rankings == store.battles.path.read_bytes()
+    if battles or browsing:
         assert originals == hashes()
         gc.collect()
         return
@@ -120,9 +130,10 @@ if __name__ == '__main__':
     parser.add_argument('--browser', default='msedge', help='Installed Chromium browser channel')
     parser.add_argument('--battles', action='store_true', help='Exercise saved Duos in Image Battles')
     parser.add_argument('--preview-dir', type=Path, help='Save front/back proof images beside studio-front.png and studio-back.png')
+    parser.add_argument('--browsing', action='store_true', help='Check Duo browsing in the ordinary Library')
     args = parser.parse_args()
     if args.directory:
-        exercise(args.directory.resolve(), args.runtime.resolve(), args.html.resolve(), args.browser, args.preview_dir, args.battles)
+        exercise(args.directory.resolve(), args.runtime.resolve(), args.html.resolve(), args.browser, args.preview_dir, args.battles, args.browsing)
     else:
         with tempfile.TemporaryDirectory(prefix='duo-editor-') as directory:
-            exercise(Path(directory), args.runtime.resolve(), args.html.resolve(), args.browser, args.preview_dir, args.battles)
+            exercise(Path(directory), args.runtime.resolve(), args.html.resolve(), args.browser, args.preview_dir, args.battles, args.browsing)

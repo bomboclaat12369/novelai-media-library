@@ -371,6 +371,7 @@
         return Number(!left) - Number(!right) || direction * (left - right);
       });
     }
+    if(!arranging && root.naiOrderDuos)items=root.naiOrderDuos(items,library);
     return items.map(m=>m.id);
   }
   // Preserve the order the user saw, including offscreen tiles in a virtualized Set.
