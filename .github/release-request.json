@@ -1,7 +1,6 @@
 {
   "schema": 1,
-  "id": "trio-live-leaderboard-number-2.9.51",
-  "components": ["standalone","runtime","workbench"],
-  "publish": true,
-  "workbench_notes": "Includes the Library companion update for automatic Trio leaderboard numbers."
+  "id": "create-duo-from-selected-image-2.9.52",
+  "components": ["standalone"],
+  "publish": true
 }

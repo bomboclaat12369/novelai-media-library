@@ -508,6 +508,17 @@
     }
     return controls;
   }
+  root.naiStartPhotoDuo=async(photoId,setId,isOpen,onSaved)=>{
+    await refreshLibrary();
+    if(!isOpen())return;
+    const set=root.naiDuoSetsForPhoto(photoId,library).find(group=>group.id===setId);
+    if(!set)throw Error('This photo or its partner is no longer available for a Duo in this Set.');
+    const slot=set.after_hours_duo ? crypto.randomUUID().replaceAll('-','') : null;
+    root.naiEditSetDuo(set,library,gmRequest,async()=>{
+      onSaved();
+      await applySetChanges();
+    },slot,photoId);
+  };
   async function editSetDetails(id,focusCategories=false){
     if(root.naiViewerOnly)return;
     try{await refreshLibrary();}catch(e){alert(e.message);return;}

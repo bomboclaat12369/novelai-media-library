@@ -528,7 +528,16 @@
   };
 
 
-  root.naiEditSetDuo = function(group, library, request, onSave, slot=null) {
+  root.naiDuoSetsForPhoto = function(id, library) {
+    return (library.sets || []).filter(group => {
+      if ((group.kind || 'set') !== 'set' || group.in_purgatory || !group.media_ids?.includes(id)) return false;
+      const photos = setPhotos(group, library, group.media_ids);
+      removeReservedPhotos(photos, library);
+      return photos.has(id) && photos.size >= 2;
+    });
+  };
+
+  root.naiEditSetDuo = function(group, library, request, onSave, slot=null, frontId=null) {
     const owner = library.characters.find(character => character.id === group.character_id);
     if (!owner || (group.kind || 'set') !== 'set' || root.naiViewerOnly) return;
     const expected = (slot ? group.after_hours_duos?.[slot] : group.after_hours_duo) ?? null;
@@ -540,8 +549,8 @@
     }
     const photos = setPhotos(group, library, root.naiCardPickerOrder(group));
     removeReservedPhotos(photos,library,group.id,'duo',slot);
-    const ids = sides.map((_, i) => expected?.media_ids?.[i] || null);
-    let side = 0;
+    const ids = sides.map((_, i) => expected?.media_ids?.[i] || (i === 0 ? frontId : null));
+    let side = frontId ? 1 : 0;
     const faces = faceSlots(sides, i => { side = i; render(); },
       name => 'Choose ' + name.toLowerCase() + ' photo');
     const actions = make('div');
