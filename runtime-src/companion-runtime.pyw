@@ -2548,16 +2548,21 @@ class OriginalPostHistory:
                                 WHERE h.sha=? AND length(r.collection)>0''', (digest,)):
                             if owners.get((store, collection)) == {item['character_id']}:
                                 self.collect_order(posts, json.loads(raw))
+        changed = False
         for group in groups:
             members = group['media_ids']
+            if not any(evidence.get(mid) for mid in members):
+                continue
             ordered = self.ordered_members(members, evidence, media)
             if ordered != members:
                 group['media_ids'] = ordered
+                changed = True
                 if group.get('under_review'):
                     group['review_revision'] = uuid.uuid4().hex
-            group['organizer_member_order'] = ('post-v1' if any(evidence.get(mid) for mid in members)
-                                              else 'unrecorded-v1')
-        return True
+            if group.get('organizer_member_order') != 'post-v1':
+                group['organizer_member_order'] = 'post-v1'
+                changed = True
+        return changed
 
     def view(self, mid, requested=None, offset=None):
         import sqlite3
