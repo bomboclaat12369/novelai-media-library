@@ -16,6 +16,18 @@ from PIL import Image
 
 REPO = Path(__file__).resolve().parents[2]
 
+def published_library(manifest):
+    # The installed interface tracks the public manifest. A parallel Library source
+    # release can already name its next version before that payload has been built.
+    filename = f"standalone-{manifest['standalone_version']}.html"
+    assert manifest["standalone_url"].endswith("/payload/" + filename)
+    body = (REPO / "payload" / filename).read_bytes()
+    if hashlib.sha256(body).hexdigest() != manifest["standalone_sha256"]:
+        body = body.replace(b"\r\n", b"\n")  # Windows checkout of Git text.
+    if hashlib.sha256(body).hexdigest() != manifest["standalone_sha256"]:
+        raise ValueError("The installed Library fixture differs from the published manifest.")
+    return body
+
 def prepare(root, source, isolated_ports=False):
     root.mkdir(parents=True, exist_ok=False)
     # A browser from an earlier packaged-shortcut test can reconnect to its
@@ -48,8 +60,8 @@ def prepare(root, source, isolated_ports=False):
             item, _ = store.import_bytes(data.getvalue(), f"{owner_index}-{index}.png", owner, [], {}, "image/png")
             item["in_all"] = True
     store.save()
-    config = json.loads((REPO / "release-standalone.json").read_text())
-    body = (REPO / "payload" / f"standalone-{config['version']}.html").read_bytes()
+    manifest = json.loads((REPO / "manifest.json").read_text())
+    body = published_library(manifest)
     cache = media / ".ui-cache"
     cache.mkdir(exist_ok=True)
     (cache / "standalone.json").write_text(json.dumps({"sha256": hashlib.sha256(body).hexdigest(),
@@ -58,7 +70,6 @@ def prepare(root, source, isolated_ports=False):
     (companion / ".runtime").mkdir(parents=True)
     shutil.copy(REPO / "companion.pyw", companion)
     shutil.copy(REPO / "runtime-src/companion-runtime.pyw", companion / ".runtime")
-    manifest = json.loads((REPO / "manifest.json").read_text())
     (companion / ".runtime/version.txt").write_text(manifest["runtime_version"])
 
     shutil.copytree(REPO / "runtime-src", root / "runtime-src")
@@ -128,9 +139,10 @@ Handler = SuiteTestHandler
         next_runtime = (companion / ".runtime/companion-runtime.pyw").read_bytes() + b"\n# Updated suite fixture\n"
         (root/"fixture-runtime.b64").write_bytes(base64.b64encode(next_runtime))
         test_manifest = {**manifest, "runtime_version":"9.9.1", "runtime_sha256":hashlib.sha256(next_runtime).hexdigest(),
-                         "runtime_parts":[runtime_part], "standalone_sha256":hashlib.sha256(body).hexdigest()}
+                         "runtime_parts":[runtime_part]}
         (root/"fixture-library-feed.json").write_text(json.dumps(test_manifest))
-        html_path = REPO / "payload" / f"standalone-{config['version']}.html"
+        html_path = root / "fixture-installed-library.html"
+        html_path.write_bytes(body)
         (companion/".venv/Lib/site-packages/sitecustomize.py").write_text(
             "import urllib.request\nfrom pathlib import Path\n_original = urllib.request.urlopen\n"
             "def _fixture(req, *args, **kwargs):\n"
