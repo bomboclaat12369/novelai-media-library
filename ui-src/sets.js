@@ -62,7 +62,7 @@
   function counts(s){const {images,videos}=collectionStats(s);return `${images} images · ${videos} videos`;}
 
   const ALICE_CHARACTER_ID = '744a53a2ad5b4aa59696ea97e7c645f4';
-  let aliceSetSort = 'pixels-desc';
+  let aliceSetSort = 'set-order';
   let openSetId = null;
   function usesAliceSetSort(set) {
     return set?.character_id === ALICE_CHARACTER_ID && set.id !== RECENT_SET_ID;
@@ -355,6 +355,24 @@
     return ids;
   }
 
+  function replacementPhotosLast(items, set) {
+    const pinnedId = set.cover_source === 'manual' ? set.cover_media_id : null;
+    const moveLast = m => m && m.needs_replacement && (m.media_type || 'image') === 'image'
+      && m.id !== pinnedId && !isInMain(m);
+    const normal = [], replacements = [];
+    for (const item of items) {
+      if (moveLast(item)) {
+        const partner = root.naiDuoPartner?.(item.id, library);
+        if (!partner || moveLast(mediaById(partner.id))) {
+          replacements.push(item);
+          continue;
+        }
+      }
+      normal.push(item);
+    }
+    return normal.concat(replacements);
+  }
+
   function visibleSetIds(set){
     const q=String(searchInput.value || '').trim().toLowerCase();
     let items=availableSetIds(set).map(mediaById);
@@ -371,7 +389,10 @@
         return Number(!left) - Number(!right) || direction * (left - right);
       });
     }
-    if(!arranging && root.naiOrderDuos)items=root.naiOrderDuos(items,library);
+    if(!arranging){
+      if(root.naiOrderDuos)items=root.naiOrderDuos(items,library);
+      if(set && set.id!==RECENT_SET_ID)items=replacementPhotosLast(items,set);
+    }
     return items.map(m=>m.id);
   }
   // Preserve the order the user saw, including offscreen tiles in a virtualized Set.
@@ -1033,8 +1054,8 @@
     if (usesAliceSetSort(set)) {
       const sort = document.createElement('select');
       sort.setAttribute('aria-label','Sort media in this Set');
-      sort.append(new Option('Pixel count - highest first','pixels-desc'),
-        new Option('Pixel count - lowest first','pixels-asc'), new Option('Set order','set-order'));
+      sort.append(new Option('Set order','set-order'), new Option('Pixel count - highest first','pixels-desc'),
+        new Option('Pixel count - lowest first','pixels-asc'));
       sort.value = arranging ? 'set-order' : aliceSetSort;
       sort.disabled = arranging;
       sort.onchange = () => { aliceSetSort = sort.value; renderOpenSet(); };
@@ -1191,7 +1212,7 @@
       searchScope,
     };
     arranging=false;
-    aliceSetSort='pixels-desc';
+    aliceSetSort='set-order';
     openSetId = setId;
     setsView = false;defaultMediaSearch();
 

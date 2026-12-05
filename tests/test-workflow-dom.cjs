@@ -91,38 +91,53 @@ test('Set Purgatory is separate from normal sets and restores the same set',asyn
  }finally{f.dom.window.close()}
 });
 
-test('Alice Sets open highest resolution first and keep manual arrangement separate', async () => {
-  const alice = '744a53a2ad5b4aa59696ea97e7c645f4';
-  const f = await fixture();
-  try {
-    f.library.characters.push({id:alice,name:'Alice',categories:[]});
-    const saved = ['small','unknown','large','medium'];
-    for (const [i,id] of saved.entries()) {
-      f.library.media.push({...image,id,original_name:id,character_id:alice,width:[100,0,900,400][i],height:400});
-    }
-    f.library.sets.push({id:'alice-set',character_id:alice,name:'Test Set',media_ids:[...saved],cover_media_id:'small',manual_order:true});
-    f.root.getElementById('refreshBtn').click();
-    const owner = f.root.getElementById('characterSelect');
-    await waitFor(()=>[...owner.options].some(o=>o.value===alice),f.errors);
-    owner.value=alice;
-    owner.dispatchEvent(new f.w.Event('change',{bubbles:true}));
-    await f.root.naiOpenGroup('alice-set');
-    const ids = () => Array.from(f.root.naiViewerCollectionIds());
-    const sort = () => f.root.querySelector('[aria-label="Sort media in this Set"]');
-    assert.deepEqual(ids(),['large','medium','small','unknown']);
-    assert.equal(sort().value,'pixels-desc');
-    const tiles = () => Array.from(f.root.querySelectorAll('#grid .tile[data-id]'), tile => tile.dataset.id);
-    await waitFor(()=>tiles().length===saved.length,f.errors);
-    assert.deepEqual(tiles(),ids());
-    sort().value='pixels-asc';
-    sort().dispatchEvent(new f.w.Event('change',{bubbles:true}));
-    assert.deepEqual(ids(),['small','medium','large','unknown']);
-    f.root.querySelector('#naiArrangeSet').click();
-    assert.deepEqual(ids(),saved);
-    assert.equal(sort().disabled,true);
-    await f.root.naiOpenGroup('alice-set');
-    assert.deepEqual(ids(),['large','medium','small','unknown']);
-    assert.deepEqual(f.library.sets[0].media_ids,saved);
-    assert.deepEqual(f.errors,[]);
-  } finally { f.dom.window.close(); }
-});
+for (const [person,ownerId] of [['Alice','744a53a2ad5b4aa59696ea97e7c645f4'],['Mara','mara']]) {
+  test(person+' Sets keep saved order with replacement-only photos and Duos last', async () => {
+    const f=await fixture();
+    try {
+      const saved=['r2','tiny','mixedBack','main','r1','bothBack','pin','mixedFront','bothFront','large','protectedBack','protectedMain'];
+      const marked=new Set(['r2','mixedBack','main','r1','bothBack','pin','bothFront','protectedBack','protectedMain']);
+      const initial=['tiny','mixedFront','mixedBack','main','pin','large','protectedMain','protectedBack','r2','r1','bothFront','bothBack'];
+      f.library.characters.push({id:ownerId,name:person,categories:[]});
+      for(const [i,id] of saved.entries()){
+        f.library.media.push({...image,id,original_name:id,character_id:ownerId,width:100+i,height:200,
+          in_all:['main','protectedMain'].includes(id),needs_replacement:marked.has(id)});
+      }
+      const duo=(front,back)=>({version:1,media_ids:[front,back]});
+      const set={id:'test-set',character_id:ownerId,name:'Set',media_ids:[...saved],cover_media_id:'pin',
+        cover_source:'manual',manual_order:true,after_hours_duo:duo('mixedFront','mixedBack'),
+        after_hours_duos:{a:duo('bothFront','bothBack'),b:duo('protectedMain','protectedBack')}};
+      f.library.sets.push(set);
+      f.root.getElementById('refreshBtn').click();
+      const owner=f.root.getElementById('characterSelect');
+      await waitFor(()=>[...owner.options].some(o=>o.value===ownerId),f.errors);
+      owner.value=ownerId;owner.dispatchEvent(new f.w.Event('change',{bubbles:true}));
+      await f.root.naiOpenGroup(set.id);
+      const ids=()=>Array.from(f.root.naiViewerCollectionIds());
+      const tiles=()=>Array.from(f.root.querySelectorAll('#grid .tile[data-id]'),tile=>tile.dataset.id);
+      const sort=()=>f.root.querySelector('[aria-label="Sort media in this Set"]');
+      assert.deepEqual(ids(),initial);
+      await waitFor(()=>tiles().length>0,f.errors);
+      assert.deepEqual(tiles(),initial.slice(0,tiles().length));
+      if(person==='Alice'){
+        assert.equal(sort().value,'set-order');
+        sort().value='pixels-desc';sort().dispatchEvent(new f.w.Event('change',{bubbles:true}));
+        assert.deepEqual(ids().slice(-4),['bothFront','bothBack','r1','r2']);
+        assert(ids().indexOf('large')<ids().indexOf('tiny'));
+      }else assert.equal(sort(),null);
+      f.root.getElementById('naiArrangeSet').click();
+      assert.deepEqual(ids(),saved);
+      await f.root.naiOpenGroup(set.id);
+      assert.deepEqual(ids(),initial);
+      const r2=f.library.media.find(m=>m.id==='r2');
+      f.root.naiApplyMediaUpdate({...r2,needs_replacement:false});
+      assert.deepEqual(ids(),['r2',...initial.filter(id=>id!=='r2')]);
+      assert.deepEqual(set.media_ids,saved);
+      // With automatic order the explicitly pinned thumbnail leads, even when marked.
+      set.manual_order=false;
+      await f.root.naiOpenGroup(set.id);
+      assert.equal(ids()[0],'pin');
+      assert.deepEqual(f.errors,[]);
+    } finally { f.dom.window.close(); }
+  });
+}
