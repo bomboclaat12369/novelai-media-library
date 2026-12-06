@@ -155,13 +155,19 @@ def verify_writing(page, address, root, section):
     expect(pending).to_be_visible()
     pending.get_by_role("button",name="Keep",exact=True).click()
     expect(editor.last).to_have_value(inserted * 2 + " The bell sounded later.")
-    frame.locator("#menu").click()
-    frame.locator("#files").click()
-    with page.expect_download() as download:
-        frame.locator("#export").click()
-    assert Path(download.value.path()).read_text(encoding="utf-8") == "Morning." + inserted * 2 + " The bell sounded later."
-    frame.locator("#files-dialog [data-close]").click()
-    expect(box).to_have_value("Show the empty platform.")
+    # Edge exposes its downloads flyout as another target in the main profile.
+    # Check the persisted instruction and export together after a fresh reopen.
+    with page.context.browser.new_context() as check:
+        restored = check.new_page()
+        restored.goto(address)
+        manuscript = restored.frame_locator('iframe[name="suite-Writing"]')
+        expect(manuscript.get_by_role("textbox", name="Instruct Block")).to_have_value("Show the empty platform.")
+        manuscript.locator("#menu").click()
+        manuscript.locator("#files").click()
+        with restored.expect_download() as download:
+            manuscript.locator("#export").click()
+        assert Path(download.value.path()).read_text(encoding="utf-8") == "Morning." + inserted * 2 + " The bell sounded later."
+    assert page.context.pages == [page], [p.url for p in page.context.pages]
     print("Verified Instruct, cursor insertion, Retry, Undo, Redo, cursor-aware chat, inline review and clean export.", flush=True)
     print("Verified the Suite Mode menu, Reader, protected setup, chat bridge, live draft delivery while editing, stale draft, Keep, TXT export and reopen.", flush=True)
 
