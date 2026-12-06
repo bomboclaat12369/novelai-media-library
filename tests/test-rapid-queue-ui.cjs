@@ -81,7 +81,7 @@ const payload=config.parts.map(p=>fs.readFileSync(path.join(dir,p),'utf8')).join
   await page.waitForFunction(()=>!document.getElementById('nai-media-host').shadowRoot.getElementById('naiArrangeSet').disabled);
   assert.deepEqual((await api('library')).sets.find(s=>s.id===blue.id).media_ids,[original[1],original[0]]);
   await page.locator('#naiArrangeSet').click();assert.equal(await page.locator('#grid .tile[draggable="true"]').count(),0);
-  await page.locator('#naiFindMissingMembers').click();await page.getByText('Find missing Set images',{exact:true}).waitFor();assert.match(await page.locator('.naiScanWrap').innerText(),/all searchable images in this Set/);await page.locator('.naiScanWrap button').filter({hasText:'Close'}).click();
+  await page.locator('#naiSetMore').click();await page.locator('#naiFindMissingMembers').click();await page.getByText('Find missing Set images',{exact:true}).waitFor();assert.match(await page.locator('.naiScanWrap').innerText(),/all searchable images in this Set/);await page.locator('.naiScanWrap button').filter({hasText:'Close'}).click();
   await page.locator('#search').fill('Ocean outfit');await page.locator('.naiSetTile').waitFor();assert.equal(await page.locator('.naiSetTile').count(),1);
   // Category ordering is saved within Edit Media.
   const category=await api('categories',{character_id:fixture.character,name:'Bikini '+standalone,media_type:'image'});

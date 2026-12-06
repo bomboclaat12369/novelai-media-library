@@ -629,11 +629,6 @@
   reload(true);
  };
 
- const libraryToolbar=root.getElementById('addMediaBtn')?.parentNode;
- if(libraryToolbar){
-  const open=el('button','','Review card crops');open.type='button';
-  open.onclick=()=>cards.reviewCrops(root.getElementById('characterSelect')?.value);libraryToolbar.append(open);
- }
  let saveQueue=Promise.resolve();
  cards.debugPanel=function(entry,owner,kind,onSaved,rows){
   const panel=el('section','naiCardDebugPanel'),mid=entry.preview_id||entry.captain_id||entry.images[0],names=new Map(cards.editionNamesFor(owner)),owned=new Set(entry.edition_settings?.traits||[]),automatic=new Set(entry.automatic_editions||[]),frame=frameFor(owner,mid);

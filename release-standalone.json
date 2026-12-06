@@ -48,8 +48,8 @@
     "payload/userscript-2.9.48.editions.txt",
     "payload/userscript-2.9.20.base-layout.txt",
     "payload/userscript-2.9.37.encore.txt",
-    "payload/userscript-2.9.49.card-debug.txt",
-    "payload/userscript-2.9.51.battles.txt",
+    "payload/userscript-2.9.57.card-debug.txt",
+    "payload/userscript-2.9.57.battles.txt",
     "payload/userscript-2.9.12.profiles.txt",
     "payload/userscript-2.8.93.viewer-layout.txt",
     "payload/userscript-2.9.9.presentation.txt",
@@ -57,11 +57,12 @@
     "payload/userscript-2.9.12.search-clear.txt",
     "ui-src/video-workflow-library.js",
     "payload/userscript-2.9.24.missing-files.txt",
-    "payload/userscript-2.9.48.project-tools.txt",
+    "payload/userscript-2.9.57.project-tools.txt",
+    "ui-src/library-controls.js",
     "payload/userscript-2.8.3.transport-end.txt"
   ],
-  "release_build": 210,
-  "version": "2.9.56",
+  "release_build": 211,
+  "version": "2.9.57",
   "title_artwork": {
     "team_captain": "assets/cards/captain-royal-ink.webp",
     "former_number_one": "assets/cards/former-number-one-legacy-gold.webp"
@@ -71,10 +72,10 @@
   "minify_javascript": true,
   "module_sources": {
     "payload/userscript-2.9.37.encore.txt": "ui-src/encore-card.js",
-    "payload/userscript-2.9.48.project-tools.txt": "ui-src/project-tools.js",
     "payload/userscript-2.9.24.missing-files.txt": "duplicate-review/missing-files.js",
-    "payload/userscript-2.9.49.card-debug.txt": "ui-src/card-debug.js",
-    "payload/userscript-2.9.51.battles.txt": "ui-src/battles.js"
+    "payload/userscript-2.9.57.card-debug.txt": "ui-src/card-debug.js",
+    "payload/userscript-2.9.57.battles.txt": "ui-src/battles.js",
+    "payload/userscript-2.9.57.project-tools.txt": "ui-src/project-tools.js"
   },
   "trio_layout": "assets/cards/trio/three-card-monte/layout.json"
 }

@@ -644,12 +644,12 @@
   root.naiPersistRapidChoices=()=>{clearTimeout(queueStateTimer);queueStateTimer=setTimeout(()=>persistQueueState().catch(e=>{const el=modalRoot.querySelector('#naiRapidStatus');if(el){el.textContent='Could not save queue choices: '+e.message;el.setAttribute('role','alert');}}),250);};
   function resumeButton(){
     let button=root.getElementById('naiResumeRapid');if(button)return button;
-    button=document.createElement('button');button.id='naiResumeRapid';button.textContent='Resume Rapid Review';
+    button=document.createElement('button');button.id='naiResumeRapid';button.textContent='Resume Rapid Review';button.disabled=true;
     root.getElementById('randomBtn')?.before(button);button.onclick=()=>resumeRapid().catch(e=>alert(e.message));return button;
   }
   async function updateResumeButton(){
     const button=resumeButton(),owner=currentCharacterId();button.hidden=!owner||owner.startsWith('__');if(button.hidden)return;
-    try{const queue=await gmRequest({path:'/api/rapid-review?character_id='+encodeURIComponent(owner)});button.textContent=`Resume Rapid Review · ${queue.items.length}`;button.disabled=!queue.items.length;}
+    try{const queue=await gmRequest({path:'/api/rapid-review?character_id='+encodeURIComponent(owner)});button.textContent=`Resume Rapid Review · ${queue.items.length}`;button.disabled=!queue.items.length;button.hidden=!queue.items.length;}
     catch(_){button.hidden=true;}
   }
   async function resumeRapid(){

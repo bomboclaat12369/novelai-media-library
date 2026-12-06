@@ -8,9 +8,43 @@ const {fixture,waitFor,delay}=require('./ui-fixture.cjs');
 const click=(root,text)=>{const b=[...root.querySelectorAll('button')].find(b=>b.textContent===text);assert.ok(b,'Missing '+text);b.click();return b};
 const image={id:'photo',character_id:'character',media_type:'image',original_name:'Original.png',categories:[],in_all:true};
 
+test('Library keeps Set views visible and puts only the two image flags after Purgatory',async()=>{
+ const f=await fixture({media:[{...image,needs_replacement:true}]});
+ try{
+  const {root}=f,find=id=>root.getElementById(id);
+  const flags=()=>[...find('naiFlagViewsPanel').querySelectorAll('button')];
+  assert.equal(root.querySelector('#categories [data-cat=purgatory]').nextElementSibling,find('naiFlagViews'));
+  assert.deepEqual(flags().map(b=>b.dataset.cat),['needs_replacement','flagged_removal']);
+  for(const id of ['naiSetPurgatoryCat','naiSetsUnderReview','naiSetsCat'])assert.equal(find(id).parentNode,find('categories'));
+  assert.equal(find('naiThumbColumns').closest('.naiLibPopup'),find('naiLibViewPanel'));
+  assert.equal(find('naiRankBadges').closest('.naiLibPopup'),find('naiLibViewPanel'));
+  assert.equal(find('naiManageSetsBtn').closest('.naiLibPopup'),find('naiLibToolsPanel'));
+  assert.equal(find('naiResumeRapid').hidden,true);
+  flags()[0].click();
+  await waitFor(()=>find('naiFlagViews')?.classList.contains('active'),f.errors);
+  assert.match(find('naiFlagViews').getAttribute('aria-label'),/Needs replacement 1/);
+  find('videosModeBtn').click();
+  await waitFor(()=>find('naiFlagViews')?.classList.contains('hidden'),f.errors);
+  find('imagesModeBtn').click();
+  await waitFor(()=>find('naiFlagViews')?.classList.contains('hidden')===false,f.errors);
+  await delay(100);
+  assert.equal(flags().length,2);
+  assert.deepEqual(f.errors,[]);
+ }finally{f.dom.window.close()}
+});
+
 test('Studio is reachable, uses originals and production cards, and leaves saved metadata alone',async()=>{
  const originals=[];const f=await fixture({media:[{...image}],configure:w=>{const canvases=new WeakMap();w.HTMLCanvasElement.prototype.getContext=function(){let c=canvases.get(this);if(!c){c=createCanvas(this.width,this.height);canvases.set(this,c)}c.width=this.width;c.height=this.height;return c.getContext('2d')};const normal=w.GM_xmlhttpRequest;w.GM_xmlhttpRequest=o=>{if(o.url.includes('/original'))originals.push(o.url);return normal(o)}}});
- try{click(f.root,'Card Studio');await waitFor(()=>f.root.querySelectorAll('.naiWorkflowPanel article').length===14,f.errors);
+ try{
+ assert.doesNotMatch(f.root.querySelector('.right .toolbar').textContent,/Collection HQ|Card Studio|Review card crops/);
+ const request=f.root.naiOutfitRequest;
+ f.root.naiOutfitRequest=(path,...args)=>path==='/api/battles/cards'
+   ? Promise.resolve({entries:[],kind:'images',revision:'fixture',votes:0,scope_count:0,session:{available:false,mode:'rank',done:0,limit:0}})
+   : request(path,...args);
+ click(f.root,'Battles');
+ const battle=f.root.querySelector('.naiBattleWrap');
+ await waitFor(()=>[...battle.querySelectorAll('button')].some(b=>b.textContent==='Card Studio'&&!b.disabled),f.errors);
+ click(battle,'Card Studio');await waitFor(()=>f.root.querySelectorAll('.naiWorkflowPanel article').length===14,f.errors);
  const panel=f.root.querySelector('.naiWorkflowPanel');assert.ok(originals.some(p=>p.includes('/photo/original')));
  assert.ok([...panel.querySelectorAll('article img.naiFramedSource')].every(i=>i.src.startsWith('blob:')));
  const size=panel.querySelector('select[aria-label="Size"]');size.value='700';size.dispatchEvent(new f.w.Event('change'));await delay(30);

@@ -71,6 +71,7 @@
     const refresh=button('Refresh',()=>load(false)),undo=button('Undo last vote',()=>act('undo'));undo.id='naiBattleUndo';const movementButton=button('Recent movement',()=>{view='board';galleryOrder='movement';paint()});const stopFocus=button('End focus',()=>act('resume'));stopFocus.hidden=true;tools.append(start,stopFocus,boardButton,arrivalsButton,placementsButton,movementButton,trophiesButton,undo,refresh,button('Collection HQ',()=>{wrap.inert=true;root.naiCards.openHQ(owner,{onClose:()=>{wrap.inert=false},onLaunch:dismiss}).catch(e=>{wrap.inert=false;error.textContent=e.message})}));
     const note=make('p','naiBattleNote'),status=make('div','naiBattleStatus'),error=make('div','naiBattleError'),arena=make('div','naiBattleArena'),board=make('div','naiBattleBoard'),actions=make('div','naiBattleActions');error.setAttribute('role','alert');status.setAttribute('role','status');arena.tabIndex=-1;
     const tie=button('Tie [T]',()=>vote('tie')),skip=button('Skip [S]',()=>vote('skip'));actions.append(tie,skip);
+    if(root.naiCardStudio)tools.append(button('Card Studio',()=>root.naiCardStudio().catch(e=>{error.textContent=e.message})));
     wrap.append(head,tools,note,status,error,arena,board,actions);root.append(wrap);
     let voteReceiptTimer=0;let captainMessage='',lastResult='',state=null,view='battle',pending=false,closed=false,serial=0,light=null;
     let galleryFeed='all',seenTimer=0;const seenQueue=new Map();

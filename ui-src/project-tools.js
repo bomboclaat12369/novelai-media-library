@@ -28,7 +28,13 @@
   let mid=entry?.preview_id||entry?.captain_id||entry?.images?.[0]||root.naiSlotMediaIds?.()[0]||media[0].id;
   if(!media.some(m=>m.id===mid))mid=media[0].id;
   owner=owner||media.find(m=>m.id===mid).character_id;await cards.load(owner);
-  const {panel,status,cleanup}=dialog('Card Studio');panel.style.width='min(1450px,96vw)';
+  const {wrap,panel,status,cleanup}=dialog('Card Studio');wrap.style.zIndex='2147483647';
+  const battle=root.querySelector('.naiBattleWrap');
+  if(battle && !battle.inert){
+    const prior=root.activeElement;battle.inert=true;
+    cleanup.push(()=>{battle.inert=false;if(prior?.isConnected)prior.focus()});
+    panel.querySelector('button').focus();
+  }panel.style.width='min(1450px,96vw)';
   let photoUrl=null,photoId=null;
   cleanup.push(()=>{serial++;if(photoUrl)URL.revokeObjectURL(photoUrl);photoUrl=null});
   panel.append(make('p','Previewing release '+document.documentElement.dataset.naiMediaPayloadVersion+' with the library’s current artwork and saved positioning. Preview controls do not edit cards.'));
@@ -60,5 +66,9 @@
  root.naiCardStudio=studio;
  if(root.naiCards?.debugPanel){const original=root.naiCards.debugPanel;root.naiCards.debugPanel=function(entry,owner,kind,onSaved,rows){const panel=original(entry,owner,kind,onSaved,rows);panel.append(button('Open in Card Studio',()=>studio(entry,rows,owner).catch(e=>alert(e.message))));return panel}}
  const toolbar=root.getElementById('addMediaBtn')?.parentNode;
- if(toolbar){toolbar.append(button('Card Studio',()=>studio().catch(e=>alert(e.message))),button('Project tools',()=>systemTools().catch(e=>alert(e.message))))}
+ if(toolbar){
+   const tools=button('Project tools',()=>systemTools().catch(e=>alert(e.message)));
+   tools.id='naiProjectTools';toolbar.append(tools);
+   if(!root.getElementById('naiBattlesBtn'))toolbar.append(button('Card Studio',()=>studio().catch(e=>alert(e.message))));
+ }
 })();

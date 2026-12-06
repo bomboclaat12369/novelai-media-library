@@ -59,7 +59,7 @@
     for(const id of new Set(s.media_ids || [])){const m=root.naiFindMedia(id,library);if(!m || m.in_review)continue;if(m.media_type==='video')videos++;else images++;}
     return {images,videos};
   }
-  function counts(s){const {images,videos}=collectionStats(s);return `${images} images · ${videos} videos`;}
+  function counts(s){const {images,videos}=collectionStats(s);return [images&&`${images} image${images===1?'':'s'}`,videos&&`${videos} video${videos===1?'':'s'}`].filter(Boolean).join(' · ')||'Empty';}
 
   const ALICE_CHARACTER_ID = '744a53a2ad5b4aa59696ea97e7c645f4';
   let aliceSetSort = 'set-order';
@@ -975,6 +975,7 @@
     const actions=document.createElement('div');actions.className='naiSetBrowserActions';
     const action=(id,text,fn)=>{const b=document.createElement('button');b.id=id;b.textContent=text;b.onclick=fn;actions.append(b);return b;};
     action('naiCreateSet','+ New Set',()=>openSetManager());
+    if(root.naiLibraryMenu)action('naiBrowseManage','Manage Sets',()=>root.getElementById('naiManageSetsBtn')?.click());
     action('naiManageCategories','Manage categories',manageSetCategories);
     action('naiScanSets','Scan for Sets',()=>root.naiScanForSets(charSelect.value));
     action('naiSelectSets',selectingSets?'Done selecting':'Select Sets',()=>{selectingSets=!selectingSets;chosenSets.clear();renderSetsView();});
@@ -1052,6 +1053,15 @@
     `;
     const arrange=head.querySelector('#naiArrangeSet');arrange.disabled=orderSaving;arrange.onclick=()=>{arranging=!arranging;renderOpenSet();};
     head.querySelector('#naiFindMissingMembers').onclick=()=>root.naiScanForSets(set.character_id,set.id);
+    let subnav=head;
+    if(root.naiLibraryMenu){
+      head.querySelector('#naiSetCategoriesBtn').remove();
+      head.querySelector('.naiSetTitle').after(favoriteButton(set));
+      const {popup}=root.naiLibraryMenu(head,'naiSetMore','⋯','More Set actions');
+      popup.append(head.querySelector('#naiFindMissingMembers'));
+      subnav=document.createElement('div');subnav.className='naiSetSubnav';
+      subnav.append(arrange);head.append(subnav);
+    }
     if (usesAliceSetSort(set)) {
       const sort = document.createElement('select');
       sort.setAttribute('aria-label','Sort media in this Set');
@@ -1060,12 +1070,12 @@
       sort.value = arranging ? 'set-order' : aliceSetSort;
       sort.disabled = arranging;
       sort.onchange = () => { aliceSetSort = sort.value; renderOpenSet(); };
-      head.appendChild(sort);
+      subnav.prepend(sort);
     }
-    head.appendChild(favoriteButton(set));
-    head.append(reminderControls(set));
+    if(subnav===head)head.appendChild(favoriteButton(set));
+    subnav.append(reminderControls(set));
     head.querySelector('#naiSetRenameBtn').onclick=()=>editSetDetails(set.id);
-    head.querySelector('#naiSetCategoriesBtn').onclick=()=>editSetDetails(set.id,true);
+    if(subnav===head)head.querySelector('#naiSetCategoriesBtn').onclick=()=>editSetDetails(set.id,true);
     head.querySelector('#naiSetBackBtn')?.addEventListener('click', event => {
       event.preventDefault(); event.stopPropagation(); returnToPreviousView();
     });

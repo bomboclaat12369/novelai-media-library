@@ -1,7 +1,8 @@
 {
   "schema": 1,
-  "id": "workbench-original-post-set-order-2.9.56-r2",
-  "components": ["standalone","runtime","workbench"],
-  "publish": true,
-  "workbench_notes": "Imported Sets follow original post order, starting with the post containing the most Set members. Previously transferred Sets are corrected automatically from saved source history."
+  "id": "library-compact-navigation-2.9.57",
+  "components": [
+    "standalone"
+  ],
+  "publish": true
 }

@@ -95,7 +95,8 @@ async function setup({open=true,pending=false,analysisUnavailable=false,offline=
   }
   collection.revision+='x';return {...state(),undo_token:path.endsWith('save')?'undo':undefined};
  };
- const openSheet=(scope=root)=>{button(scope,'Review card crops').click();return root.querySelector('[aria-label="Review card crops"]');};
+ assert.equal(button(root.querySelector('.right .toolbar'),'Review card crops'),undefined);
+ const openSheet=()=>{cards.reviewCrops(root.getElementById('characterSelect').value);return root.querySelector('[aria-label="Review card crops"]');};
  const sheet=open?openSheet():null;
  return {...f,sheet,root,cards,collection,faces,originals,thumbs,battleCalls,stateCalls,openSheet,releaseAnalysis,
   get actions(){return actions;},stale(){stale=true;},fail(message){reject=message;},
