@@ -148,7 +148,9 @@ def verify_writing(page, address, root, section):
     inline = bridge("plan",language)["id"]
     assert bridge("generate",inline)["phase"] == "review"
     bridge("response",inline,"--out",response)
-    prompt = json.loads(response.read_text(encoding="utf-8"))["request"]
+    review = json.loads(response.read_text(encoding="utf-8"))
+    assert json.loads(review["request"])["prompt"][:4] == [151331, 151333, 151335, 198]
+    prompt = "\n".join(m["content"] for m in review["messages"])
     assert "Show the empty platform." in prompt and "sounded later" not in prompt and "three bells" not in prompt
     bridge("deliver",inline,"--note-file",note)
     pending = frame.locator(f'.manuscript-input > [data-job="{inline}"]')

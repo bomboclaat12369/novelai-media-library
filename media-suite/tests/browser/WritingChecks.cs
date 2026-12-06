@@ -22,10 +22,10 @@ internal sealed class FixtureNovelAI : HttpMessageHandler
         if (Deny) return new(HttpStatusCode.Unauthorized);
         if (req.Method == HttpMethod.Get && req.RequestUri.AbsolutePath == "/oa/v1/models")
             return new(HttpStatusCode.OK) {Content = new StringContent(Missing ? """{"data":[]}""" : """{"data":[{"id":"xialong-v1"}]}""")};
-        if (req.Method != HttpMethod.Post || req.RequestUri.AbsolutePath != "/oa/v1/chat/completions") throw new Exception("Unexpected generation route.");
+        if (req.Method != HttpMethod.Post || req.RequestUri.AbsolutePath != "/oa/v1/completions") throw new Exception("Unexpected generation route.");
         LastRequest = await req.Content.ReadAsStringAsync(ct); Posts++;
         await Task.Delay(75,ct);
-        var chunk = JsonSerializer.Serialize(new {choices = new[]{new {delta = new {content = Output}, finish_reason = "stop"}}});
+        var chunk = JsonSerializer.Serialize(new {choices = new[]{new {text = Output, finish_reason = "stop"}}});
         return new(HttpStatusCode.OK) {Content = new StringContent("data: " + chunk + "\n\ndata: [DONE]\n\n", Encoding.UTF8, "text/event-stream")};
     }
 }
@@ -66,10 +66,12 @@ internal static class WritingChecks
     }
     internal static async Task Run()
     {
+        CheckXialong();
         var temp = Directory.CreateTempSubdirectory("MediaSuiteWriting-");
         try
         {
             var profile = temp.FullName;
+            CheckPageBoundary(Path.Combine(profile,"cross-page"));
             Seed(profile);
             var fake = new FixtureNovelAI();
             var desk = new WritingDesk(profile, Provider(fake));
@@ -85,11 +87,16 @@ internal static class WritingChecks
             var reply = await gen;
             Check(reply.GetProperty("phase").GetString() == "review" && fake.Posts == 1, "Explicit single generation");
             var body = JsonDocument.Parse(fake.LastRequest).RootElement;
-            var prompt = body.GetProperty("messages")[1].GetProperty("content").GetString();
+            var messages = (await Call(desk,"response",plan)).GetProperty("messages").Deserialize<WritingMessage[]>();
+            var prompt = string.Join("\n",messages.Select(m => m.content));
+            Check(XialongContext.Encode(messages).SequenceEqual(body.GetProperty("prompt").Deserialize<int[]>()) &&
+                body.GetProperty("logprobs").GetInt32()==10 && body.GetProperty("stream").GetBoolean() &&
+                body.GetProperty("stop").GetArrayLength()==0 && body.GetProperty("logit_bias").EnumerateObject().Count()==4,
+                "Tokenized provider payload and evidence");
             Check(body.GetProperty("top_k").GetInt32()==250 && body.GetProperty("top_p").GetDouble()==.95 && !body.TryGetProperty("min_p",out _)
                 && body.GetProperty("max_tokens").GetInt32()==250 && body.GetProperty("temperature").GetDouble()==1, "Exported sampler settings");
             Check(new[]{"The tower has three bells.","The keeper wears blue.","Use short sentences.","A ticket arrives."}.All(prompt.Contains)
-                && !new[]{"unused alternative","disabled lore","private instruction"}.Any(prompt.Contains), "Private context activation");
+                && !new[]{"unused alternative","disabled lore","private instruction","Accepted story:"}.Any(prompt.Contains), "Private context activation");
             var hidden = await Call(desk,"snapshot");
             Check(hidden.GetProperty("jobs")[0].GetProperty("text").ValueKind==JsonValueKind.Null, "Chat review boundary");
             await Call(desk,"save",new(){Page=page,Hash=first.GetProperty("hash").GetString(),Text=FixtureText+" A key turned."});
@@ -118,12 +125,87 @@ internal static class WritingChecks
             next.Id=Guid.NewGuid().ToString("N"); await Call(desk,"plan",next);
             Check((await Call(desk,"generate",next)).GetProperty("error").GetString().Contains("rejected the token"),"Invalid credential");
             fake.Deny=false; await Call(desk,"pilot");
-            Check(fake.LastRequest.Contains("station clock") && !fake.LastRequest.Contains("keeper") && !fake.LastRequest.Contains("tower"),"Isolated pilot");
+            var pilot = XialongContext.Build(new("The station clock struck midnight. At the ticket window,",Array.Empty<WritingBlock>(),new(){("pilot",0)}),
+                new WritingState(),new WritingJob(),"");
+            Check(JsonDocument.Parse(fake.LastRequest).RootElement.GetProperty("prompt").Deserialize<int[]>().SequenceEqual(pilot.Prompt),"Isolated pilot");
             await CheckInline(desk, fake, page);
             Check(!Encoding.UTF8.GetString(File.ReadAllBytes(Path.Combine(profile,"writing","novelai.dpapi"))).Contains("fixture-credential"),"DPAPI token");
             Console.WriteLine("Passed writing source, preset, lore, private setup, provider, concurrency, review, stale draft, edit, keep, undo, import, reopen and pilot checks.");
         }
         finally { temp.Delete(true); }
+    }
+    private static void CheckPageBoundary(string profile)
+    {
+        var store = new WritingStore(profile);
+        store.Change("fixture",s => {
+            var first = s.Page(null);
+            const string start = "The train approached.\n";
+            first.Text = store.PutText(start);
+            store.SaveBlocks(first,start,new[]{new WritingBlock(start.Length,"Sound the whistle.")});
+            string middle = string.Concat(Enumerable.Repeat("The train slowed. ",420));
+            var last = new WritingPage {Text=store.PutText(middle+"Do not include this.")};
+            s.Pages.Add(last);
+            var excerpt=store.Context(s,last,middle.Length,0);
+            var p=XialongContext.Build(excerpt,s,new WritingJob(),"");
+            Check(p.Messages.Count==5 && p.Messages[2].content==start.TrimEnd() &&
+                p.Messages[3]==new WritingMessage("user","Sound the whistle.") &&
+                p.Messages[4].content==middle.TrimEnd(), "Cross-page direction or cursor suffix");
+            return true;
+        });
+    }
+    private static void CheckXialong()
+    {
+        Check(WritingTokens.Encode("Mara folded her ticket. A bell rang.🌙").SequenceEqual(
+            new[]{44,5059,46745,1059,11721,13,362,28319,41862,13,9281,234,247}), "Website tokenizer reference");
+        const string station = "The station clock struck six.\nMara folded her ticket.\nThe platform was empty.\nA bell rang.";
+        var state = new WritingState { OutputTokens=250 };
+        var job = new WritingJob();
+        string book = "";
+        WritingPrompt Build(string text, params WritingBlock[] blocks) =>
+            XialongContext.Build(new(text,blocks,new(){("station",0)}),state,job,book);
+        static string[] Roles(WritingPrompt p) => p.Messages.Skip(1).Select(m => m.role + ":" + m.content).ToArray();
+        var ordinary = Build(station);
+        Check(ordinary.Prompt.Take(4).SequenceEqual(new[]{151331,151333,151335,198}) &&
+            ordinary.Prompt.Skip(57).Take(10).SequenceEqual(new[]{151336,198,WritingTokens.Encode("Write")[0],13,151360,151337,198,151350,151351,198}),
+            "Xialong role markers and no-think controls");
+        Check(ordinary.Tokens==88 && ordinary.Messages[0].role=="system" && ordinary.Messages[0].content.Length==223 &&
+            Roles(ordinary).SequenceEqual(new[]{"user:Write.","assistant:"+station}), "Website ordinary continuation");
+        var rain = new WritingBlock(station.Length,"Describe the rain.");
+        Check(Roles(Build(station,rain)).SequenceEqual(new[]{"user:Write.","assistant:"+station,"user:Describe the rain.","assistant:"}),"Fresh direction");
+        Check(Roles(Build(station+"Rain fell.",rain,new(station.Length,"Quietly."))).SequenceEqual(
+            new[]{"user:Write.","assistant:"+station,"user:Describe the rain.\nQuietly.","assistant:Rain fell."}),"Adjacent blocks");
+        Check(Roles(Build(station+"Rain fell.",rain,new(station.Length,"Two\nlines."))).SequenceEqual(
+            new[]{"user:Write.","assistant:"+station,"user:Describe the rain.","user:Two\nlines.","assistant:Rain fell."}),"Multiline block");
+        state.Memory="The crossing is closed.";
+        state.AuthorsNote="Quiet voices.";
+        book="""{"entries":[{"keys":["signal"],"text":"The lamp is green.","searchRange":1000}]}""";
+        var first = Build("A bell rang.",new WritingBlock(0,"Mention the signal."));
+        Check(Roles(first).SequenceEqual(new[]{"user:Relevant persistent information:\nThe crossing is closed.\n***\nMention the signal.",
+            "system:The lamp is green.","system:Quiet voices.","assistant:A bell rang."}), "Opening direction and memory");
+        Check(Build("The signalling stopped.").Entries.Count==0,"Lorebook word boundary");
+        var old = Build("The signal.\n"+string.Concat(Enumerable.Repeat("The train slowed. ",420)),new WritingBlock(12,"Wait."));
+        Check(old.Entries.Count==1 && Roles(old).Contains("user:Wait."),"Earlier direction and distant key");
+        string line="The train slowed. A bell rang. The gates shut.\n";
+        string large = string.Concat(Enumerable.Repeat(line,3000));
+        var full = Build(large);
+        Check(full.Tokens==28312 && full.Messages[^1].content.Length==845 &&
+            full.Messages[^2].content=="Quiet voices." && full.Messages[^3].content.Length==109697,
+            "Long website reference and note boundary");
+        var dense = Build(string.Concat(Enumerable.Repeat("A. B. C. D.\n",100)));
+        Check(dense.Messages[^1].content.Length==803,"Note depth follows characters");
+        var far = Build("The signal flashed.\n"+string.Concat(Enumerable.Repeat(line,1812)));
+        Check(far.Entries.Count==1 && far.Messages[^4].content=="The lamp is green." && far.Messages[^3].content.Length==7190,
+            "Long Lorebook placement");
+        Check(Build("The signal flashed.\n"+string.Concat(Enumerable.Repeat(line,1815))).Entries.Count==0,"Distant lore cutoff");
+        state.Memory=state.AuthorsNote=book="";
+        var initial=Build(large);
+        Check(initial.Start>0 && initial.Tokens is > 28000 and <= 28422 && initial.Messages[^1].content.Length>24000,"Token budget");
+        job.Raw="received"; state.Jobs.Add(job); job=new();
+        var grown=Build(large+string.Concat(Enumerable.Repeat(line,100)));
+        Check(grown.Start==initial.Start && grown.Tokens>28422 && grown.Tokens<=36614,"Rollover growth");
+        var trimmed=Build(large+string.Concat(Enumerable.Repeat(line,1000)));
+        Check(trimmed.Start>initial.Start && trimmed.Tokens<=28422,"Rollover restart");
+        Console.WriteLine("Passed Xialong reference tokens, roles, Memory, note, Lorebook, instructions and rollover.");
     }
     private static async Task CheckInline(WritingDesk desk, FixtureNovelAI fake, string page)
     {
@@ -139,13 +221,20 @@ internal static class WritingChecks
         plan.Offset = at; plan.BlockIndex = 1;
         await Call(desk,"plan",plan);
         await Call(desk,"generate",plan);
-        Check(fake.LastRequest.Contains("Show the platform.") && !fake.LastRequest.Contains("Future direction.")
-            && !fake.LastRequest.Contains("three bells") && !fake.LastRequest.Contains("the bell rang"), "Inline context leaked text beyond cursor");
+        var sent = (await Call(desk,"response",plan)).GetProperty("messages").GetRawText();
+        Check(sent.Contains("Show the platform.") && !sent.Contains("Future direction.")
+            && !sent.Contains("three bells") && !sent.Contains("the bell rang"), "Inline context leaked text beyond cursor");
         plan.Hash = Digest(Encoding.UTF8.GetBytes(FixtureNovelAI.Output));
         await Call(desk,"keep",plan);
         var kept = await Call(desk,"snapshot");
         Check(kept.GetProperty("text").GetString()==text.Insert(at,FixtureNovelAI.Output)
             && kept.GetProperty("blocks")[1].GetProperty("offset").GetInt32()==at+FixtureNovelAI.Output.Length, "Inline splice");
+        var request = fake.LastRequest;
+        var again = new WritingInput {Id=Guid.NewGuid().ToString("N"),Page=page,Parent=plan.Id,Instant=true,
+            Base=kept.GetProperty("storyVersion").GetInt32(),Offset=at,BlockIndex=1};
+        await Call(desk,"plan",again);
+        await Call(desk,"generate",again);
+        Check(fake.LastRequest==request,"Retry changed the original cursor request");
         await Call(desk,"undo-keep",plan);
         var undo = await Call(desk,"snapshot");
         Check(undo.GetProperty("hash").GetString()==saved.GetProperty("hash").GetString(), "Undo changed instruction positions");

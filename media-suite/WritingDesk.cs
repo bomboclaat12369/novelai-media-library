@@ -128,11 +128,13 @@ internal sealed class WritingDesk
             if (j.ContextVersion != s.ContextVersion) throw new WritingConflict("Story context changed. Retry from the current Memory and Lorebook.");
             var key = Credential();
             var page = j.SourceText == null ? s.Page(j.Page) : Original(j);
-            string prior = j.Parent == null || j.Direction.Length == 0 || j.Instant ? "" : store.Text(s.Job(j.Parent).Draft);
-            var (accepted, directions) = store.Context(s, page, j.Offset, j.BlockIndex);
-            var entries = WritingContext.Activate(store.Text(s.Lorebook), accepted, string.Join("\n", directions.Append(j.Direction)), s.Memory, s.AuthorsNote);
-            var body = NovelAIWriting.Prepare(accepted, store.Text(page.Text), j, prior, s, entries, directions);
+            string prior = j.Parent == null || j.Direction.Length == 0 || j.Instant ||
+                (!j.ChatReview && j.Direction == s.Job(j.Parent).Direction) ? "" : store.Text(s.Job(j.Parent).Draft);
+            var excerpt = store.Context(s, page, j.Offset, j.BlockIndex);
+            var prompt = XialongContext.Build(excerpt, s, j, store.Text(s.Lorebook), store.Text(page.Text), prior);
+            var body = NovelAIWriting.Prepare(prompt, s);
             j.Request = store.PutText(body);
+            j.Messages = store.PutText(JsonSerializer.Serialize(prompt.Messages));
             j.Phase = "generating";
             return (key, body);
         });
@@ -164,7 +166,8 @@ internal sealed class WritingDesk
             // Only the sampling settings accompany this standalone connection test.
             s.Memory = s.AuthorsNote = ""; s.OutputTokens = Math.Min(64,s.OutputTokens);
             var job = new WritingJob {Intent="continue", Direction="", Lore=""};
-            var req = NovelAIWriting.Prepare("The station clock struck midnight. At the ticket window,", "", job, "", s, new());
+            var sample = new WritingExcerpt("The station clock struck midnight. At the ticket window,", Array.Empty<WritingBlock>(), new() {("pilot",0)});
+            var req = NovelAIWriting.Prepare(XialongContext.Build(sample, s, job, ""), s);
             return (key:Credential(), req);
         });
         var result = await provider.Generate(setup.key, setup.req);
@@ -306,16 +309,22 @@ internal sealed class WritingDesk
             case "lorebook": return store.Read(s => new {book = store.Text(s.Lorebook)});
             case "context": return store.Read(s => {
                 var p = s.Page(x.Page);
-                var (accepted, instructions) = store.Context(s,p,x.Offset,x.BlockIndex);
-                var entries = WritingContext.Activate(store.Text(s.Lorebook),accepted,string.Join("\n",instructions.Append(x.Direction ?? "")),s.Memory,s.AuthorsNote);
+                var excerpt = store.Context(s,p,x.Offset,x.BlockIndex);
+                var prompt = XialongContext.Build(excerpt,s,new WritingJob {Direction=x.Direction},store.Text(s.Lorebook));
+                var accepted = excerpt.Accepted[prompt.Start..];
+                var blocks = excerpt.Blocks.Where(b => b.Offset >= prompt.Start).Select(b => b with {Offset=b.Offset-prompt.Start}).ToArray();
+                var instructions = blocks.Select(b => b.Text).ToArray();
+                var entries = prompt.Entries;
                 return new {page = p.Id, s.StoryVersion, s.ContextVersion, accepted, passage = store.Text(p.Text), source = s.Source,
-                    instructions, x.Offset, x.BlockIndex,
+                    instructions, blocks, prompt.Tokens, x.Offset, x.BlockIndex,
                     provenance = store.Text(s.SourceInfo), s.Memory, s.AuthorsNote, s.LoreCount, entries};
             });
             case "response": return store.Read(s => {
                 var j = s.Job(x.Id);
                 return new {j.Id, j.Page, j.Base, j.Phase, j.Offset, j.BlockIndex, j.Direction, j.Lore, j.Evidence, j.Note, j.Error, currentRevision = s.StoryVersion,
-                    request = store.Text(j.Request), response = store.Text(j.Raw), draft = store.Text(j.Draft)};
+                    request = store.Text(j.Request), messages = j.Messages == null ? null :
+                        JsonSerializer.Deserialize<WritingMessage[]>(store.Text(j.Messages)),
+                    response = store.Text(j.Raw), draft = store.Text(j.Draft)};
             });
             case "export": return store.Read(s => new {text = string.Concat(s.Pages.Select(p => store.Text(p.Text))), s.Title});
             case "generate": case "pilot":

@@ -20,28 +20,15 @@ internal sealed class NovelAIWriting
     private readonly HttpClient http;
     internal NovelAIWriting(HttpClient http = null) { this.http = http ?? Client; }
 
-    internal static string Prepare(string context, string passage, WritingJob job, string priorDraft, WritingState s, List<ActivatedLore> entries, string[] directions = null)
+    internal static string Prepare(WritingPrompt prompt, WritingState s)
     {
-        string instruction = job.Intent == "revise" ? "Rewrite the source passage. Return its complete replacement." :
-            "Continue immediately from the end of the accepted text. Return only the new prose.";
-        var input = new StringBuilder();
-        if (s.Memory.Length != 0) input.AppendLine("Story memory:").AppendLine(s.Memory).AppendLine();
-        foreach (var entry in entries) input.AppendLine("Lorebook: " + entry.Name).AppendLine(entry.Text).AppendLine();
-        if (job.Lore.Length != 0) input.AppendLine("Continuity notes:").AppendLine(job.Lore).AppendLine();
-        input.AppendLine("Accepted story:").AppendLine(context);
-        if (directions?.Length > 0) input.AppendLine().AppendLine("Recent author instructions, in order:").AppendJoin('\n', directions).AppendLine();
-        if (job.Intent == "revise") input.AppendLine().AppendLine("Source passage to replace:").AppendLine(passage);
-        if (priorDraft.Length != 0) input.AppendLine().AppendLine("Unaccepted draft to revise:").AppendLine(priorDraft);
-        if (job.Direction.Length != 0) input.AppendLine().AppendLine("Author's direction:").AppendLine(job.Direction);
-        if (s.AuthorsNote.Length != 0) input.AppendLine().AppendLine("Author's note:").AppendLine(s.AuthorsNote);
-        input.AppendLine().Append(instruction);
         var body = new Dictionary<string,object> {
             ["model"] = Model, ["stream"] = true, ["max_tokens"] = s.OutputTokens, ["temperature"] = s.Temperature,
             ["presence_penalty"] = s.PresencePenalty, ["frequency_penalty"] = s.FrequencyPenalty,
-            ["messages"] = new[] {
-                new {role = "system", content = "Write fiction in the voice, perspective and tense of the accepted story. Return manuscript prose only."},
-                new {role = "user", content = input.ToString()}
-            }
+            ["unified_linear"] = 0, ["unified_quadratic"] = 0, ["unified_increase_linear_with_entropy"] = 0, ["unified_cubic"] = 0,
+            ["stop"] = Array.Empty<string>(), ["logprobs"] = 10,
+            ["logit_bias"] = new Dictionary<string,int> {["151331"]=-100,["151350"]=-100,["151351"]=-100,["151360"]=-100},
+            ["prompt"] = prompt.Prompt
         };
         if (s.TopK.HasValue) body["top_k"] = s.TopK.Value;
         if (s.TopP.HasValue) body["top_p"] = s.TopP.Value;
@@ -76,7 +63,7 @@ internal sealed class NovelAIWriting
             using var models = JsonDocument.Parse(await listing.Content.ReadAsStringAsync(token));
             if (!models.RootElement.GetProperty("data").EnumerateArray().Any(m => m.GetProperty("id").GetString() == Model))
                 throw new InvalidOperationException("NovelAI did not list Xialong for this account. Check model access in NovelAI.");
-            using var reply = await Send(HttpMethod.Post, "chat/completions", credential, body, token);
+            using var reply = await Send(HttpMethod.Post, "completions", credential, body, token);
             using var stream = await reply.Content.ReadAsStreamAsync(token);
             using var reader = new StreamReader(stream, Encoding.UTF8);
             var prose = new StringBuilder();
@@ -90,8 +77,7 @@ internal sealed class NovelAIWriting
                 var choices = chunk.RootElement.GetProperty("choices");
                 if (choices.GetArrayLength() == 0) continue;
                 var choice = choices[0];
-                if (choice.TryGetProperty("delta", out var delta) && delta.TryGetProperty("content", out var content))
-                    prose.Append(content.GetString());
+                if (choice.TryGetProperty("text", out var content)) prose.Append(content.GetString());
                 if (choice.TryGetProperty("finish_reason", out var reason) && reason.ValueKind == JsonValueKind.String) complete = true;
                 if (prose.Length > 100000) throw new InvalidOperationException("NovelAI returned an unusually large draft.");
             }

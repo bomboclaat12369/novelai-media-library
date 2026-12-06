@@ -52,7 +52,7 @@ internal static class WritingContext
         }
         return Regex.IsMatch(input, pattern, options, TimeSpan.FromMilliseconds(100));
     }
-    internal static List<ActivatedLore> Activate(string book, string context, string direction, string memory, string note)
+    internal static List<ActivatedLore> Activate(string book, string context, string memory, string note)
     {
         var active = new List<ActivatedLore>();
         if (book.Length == 0) return active;
@@ -67,9 +67,9 @@ internal static class WritingContext
             added = false;
             foreach (var entry in candidates.ToArray())
             {
-                int range = entry.TryGetProperty("searchRange", out var r) ? r.GetInt32() : 1000;
-                int length = Math.Clamp(range, 0, context.Length);
-                string search = context[(context.Length-length)..] + "\n" + direction;
+                // Xialong hides legacy Placement controls. A standard key in
+                // the reference editor still activated over 7,500 characters back.
+                string search = context;
                 if (Flag(entry,"nonStoryActivatable"))
                     search += "\n" + memory + "\n" + note + "\n" + string.Join("\n", active.Select(a => a.Text));
                 if (!Flag(entry,"forceActivation") && !entry.GetProperty("keys").EnumerateArray().Any(k => Match(k.GetString(), search))) continue;

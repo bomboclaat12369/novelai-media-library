@@ -34,6 +34,9 @@ internal sealed class WritingJob
     public string Parent { get; set; }
     public string Phase { get; set; } = "planned";
     public string Request { get; set; }
+    public string Messages { get; set; }
+    public string WindowPage { get; set; }
+    public int WindowOffset { get; set; }
     public string Raw { get; set; }
     public string Draft { get; set; }
     public string Note { get; set; }
@@ -437,34 +440,36 @@ internal sealed class WritingStore
         SaveBlocks(page, replacement, blocks);
     }
 
-    internal (string Accepted, string[] Instructions) Context(WritingState state, WritingPage page, int? offset, int? blockIndex)
+    internal WritingExcerpt Context(WritingState state, WritingPage page, int? offset, int? blockIndex)
     {
-        const int limit = 24000;
-        var parts = new Stack<string>();
-        var directions = new Stack<string>();
-        int left = limit;
+        var parts = new Stack<(string Page, string Text, WritingBlock[] Blocks)>();
+        int tokens = 0;
         int first = state.Pages.FindIndex(p => p.Id == page.Id);
-        for (int i = first; i >= 0 && left > 0; i--)
+        // Read whole pages through the cursor. Allow for BPE merges at page
+        // boundaries. The final budget includes directions and story settings.
+        for (int i = first; i >= 0 && tokens < XialongContext.Maximum + 1024; i--)
         {
             var current = i == first ? page : state.Pages[i];
             var text = Text(current.Text);
             var blocks = Blocks(current);
-            int count = blocks.Length;
             if (current == page && offset.HasValue)
             {
-                count = Cursor(page, offset.Value, blockIndex);
+                blocks = blocks[..Cursor(page, offset.Value, blockIndex)];
                 text = text[..offset.Value];
             }
-            for (int n = count - 1; n >= 0; n--)
-            {
-                if (limit - left + text.Length - blocks[n].Offset > 1000) break;
-                if (!string.IsNullOrWhiteSpace(blocks[n].Text)) directions.Push(blocks[n].Text);
-            }
-            int start = Math.Max(0, text.Length - left);
-            if (start < text.Length && char.IsLowSurrogate(text[start])) start++;
-            parts.Push(text[start..]);
-            left -= text.Length - start;
+            parts.Push((current.Id, text, blocks));
+            tokens += WritingTokens.Count(text);
         }
-        return (string.Concat(parts), directions.ToArray());
+        var prose = new StringBuilder();
+        var directions = new List<WritingBlock>();
+        var pages = new List<(string Page, int Start)>();
+        foreach (var part in parts)
+        {
+            pages.Add((part.Page, prose.Length));
+            foreach (var block in part.Blocks)
+                directions.Add(block with {Offset = prose.Length + block.Offset});
+            prose.Append(part.Text);
+        }
+        return new(prose.ToString(), directions.ToArray(), pages);
     }
 }
