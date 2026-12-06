@@ -295,6 +295,14 @@ test('a set-only image can be promoted directly into All without exposing its wh
     await delay(20);
     const all = f.root.getElementById('editAllMedia');
     assert.equal(all.checked, false);
+    assert.equal(all.closest('label').textContent.trim(),'Show in Main');
+    assert.ok(f.root.querySelector('.libPhotoEditor #naiEditPreview').src.includes('/original'));
+    const cat=f.root.querySelector('.libDecisions #editMediaCats input[data-catid="dress"]');
+    cat.click();
+    assert.ok(all.checked && all.disabled);
+    assert.equal(f.root.querySelector('.libHint').hidden,false);
+    cat.click();
+    assert.ok(!all.checked && !all.disabled);
     all.click();
     f.root.getElementById('saveMediaCats').click();
     await delay(220);

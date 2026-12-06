@@ -1,11 +1,8 @@
 {
   "schema": 1,
-  "id": "library-set-curation-2.9.58",
+  "id": "library-visuals-2.9.59",
   "components": [
-    "standalone",
-    "runtime",
-    "workbench"
+    "standalone"
   ],
-  "publish": true,
-  "workbench_notes": "Includes the updated Library companion. Transfers respect Sets merged or deleted in the Library and flag conflicting changes for review."
+  "publish": true
 }

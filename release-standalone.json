@@ -2,7 +2,7 @@
   "parts": [
     "payload/userscript-2.8.68.transport-start.txt",
     "payload/userscript-2.8.5.reset-state.txt",
-    "payload/userscript-2.9.58.part01.txt",
+    "payload/userscript-2.9.59.part01.txt",
     "payload/userscript-2.8.77.virtual-grid.txt",
     "payload/userscript-2.3.0.patch01.txt",
     "payload/userscript-2.3.0.patch02.txt",
@@ -60,10 +60,11 @@
     "payload/userscript-2.9.57.project-tools.txt",
     "ui-src/library-controls.js",
     "ui-src/library-actions.js",
+    "ui-src/library-visuals.js",
     "payload/userscript-2.8.3.transport-end.txt"
   ],
-  "release_build": 212,
-  "version": "2.9.58",
+  "release_build": 213,
+  "version": "2.9.59",
   "title_artwork": {
     "team_captain": "assets/cards/captain-royal-ink.webp",
     "former_number_one": "assets/cards/former-number-one-legacy-gold.webp"

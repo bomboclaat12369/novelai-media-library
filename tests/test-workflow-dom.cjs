@@ -212,7 +212,14 @@ test('Set filters use image membership and Back ignores thumbnail gaps',async()=
   await waitFor(()=>root.querySelectorAll('.naiSetTile').length===1,f.errors);
   const tile=root.querySelector('.naiSetTile');
   assert.equal(tile.dataset.setId,'b');
-  tile.click();
+  assert.equal(tile.querySelector('.libCoverName').textContent,'Second');
+  assert.equal(tile.querySelector('.naiSetCount').dataset.checked,'true');
+  assert.equal(find('naiManageCategories'),null);
+  find('naiBrowseManage').click();
+  await waitFor(()=>find('naiToolsCategories'),f.errors);
+  assert.ok(find('naiToolsScanSets'));
+  find('naiToolsCategories').closest('.naiSetQuick').querySelector('[data-close]').click();
+  tile.dispatchEvent(new w.KeyboardEvent('keydown',{key:'Enter',bubbles:true}));
   const last=await waitFor(()=>root.querySelector('#grid .tile[data-id="other"]'),f.errors);
   const grid=find('grid');
   Object.defineProperty(grid,'clientWidth',{value:500,configurable:true});

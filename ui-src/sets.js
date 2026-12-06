@@ -828,6 +828,7 @@
     caption.className = 'naiSetCaption';
     caption.textContent = `${labelOf(set)}: ${set.name || 'Untitled'}`;
     tile.appendChild(caption);
+    root.naiStyleCover?.(tile,set,caption,count);
     tile.append(reminderBadges(set,true));
     if(selectingSets){const check=document.createElement('input');check.type='checkbox';check.className='naiSetSelect';check.checked=chosenSets.has(set.id);check.setAttribute('aria-label',`Select Set ${set.name}`);check.onclick=e=>e.stopPropagation();check.onchange=()=>{check.checked?chosenSets.add(set.id):chosenSets.delete(set.id);renderSetsView();};tile.append(check);}
 
@@ -1112,8 +1113,10 @@
     const action=(id,text,fn)=>{const b=document.createElement('button');b.id=id;b.textContent=text;b.onclick=fn;actions.append(b);return b;};
     action('naiCreateSet','+ New Set',()=>openSetManager());
     if(root.naiLibraryMenu)action('naiBrowseManage','Manage Sets',()=>root.getElementById('naiManageSetsBtn')?.click());
-    action('naiManageCategories','Manage categories',manageSetCategories);
-    action('naiScanSets','Scan for Sets',()=>root.naiScanForSets(charSelect.value));
+    if(!root.naiStyleCover){
+      action('naiManageCategories','Manage categories',manageSetCategories);
+      action('naiScanSets','Scan for Sets',()=>root.naiScanForSets(charSelect.value));
+    }
     action('naiSelectSets',selectingSets?'Done selecting':'Select Sets',()=>{selectingSets=!selectingSets;chosenSets.clear();renderSetsView();});
     if(selectingSets){action('naiBulkSetCategories',`Categories (${chosenSets.size})`,editSelectedSetCategories).disabled=!chosenSets.size;
       action('naiBulkSetPurgatory',setPurgatory?'Restore selected Sets':'Move selected Sets to Purgatory',async()=>{try{await postSet('/api/sets/purgatory-bulk',{character_id:charSelect.value,set_ids:[...chosenSets],in_purgatory:!setPurgatory});chosenSets.clear();await applySetChanges();}catch(e){alert(e.message);}}).disabled=!chosenSets.size;}
@@ -1273,6 +1276,7 @@
       cover.setAttribute('aria-label', cover.title);
       cover.setAttribute('aria-pressed', String(chosen));
       cover.disabled = coverSaving;
+      root.naiQuietBadges?.(tile,m);
     };
     const q=String(searchInput.value || '').trim().toLowerCase();
     const shown=ids;
