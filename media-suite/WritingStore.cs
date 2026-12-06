@@ -313,6 +313,16 @@ internal sealed class WritingStore
     {
         lock (gate) { Open(); return read(Load(File.ReadAllText(head))); }
     }
+    // Starting in another mode must not import a manuscript or run migrations.
+    internal string ExistingLink()
+    {
+        lock (gate)
+        {
+            if (!File.Exists(head)) return null;
+            var saved = Load(File.ReadAllText(head));
+            return saved.WebsiteEnabled && saved.WebsiteStory != null ? saved.WebsiteLink : null;
+        }
+    }
     internal T Change<T>(string action, Func<WritingState,T> change)
     {
         lock (gate)

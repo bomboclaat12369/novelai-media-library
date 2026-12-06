@@ -400,7 +400,7 @@ function restoreLocation(anchor) {
 }
 let scrollTimer, opening = false;
 function saveLocation() {
-  if (!state || opening || !innerHeight || window.frameElement?.closest('[hidden]')) return;
+  if (!state || opening || !innerHeight || backgroundMode()) return;
   const anchor = locationInStory();
   if (anchor) localStorage.setItem(locationKey(), JSON.stringify(anchor));
 }
@@ -527,15 +527,16 @@ function showWebsiteFiles(info){
   storyScript=info.script;el('web-folder').value=info.folder;el('web-install').hidden=false;
 }
 async function webStatus(presence=false){
-  if(!state?.websiteEnabled || (!presence && !el('advanced-dialog').open))return;
+  const link=document.documentElement.dataset.link;
+  if(!link || (!presence && !el('advanced-dialog').open))return;
   try{
     let s;
-    if (presence && state.link && navigator.locks?.query) {
+    if (presence && navigator.locks?.query) {
       // The extension owns this origin-local lock. Report only its presence,
       // never lock IDs, tab titles, or the contents of the linked document.
       const locks=await navigator.locks.query();
-      const linked=locks.held.some(item=>item.name==='suite-writing-'+state.link);
-      s=await api('web-presence',{name:state.link,note:linked?'linked':'open'});
+      const linked=locks.held.some(item=>item.name==='suite-writing-'+link);
+      s=await api('web-presence',{name:link,note:linked?'linked':'open'});
     } else s=await api('web-status');
     el('web-status').textContent=s.note;
     el('web-cancel').hidden=!s.active;
@@ -629,14 +630,39 @@ window.addEventListener('message', async event => {
     await flushAll(); saveLocation(); port.postMessage({reload:true});
   } catch (e) { port.postMessage({reason:e.message}); } finally { port.close(); }
 });
-// Use the launcher's event stream for chat delivery even when Edge delays
-// a hidden tab's timers. A foreground refresh also catches an actual sleep.
+// A cold start in Library only needs the link. Leave the full editor and
+// recovery buffers unopened until the user actually selects Writing.
+function backgroundMode() {
+  return Boolean(window.frameElement?.closest('#panel-Writing[inert]'));
+}
+let checkingLink = false, parked = backgroundMode(), pollTimer;
+async function syncLink() {
+  if (checkingLink) return;
+  checkingLink = true;
+  try {
+    const {link} = await api('connection');
+    if (!backgroundMode()) return;
+    if (document.documentElement.dataset.link !== (link || '')) {
+      document.documentElement.dataset.link = link || '';
+      parent.document.dispatchEvent(new Event('suite-pulse'));
+    }
+  } catch { /* A later launcher pulse will retry. */ }
+  finally { checkingLink = false; }
+}
+window.addEventListener('suite-leave-writing', () => {
+  saveLocation();
+  flushAll().catch(e => warn(e.message));
+});
 async function syncWriting() {
+  if (backgroundMode()) return syncLink();
   try { await refresh(); } catch (e) { warn(e.message); }
 }
 const onPulse = () => {
-  if (document.hidden) void syncWriting();
-  if (!window.frameElement?.closest('[hidden]')) void webStatus(true);
+  const inactive = backgroundMode(), resumed = parked && !inactive;
+  parked = inactive;
+  if (resumed) void poll();
+  else if (inactive || document.hidden) void syncWriting();
+  void webStatus(true);
 };
 if (parent!==window) {
   window.addEventListener('pageshow', () => parent.document.addEventListener('suite-pulse',onPulse));
@@ -647,8 +673,10 @@ document.addEventListener('visibilitychange', () => {
   else void syncWriting();
 });
 async function poll() {
+  clearTimeout(pollTimer);
   await syncWriting();
-  setTimeout(poll, document.hidden ? 30000 : 1400);
+  clearTimeout(pollTimer);
+  pollTimer = setTimeout(poll, document.hidden || backgroundMode() ? 30000 : 1400);
 }
 
 poll();

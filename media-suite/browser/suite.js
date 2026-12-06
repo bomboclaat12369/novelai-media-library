@@ -90,11 +90,17 @@ async function connect(page) {
 }
 function select(id) {
   const page = pages.get(id);
+  if (selected === 'Writing' && id !== selected)
+    pages.get('Writing').frame?.contentDocument?.defaultView?.dispatchEvent(new Event('suite-leave-writing'));
   selected = id;
   for (const other of pages.values()) {
     const active = page === other;
     other.button.setAttribute('aria-current', active ? 'page' : 'false');
-    other.panel.hidden = !active;
+    // Writing Link 1.1 uses [hidden] to mean disconnected. Keep the paired
+    // frame mounted but inert and out of layout while another mode is active.
+    const writing = other.button.id === 'Writing';
+    other.panel.inert = writing && !active;
+    other.panel.hidden = !writing && !active;
   }
   remember = remember.catch(() => {}).then(() => request('select/' + id)).catch(error => {
     page.message.textContent = error.message; page.feedback.hidden = false;
@@ -181,6 +187,10 @@ setInterval(async () => {
 document.addEventListener('DOMContentLoaded', () => session().then(data => {
   const previous = restoreUpdatedTab(data);
   select(previous || (pages.has(data.lastSection) ? data.lastSection : 'Library'));
+  const writing = pages.get('Writing');
+  if (selected !== 'Writing') request('writing/connection', {}).then(({link}) => {
+    if (link && !writing.frame && !writing.busy) connect(writing);
+  }).catch(() => {}); // A Writing setup error must not block another mode.
 }).catch(error => {
   const first = pages.get('Library'); first.panel.hidden = false; first.message.textContent = error.message;
   first.retry.hidden = false; first.retry.onclick = () => location.reload();

@@ -63,7 +63,8 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--profile", type=Path, default=Path(os.environ["LOCALAPPDATA"]) / "NovelAI Media Suite")
     sub = p.add_subparsers(dest="command", required=True)
-    sub.add_parser("update-suite", help="Install a verified launcher update in the background after every open tab agrees")
+    update = sub.add_parser("update-suite", help="Install a verified launcher update in the background after every open tab agrees")
+    update.add_argument("--stage-only", action="store_true", help="Verify and download for the next launch without restarting any open tab")
     sub.add_parser("status", help="Show setup and draft IDs without printing prose").add_argument("--page")
     context = sub.add_parser("context", help="Save accepted context and its revision for planning")
     context.add_argument("--page")
@@ -84,6 +85,8 @@ def main():
     args = p.parse_args()
     desk = Desk(args.profile)
     if args.command == "update-suite":
+        if args.stage_only:
+            return {"version": desk.version, **desk.post("updates/launcher-stage", {}, timeout=200)}
         return desk.update_launcher(args.profile)
     if args.command == "status":
         s = desk.call("snapshot", page=args.page)

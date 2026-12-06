@@ -184,9 +184,19 @@ internal sealed partial class BrowserHost : IDisposable
         if (req.Method != "POST") { res.StatusCode = 405; return; }
         if (req.Headers.Origin != Address.GetLeftPart(UriPartial.Authority) || req.Headers["X-Suite-Request"] != token)
         { res.StatusCode = 403; return; }
-        if(path is "/api/updates/launcher" or "/api/updates/launcher-status")
+        if(path is "/api/updates/launcher" or "/api/updates/launcher-status" or "/api/updates/launcher-stage")
         {
             if(CheckLauncher==null || ReplaceLauncher==null){res.StatusCode=503;return;}
+            if (path=="/api/updates/launcher-stage")
+            {
+                // CheckLauncher verifies and stages the download. Do not lock,
+                // prepare, focus or reload any browser document in this path.
+                var status = await CheckLauncher();
+                bool staged = FindLauncher?.Invoke() != null;
+                await res.WriteAsJsonAsync(new {phase=staged?"staged":"checked",
+                    message=staged?"Verified update saved for the next Suite launch.":status});
+                return;
+            }
             var run=path.EndsWith("/launcher",StringComparison.Ordinal)?StartUpdate(null):UpdateStatus();
             await res.WriteAsJsonAsync(new {run.id,run.phase,run.message});
             return;

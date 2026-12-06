@@ -16,7 +16,7 @@ internal sealed partial class BrowserHost
     internal Func<Task<string>> CheckLauncher { get; set; }
     internal Action<string> ReplaceLauncher { get; set; }
     private sealed record TabReply(string tab, string id, string reason);
-    private sealed record UpdateRun(string id, string phase, string message, ApplicationUpdates.Plan plan = null)
+    private sealed record UpdateRun(string id, string phase, string message, ApplicationUpdates.Plan plan = null, bool launcherOnly = false)
     {
         [JsonIgnore] public bool Active => phase is "checking" or "preparing" or "applying" or "restarting";
     }
@@ -89,7 +89,14 @@ internal sealed partial class BrowserHost
         {
             if (update.id != reply.id || update.phase != "preparing") return;
             if (string.IsNullOrWhiteSpace(reply.reason)) readyTabs.Add(reply.tab);
-            else SetUpdate(update with {phase = "deferred", message = reply.reason[..Math.Min(reply.reason.Length, 300)]});
+            else
+            {
+                var reason = reply.reason[..Math.Min(reply.reason.Length, 300)];
+                if (update.launcherOnly)
+                    reason = reason.Replace(", then press Update Media Suite again.", ".") +
+                        " The verified launcher update is saved for the next Suite launch.";
+                SetUpdate(update with {phase = "deferred", message = reason});
+            }
         }
     }
 
@@ -110,7 +117,7 @@ internal sealed partial class BrowserHost
                 return;
             }
             var plan = launcherOnly ? new ApplicationUpdates.Plan(true,false,false,false,null) : Updates.Prepared(replacement != null);
-            lock (requestLock) SetUpdate(new(id, "preparing", "Saving your place in the open suite tabs…", plan));
+            lock (requestLock) SetUpdate(new(id, "preparing", "Saving your place in the open suite tabs…", plan, launcherOnly));
             var deadline = System.Diagnostics.Stopwatch.StartNew();
             while (true)
             {
@@ -131,7 +138,9 @@ internal sealed partial class BrowserHost
                     }
                     if (deadline.Elapsed > TimeSpan.FromSeconds(45))
                     {
-                        SetUpdate(update with {phase = "deferred", message = "A suite tab or operation is still busy. Return to that tab, finish the active work, then press Update Media Suite again."});
+                        SetUpdate(update with {phase = "deferred", message = launcherOnly
+                            ? "A tab is busy. The verified launcher update is saved for the next Suite launch."
+                            : "A suite tab or operation is still busy. Return to that tab, finish the active work, then press Update Media Suite again."});
                         return;
                     }
                 }

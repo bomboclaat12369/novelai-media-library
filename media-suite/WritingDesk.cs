@@ -373,6 +373,7 @@ internal sealed class WritingDesk
     }
     internal async Task<object> Execute(string action, WritingInput x)
     {
+        if (action=="connection") return new {link=store.ExistingLink()};
         if(action.StartsWith("web-",StringComparison.Ordinal) && action!="web-mode")
         {
             if(action is not ("web-status" or "web-cancel" or "web-resume") &&

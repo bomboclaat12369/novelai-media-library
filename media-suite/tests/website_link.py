@@ -90,6 +90,15 @@ def run(browser, url, root, engine=None):
         address=route.request.url
         if address==target:
             route.fulfill(content_type='text/html',body='<div class="conversation"><button id="proof"></button><button aria-label="Send">Send</button><button aria-label="Retry">Retry</button></div>')
+        elif address==url+'api/open/Library':
+            route.fulfill(json={'url':url+'library-fixture'})
+        elif address==url+'library-fixture':
+            route.fulfill(content_type='text/html',body=f"""<div id="nai-media-host"></div>
+                <script>document.querySelector('div').attachShadow({{mode:'open'}}).innerHTML=
+                '<input aria-label="Library search"><dialog>Busy review</dialog>'</script>
+                <script src="/library-update.js" data-parent="{url.rstrip('/')}" data-mode="Library"></script>""")
+        elif address==url+'library-update.js':
+            route.fulfill(content_type='text/javascript',path=folder/'browser'/'update-frame.js')
         elif address.startswith(url):route.continue_()
         else:route.abort()
     ctx.route('**/*',local)
@@ -157,7 +166,66 @@ def run(browser, url, root, engine=None):
     frame.locator('#continue').click()
     expect(frame.locator('[data-phase="draft"] textarea').last).to_have_value('\nAnswer 3',timeout=14000)
     assert site.evaluate('rows().at(-2)')=={'source':'instruction','text':'Show a distant light. Keep it brief.'}
+    def choose(label):
+        shell.locator('#mode-toggle').click()
+        shell.get_by_role('dialog',name='Choose a mode').get_by_role('button',name=label,exact=True).click()
+    def library_test(cold):
+        library=shell.frame_locator('iframe[name="suite-Library"]')
+        search=library.get_by_label('Library search')
+        expect(search).to_be_visible()
+        expect(shell.locator('#panel-Writing')).to_be_hidden()
+        if cold:
+            assert shell.frame(name='suite-Writing').evaluate('!state && !editors.size && !!document.documentElement.dataset.link')
+        search.fill('uninterrupted')
+        before=site.evaluate('sends')
+        snap=desk.call('snapshot')
+        job=uuid.uuid4().hex
+        desk.call('plan',id=job,base=snap['storyVersion'],page=snap['page'],contextVersion=snap['contextVersion'],
+                  direction='Wait at the clock.',offset=split,blockIndex=0,chatReview=True)
+        with concurrent.futures.ThreadPoolExecutor(1) as pool:
+            task=pool.submit(desk.call,'generate',id=job)
+            search.press('End')
+            search.press_sequentially(' search')
+            for _ in range(180):
+                if task.done():break
+                shell.wait_for_timeout(100)
+            assert task.done() and task.result()['phase']=='review'
+        desk.call('deliver',id=job,note='Check arrival after returning to Writing.')
+        assert site.evaluate('sends')==before+1 and desk.call('export')['text']==original
+        expect(search).to_be_focused()
+        expect(search).to_have_value('uninterrupted search')
+        assert shell.locator('#Library').get_attribute('aria-current')=='page'
+        if cold:
+            assert shell.frame(name='suite-Writing').evaluate('!state && !editors.size')
+            dialog=library.locator('dialog')
+            dialog.evaluate('d=>d.showModal()')
+            staged=subprocess.run([sys.executable,str(folder/'story-bridge.py'),'--profile',str(profile),
+                                   'update-suite','--stage-only'],capture_output=True,text=True,check=True,timeout=15)
+            assert json.loads(staged.stdout)['phase']=='staged' and not (root/'handoff').exists()
+            expect(dialog).to_be_visible()
+            assert desk.post('updates/launcher',{})['phase']=='checking'
+            for _ in range(120):
+                shell.wait_for_timeout(100)
+                status=desk.post('updates/launcher-status',{})
+                if status['phase']=='deferred':break
+            assert status['phase']=='deferred' and 'next Suite launch' in status['message'] and 'Library' in status['message'],status
+            expect(dialog).to_be_visible()
+            assert not (root/'handoff').exists()
+            dialog.evaluate('d=>d.close()')
+        choose('NovelAI Writing')
+        expect(frame.locator('[data-job="'+job+'"] textarea')).to_have_value('\nAnswer '+str(before+1),timeout=9000)
+        desk.call('dismiss',id=job)
+        expect(frame.locator('[data-job="'+job+'"]')).to_have_attribute('data-phase','dismissed-draft')
+        assert site.evaluate('sends')==before+1
+        print('Verified undisturbed Library search and single background generation on '+('cold start with deferred restart.' if cold else 'mode switch.'),flush=True)
     if engine:
+        choose('Media Library')
+        shell.wait_for_timeout(20500)
+        assert desk.call('web-status')['online']
+        library_test(False)
+        choose('Media Library')
+        expect(shell.frame_locator('iframe[name="suite-Library"]').get_by_label('Library search')).to_be_visible()
+        shell.evaluate('()=>remember')
         initial=site.evaluate('rows()')
         ctx.close()
         ctx=engine.launch_persistent_context(str(root/'blank-browser'),channel="msedge",headless=True,
@@ -180,7 +248,6 @@ def run(browser, url, root, engine=None):
         site.evaluate(mock,dict(script=setup['script'],id=identity,initial=initial))
         frame=shell.frame_locator('iframe[name="suite-Writing"]')
         editor=frame.get_by_role('textbox',name='Edit accepted passage')
-        expect(editor).to_have_value(original)
         for _ in range(250):
             if desk.call('web-status')['phase']=='ready' and desk.call('web-status')['online'] and site.locator('#proof').is_visible():
                 shell.wait_for_timeout(3000)
@@ -189,6 +256,8 @@ def run(browser, url, root, engine=None):
         assert desk.call('web-status')['online'] and site.evaluate('sends')==0
         assert len([t for t in ctx.pages if t.url==target])==1
         print('Verified clean restart, background reopen, automatic pairing and no automatic generation.',flush=True)
+        library_test(True)
+        expect(editor.first).to_have_value(original)
     site.evaluate('change()')
     frame.locator('#continue').click()
     try:
@@ -196,12 +265,12 @@ def run(browser, url, root, engine=None):
     except AssertionError:
         print('Post-restart diagnostics:',desk.call('web-status'),[(j['phase'],j['error']) for j in desk.call('snapshot')['jobs']],site.evaluate('sends'),flush=True)
         raise
-    assert site.evaluate('sends')==(0 if engine else 3) and editor.input_value()==original
+    assert site.evaluate('sends')==(1 if engine else 3) and editor.input_value()==original
     desk.call('web-resume',name='replace')
     frame.locator('#direction').fill('')
     frame.locator('#continue').click()
-    expect(frame.locator('[data-phase="draft"] textarea').last).to_have_value('\nAnswer '+('1' if engine else '4'),timeout=16000)
-    assert site.evaluate('sends')==(1 if engine else 4)
+    expect(frame.locator('[data-phase="draft"] textarea').last).to_have_value('\nAnswer '+('2' if engine else '4'),timeout=16000)
+    assert site.evaluate('sends')==(2 if engine else 4)
     # Keep an unrelated tab in front for chat delivery, Retry and the update.
     # Headless Chromium can report every page as visible. In that case model
     # hidden documents explicitly. Stop the page's recurring timer as well.
