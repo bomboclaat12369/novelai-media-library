@@ -8,6 +8,14 @@ const {chromium}=require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/playwr
  const page=await browser.newPage({viewport:{width:1700,height:1100}}),errors=[],requests=[];page.on('pageerror',e=>errors.push(e.message));page.on('request',r=>requests.push(new URL(r.url()).pathname));page.setDefaultTimeout(15000);
  await page.goto(info.url);await page.waitForFunction(()=>data?.images===18&&view);
  assert.match(await page.locator('#totals').textContent(),/^16 \/ 18 unassigned/);
+ await page.locator('#setsTab').click();
+ const existing=page.locator('#postList .post').filter({hasText:'Existing shoot'});
+ assert.match(await existing.textContent(),/2 images · library/);
+ await page.evaluate(async ids=>{await mutate('discard',{ids});},info.ids.slice(0,2));
+ assert.match(await existing.textContent(),/0 visible · 2 discarded in Workbench/);
+ await page.evaluate(async()=>{await mutate('undo');});
+ assert.match(await existing.textContent(),/2 images · library/);
+ await page.locator('#postsTab').click();
  const id=info.ids[2],card=page.locator(`#grid .card[data-id="${id}"]`);
  await page.locator('#highlightUnassigned').click();assert.equal(await page.locator('#highlightUnassigned').getAttribute('aria-pressed'),'true');
  assert.equal(await card.locator('.unassigned-label').isVisible(),true);

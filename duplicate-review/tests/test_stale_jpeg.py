@@ -60,3 +60,20 @@ class StaleJpegTests(unittest.TestCase):
         self.assertEqual(members(), [])
         self.path.write_bytes(self.pair)
         self.assertEqual(members(row), [])
+
+    def test_recovered_reference_obeys_prior_discard_and_live_removal(self):
+        engine, bulk, org, ids = fixture(self.root)
+        bulk.current['config'].update(character_id='alice', library_instance='one')
+        digest = sha256(self.path)
+        with org.db() as db:
+            db.execute("INSERT INTO discarded VALUES (?,?,?)", (digest, 'prior', '{}'))
+        org.load_dispositions()
+        row = dict(id='photo', path=str(self.path), sha=digest, character_id='alice', set_ids=['existing'])
+        summary = org.summary(placement=('alice','one',{'files':[row]}))
+        group = next(g for g in summary['sets'] if g.get('library_id')=='existing')
+        self.assertEqual((group['count'], group['discarded_count']), (2, 1))
+        self.assertNotIn(digest, group['members'])
+        self.assertNotIn('discarded_count', org.sets()['library:existing'])
+        cleared = org.summary(placement=('alice','one',{'files':[]}))
+        self.assertEqual(cleared['discarded_count'], 0)
+        self.assertNotIn(digest, org.discarded)

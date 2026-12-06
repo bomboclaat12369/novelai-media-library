@@ -227,7 +227,7 @@ class Organizer:
     def put_state(self,db,state):
         db.execute('INSERT OR REPLACE INTO state VALUES (?,?)',(self.scope,json.dumps(state)))
 
-    def sets(self,include_discarded=False):
+    def sets(self,include_discarded=False,*,show_hidden_counts=False):
         current=self.bulk.current or {};result={}
         for sid,g in current.get('library_sets',{}).items():
             result['library:'+sid]={'id':'library:'+sid,'name':g['name'],'colors':g.get('colors') or [],'categories':g.get('categories') or [],'favorite':bool(g.get('favorite')),'in_purgatory':bool(g.get('in_purgatory')),'members':[], 'library_id':sid,'saved':False}
@@ -251,7 +251,10 @@ class Organizer:
                 g['saved']=True;result[sid]=g
         for g in result.values():g['colors']=set_name_colors(g['name'],g.get('colors',[]))
         if not include_discarded:
-            for g in result.values():g['members']=[i for i in g['members'] if i in self.catalog and i not in self.discarded]
+            for g in result.values():
+                if show_hidden_counts:
+                    g['discarded_count']=sum(i in self.discarded for i in g['members'])
+                g['members']=[i for i in g['members'] if i in self.catalog and i not in self.discarded]
         for g in result.values():
             # Sources and origins include confirmed duplicate-to-keeper provenance.
             # Derive this tag so removals and undone connections cannot leave a stale label.
@@ -485,7 +488,8 @@ class Organizer:
     def summary(self, *, placement=None):
         with self.lock,self.bulk.lock:
             self.bind(check_downloads=True);self.refresh_library_placement(force=True, snapshot=placement,recover=True)
-            state=self.state();state.pop('save_receipts',None);state['selection']=[i for i in state.get('selection',[]) if i in self.catalog and i not in self.discarded];sets=self.sets();assigned={i for g in sets.values() for i in g['members']}
+            state=self.state();state.pop('save_receipts',None);state['selection']=[i for i in state.get('selection',[]) if i in self.catalog and i not in self.discarded]
+            sets=self.sets(show_hidden_counts=True);assigned={i for g in sets.values() for i in g['members']}
             reference=state.get('suggestion_reference')
             if reference not in self.catalog or reference in self.discarded or self.catalog[reference].get('quarantine_only'):state['suggestion_reference']='';reference=None
             with self.db() as db:statuses=dict(db.execute('SELECT id,status FROM posts WHERE scope=?',(self.scope,)))
@@ -558,8 +562,9 @@ class Organizer:
         # memory, leaving saved inventories, drafts and decisions intact.
         groups=self.bulk.current.get('library_sets',{})
         if not groups:return
-        for key in self.recovered_refs:self.catalog.pop(key,None)
-        self.recovered_refs.clear()
+        previous=self.recovered_refs
+        for key in previous:self.catalog.pop(key,None)
+        self.recovered_refs=set()
         known={item.get('sha') for item in self.catalog.values()}
         for row in catalog['files']:
             digest=row.get('sha')
@@ -578,6 +583,8 @@ class Organizer:
             self.catalog[digest]={'id':digest,'path':str(path),'stamp':stamp,'sha':digest,'sources':{source['key']:source},
                                   'origins':[source],'copies':[],'reference':True,'existing_sets':memberships}
             self.recovered_refs.add(digest)
+        if self.recovered_refs!=previous:
+            self.load_dispositions()
 
     def refresh_library_placement(self,force=False,*,snapshot=None,include_rapid=False,include_set_names=False,recover=False):
         # Live metadata also covers inventories saved before placement badges existed.

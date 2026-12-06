@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "id": "workbench-recover-single-jpeg-2.0.103",
+  "id": "workbench-hidden-set-photos-2.0.104",
   "components": [
     "workbench"
   ],
   "publish": true,
-  "workbench_notes": "Workbench now recognizes single JPEG photos with a stale second-frame index. Opening a saved collection restores verified missing Library Set photos without a rescan. Genuine multi-image files remain excluded."
+  "workbench_notes": "The Set list explains how many photos are hidden by Workbench discard decisions. Saved inventories recover verified single JPEGs with stale multi-picture headers while honoring those decisions. No rescan needed."
 }
