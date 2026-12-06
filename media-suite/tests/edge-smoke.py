@@ -93,7 +93,12 @@ def verify(page, address, root):
     owner = select.locator("option").filter(has_text="Suite QA Patricia").get_attribute("value")
     select.select_option(value=owner)
     library.get_by_text("Local library connected", exact=True).first.wait_for()
+    # Library 2.9.57 moved the standalone updater into Tools. Open the menu
+    # in both contexts so its collapsed state cannot satisfy the Suite check.
+    library.get_by_role("button", name="Tools", exact=True).click()
+    expect(library.locator("#naiLibToolsPanel")).to_be_visible()
     expect(library.locator("#naiUpdateStatus")).to_be_hidden()
+    library.get_by_role("button", name="Tools", exact=True).click()
     until(library, "Array.from(document.getElementById('nai-media-host').shadowRoot.querySelectorAll('img')).some(img => img.naturalWidth > 0)")
     media_id = json.loads((root / "Media data/library.json").read_text(encoding="utf-8"))["media"][0]["id"]
     partial = page.request.get(library.url.split("/library/")[0] + f"/api/media/{media_id}/original", headers={"Range":"bytes=0-7"})
@@ -153,6 +158,7 @@ def verify(page, address, root):
     try:
         ports = json.loads((root / "test-ports.json").read_text())
         direct.goto(f"http://127.0.0.1:{ports[0]}/library/")
+        direct.get_by_role("button", name="Tools", exact=True).click()
         direct.get_by_role("button", name="Check updates", exact=True).wait_for()
         direct.goto((root / "Workbench data/state/running-url.txt").read_text().strip())
         direct.locator("#programUpdate").wait_for()
