@@ -57,6 +57,12 @@ From the source checkout, use `python media-suite/story-bridge.py`. On an update
 3. On Walker’s explicit generation request, run `generate <id>` once, or use **Generate plan** in the Suite. In website mode use a continuation with an optional direction and no separate lore override. The duplicate supplies lore. Run `response <id> --out <private-response.json>` to review the original response, request, current revision and draft against the accepted evidence. Website requests record the rows staged for NovelAI. Record continuity issues or request a revision before delivery.
 4. Run `deliver <id> --note-file <private-review.txt>`. Add `--text-file <private-edited-draft.txt>` to deliver an edited version while retaining the original output. The open editor picks up the draft automatically. Walker decides when to keep it.
 
+### Continue a private website review
+
+In Media Suite 1.9.2 or later, each approved step can build on the prior NovelAI take before Keep. Inspect the previous response and its `draft` first. For the next plan use a fresh ID, the same source revision, context and cursor, and a new direction. Set `parent` to the pending review ID and `carry` to the full reviewed prose so far, using LF newlines. Include the intended leading space or line break at the join. Leave off any unfinished tail that should be regenerated. Use `carry` only for prose from the reviewed draft. Keep instructions and review notes separate.
+
+Each step requires its own explicit generation within the agreed limit. The website receives the accepted prefix, the reviewed prose and the current instruction. A successful step folds the previous review into the new one. Its `response` holds only the latest output and its `draft` contains the combined text. Original requests and responses remain available by ID. Deliver the final reviewed draft once. Stop on conflicts or a changed source. No step edits the manuscript before Keep.
+
 ## Private storage
 
 The Suite reads the workspace pointer in its local application-data folder. On first use it can import the verified reader copy in that checkout’s ignored `novelai-story/private/writing-seed/<source-id>/`. It checks the full original, audited byte prefix and reader digest recorded in `source.json`. Optional `memory.txt`, `authors-note.txt`, `lorebook.lorebook` and `generation.preset` alongside the seed initialize its private settings.

@@ -244,6 +244,46 @@ def run(browser, url, root, engine=None):
             shell.wait_for_timeout(100)
         raise AssertionError(('No native click',desk.call('web-status')))
     with concurrent.futures.ThreadPoolExecutor() as pool:
+        # A reviewed extension is a new Send at the original cursor. No step
+        # commits a temporary copy to the manuscript or exposes a partial draft.
+        from urllib.error import HTTPError
+        assert site.evaluate('rows()[0].text')==original.split('\n')[0]
+        first,task=submit()
+        assert complete(task)["phase"]=="review"
+        start=desk.call("snapshot")
+        point=dict(base=start['storyVersion'],contextVersion=start['contextVersion'],page=start['page'],
+                   offset=split,blockIndex=0,chatReview=True)
+        carry=desk.call('response',id=first)['draft']+' (reviewed)'
+        parent=first
+        for guide in ('Move to the next platform.', 'End at the clock.'):
+            step=uuid.uuid4().hex
+            plan=dict(id=step,parent=parent,direction=guide,carry=carry,**point)
+            for wrong in [dict(plan,offset=split-1),dict(plan,carry='')]:
+                try:desk.call('plan',**wrong)
+                except HTTPError as e:assert e.code in (400,409)
+                else:raise AssertionError('Invalid carry accepted')
+            assert desk.call('plan',**plan)['phase']=='planned'
+            assert desk.call('plan',**plan)['phase']=='planned'
+            before=site.evaluate('sends')
+            assert complete(pool.submit(desk.call,'generate',id=step))['phase']=='review'
+            part=desk.call('response',id=step)
+            request=json.loads(part['request'])
+            assert not request.get('retryOf') and site.evaluate('sends')==before+1
+            expected=[dict(text=t,source='story') for t in (original[:split]+carry).split('\n')]
+            assert request['rows']==expected+[dict(text=guide,source='instruction')]
+            assert part['draft']==carry+part['response'] and desk.call('export')['text']==original
+            assert desk.call('response',id=parent)['phase']=='continued'
+            assert all(j['id']!=parent for j in desk.call('snapshot')['jobs'])
+            parent,carry=step,part['draft']
+        desk.call('deliver',id=parent,note='Checked the route.')
+        expect(frame.locator('[data-job="'+parent+'"] textarea')).to_have_value(carry,timeout=10000)
+        draft=next(j for j in desk.call('snapshot')['jobs'] if j['id']==parent)
+        desk.call('keep',id=parent,hash=draft['hash'])
+        assert desk.call('export')['text']==original[:split]+carry+original[split:]
+        desk.call('undo-keep',id=parent)
+        assert desk.call('export')['text']==original
+        print('Verified three linked steps, private intermediate reviews, one combined draft, Keep and Undo.',flush=True)
+        prior_rows=site.evaluate('rows().map(({text,source})=>({text,source}))')
         job,task=submit()
         assert complete(task)["phase"]=="review"
         result=desk.call('response',id=job)
@@ -256,7 +296,7 @@ def run(browser, url, root, engine=None):
         def blob(key):return gzip.decompress((history/'objects'/key).read_bytes()).decode()
         record=json.loads(blob((history/'head').read_text()))
         saved=json.loads(blob(next(j['websiteBackup'] for j in record['jobs'] if j['id']==job)))
-        assert saved and saved[0]['text']==original.split('\n')[0]
+        assert saved and saved==prior_rows
         desk.call("deliver",id=job,note="Checked the cursor.")
         expect(frame.locator('[data-job="'+job+'"] textarea')).to_have_value(result['response'],timeout=8500)
         print('Verified chat generation and draft delivery with hidden documents and the editor timer suspended.',flush=True)

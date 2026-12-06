@@ -21,6 +21,7 @@ internal sealed class WritingInput
     public string Hash { get; set; }
     public string Id { get; set; }
     public string Parent { get; set; }
+    public string Carry { get; set; }
     public string Text { get; set; }
     public string Direction { get; set; } = "";
     public string Lore { get; set; } = "";
@@ -74,7 +75,7 @@ internal sealed class WritingDesk
         var changes = s.Pages.Where(p => x.Revisions != null &&
                 (!x.Revisions.TryGetValue(p.Id, out var revision) || revision != p.Revision))
             .Select(p => new {p.Id, hash = p.Revision, text = store.Text(p.Text), blocks = store.Blocks(p)}).ToArray();
-        var jobs = s.Jobs.Where(j => (ids?.Contains(j.Page) ?? (j.Page == page.Id)) && (j.Phase != "kept" || j.KeptAt == s.StoryVersion))
+        var jobs = s.Jobs.Where(j => j.Phase != "continued" && (ids?.Contains(j.Page) ?? (j.Page == page.Id)) && (j.Phase != "kept" || j.KeptAt == s.StoryVersion))
             .Select(j => new {j.Id, j.Page, j.Phase, j.Direction, j.Intent, j.ChatReview, j.Error, j.Note, j.Base, j.ContextVersion,
                 j.Offset, j.BlockIndex, j.Instant, j.InsertEnd, hash = j.Draft, text = j.Phase == "draft" ? store.Text(j.Draft) : null});
         var active = s.Jobs.LastOrDefault(j => j.Page != page.Id && j.Phase is "draft" or "planned" or "review"
@@ -103,7 +104,8 @@ internal sealed class WritingDesk
         {
             if (existing.Page != x.Page || existing.Base != x.Base || existing.Direction != x.Direction || existing.Lore != lore
                 || existing.Intent != x.Intent || existing.Parent != x.Parent || existing.Evidence != evidence || existing.ChatReview != chatReview
-                || existing.Offset != x.Offset || x.BlockIndex.HasValue && existing.BlockIndex != x.BlockIndex || existing.Instant != x.Instant)
+                || existing.Offset != x.Offset || x.BlockIndex.HasValue && existing.BlockIndex != x.BlockIndex || existing.Instant != x.Instant
+                || (existing.Carry == null ? null : store.Text(existing.Carry)) != x.Carry)
                 throw new WritingConflict("That plan ID already belongs to another request.");
             return new {existing.Id, existing.Phase};
         }
@@ -130,8 +132,33 @@ internal sealed class WritingDesk
             Offset = x.Offset, BlockIndex = x.Offset.HasValue ? store.Cursor(source, x.Offset.Value, x.BlockIndex) : null,
             SourceText = source.Text, SourceInstructions = source.Instructions, Instant = x.Instant,
             Lore = lore, Evidence = evidence, ChatReview = chatReview, Parent = x.Parent, ContextVersion = s.ContextVersion};
+        if (x.Carry != null)
+        {
+            CheckText(x.Carry);
+            if (string.IsNullOrWhiteSpace(x.Carry) || x.Carry.Length > 60000 || x.Carry.Contains('\r'))
+                throw new ArgumentException("Supply the reviewed prose with LF line breaks, up to 60,000 characters.");
+            RequireReview(s, j, parent);
+            j.Carry = store.PutText(x.Carry);
+        }
         s.Jobs.Add(j);
         return new {j.Id, j.Phase};
+    }
+    private static void RequireReview(WritingState s, WritingJob next, WritingJob previous)
+    {
+        if (!s.WebsiteEnabled || !next.ChatReview || next.Instant || next.Intent != "continue" || next.Lore.Length != 0 ||
+            previous is not {Phase:"review", ChatReview:true, Intent:"continue", Raw:not null, WebsiteBackup:not null} ||
+            previous.Base != next.Base || previous.ContextVersion != next.ContextVersion || previous.Page != next.Page ||
+            previous.Offset != next.Offset || previous.BlockIndex != next.BlockIndex ||
+            previous.SourceText != next.SourceText || previous.SourceInstructions != next.SourceInstructions)
+            throw new WritingConflict("Continue only a pending website review at the same story revision and cursor.");
+    }
+    private void Receive(WritingState s, WritingJob j, string reply)
+    {
+        j.Raw = store.PutText(reply);
+        var prefix = store.Text(j.Carry);
+        j.Draft = store.PutText(prefix + reply.ReplaceLineEndings("\n"));
+        if (j.Carry != null && s.Job(j.Parent).Phase == "review")
+            s.Job(j.Parent).Phase = "continued";
     }
     private static WritingPage Original(WritingJob job) =>
         new() {Id = job.Page, Text = job.SourceText, Instructions = job.SourceInstructions};
@@ -145,12 +172,13 @@ internal sealed class WritingDesk
             if (s.Jobs.Any(other => other.Phase == "generating")) throw new WritingConflict("A generation is already running.");
             if (j.ContextVersion != s.ContextVersion) throw new WritingConflict("Story context changed. Retry from the current Memory and Lorebook.");
             var page = j.SourceText == null ? s.Page(j.Page) : Original(j);
+            if (j.Carry != null) RequireReview(s, j, s.Job(j.Parent));
             if(s.WebsiteEnabled)
             {
                 if(j.Intent!="continue" || j.Lore.Length!=0)
                     throw new ArgumentException("Website mode uses the linked story’s lore. Use a continuation or an inline direction.");
                 var parent=j.Parent==null ? null : s.Job(j.Parent);
-                string retry=parent?.Raw!=null && parent.Direction==j.Direction && parent.Offset==j.Offset &&
+                string retry=j.Carry==null && parent?.Carry==null && parent?.Raw!=null && parent.Direction==j.Direction && parent.Offset==j.Offset &&
                     parent.BlockIndex==j.BlockIndex && parent.SourceText==j.SourceText &&
                     parent.SourceInstructions==j.SourceInstructions ? j.Parent : null;
                 native=WebsiteRequest.Create(store,s,j,page,retry);
@@ -184,9 +212,8 @@ internal sealed class WritingDesk
         }
         return store.Change<object>("generation-received", s => {
             var j = s.Job(id);
-            j.Raw = store.PutText(reply);
+            Receive(s,j,reply);
             if (receipt != null) j.Note = receipt;
-            j.Draft = store.PutText(reply.ReplaceLineEndings("\n"));
             j.Phase = j.ChatReview ? "review" : "draft";
             return new {j.Id, j.Phase};
         });
@@ -409,8 +436,7 @@ internal sealed class WritingDesk
             var j=s.Job(x.Id);
             if(j.WebsiteBackup==null || j.Raw!=null || j.Phase is not ("failed" or "dismissed-failed") ||
                !s.WebsiteEnabled || s.WebsiteLink!=x.Name)throw new WritingConflict("Late receipt no longer matches.");
-            j.Raw=store.PutText(x.Text);
-            j.Draft=store.PutText(x.Text.ReplaceLineEndings("\n"));
+            Receive(s,j,x.Text);
             j.Note=x.Note+" · recovered";j.Error=null;
             j.Phase=(j.Phase=="dismissed-failed"?"dismissed-":"")+(j.ChatReview?"review":"draft");
             return true;

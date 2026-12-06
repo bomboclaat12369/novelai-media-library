@@ -29,7 +29,9 @@ internal sealed record WebsiteRequest(string Id, WebsiteRow[] Rows, string Retry
         }
         string direction=job.Direction.Trim();
         if(direction.StartsWith('{') && direction.EndsWith('}'))direction=direction[1..^1].Trim();
-        Prose(excerpt.Accepted[at..],direction.Length!=0);
+        // Rebuild from the original insertion point on each step. Previous
+        // planning instructions and the untouched suffix stay out of the prompt.
+        Prose(excerpt.Accepted[at..]+store.Text(job.Carry),direction.Length!=0);
         if(direction.Length!=0)rows.Add(new(direction.ReplaceLineEndings(" "),"instruction"));
         if(rows.Count==0)throw new ArgumentException("Add prose or an instruction before the cursor.");
         return new(job.Id,rows.ToArray(),retry);

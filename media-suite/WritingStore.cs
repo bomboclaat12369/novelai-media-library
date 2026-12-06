@@ -32,6 +32,8 @@ internal sealed class WritingJob
     public string Lore { get; set; }
     public string Evidence { get; set; }
     public string Parent { get; set; }
+    // Private reviewed prose carried into this step. Never part of a saved page until Keep.
+    public string Carry { get; set; }
     public string Phase { get; set; } = "planned";
     public string Request { get; set; }
     public string WebsiteBackup { get; set; }

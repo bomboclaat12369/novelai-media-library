@@ -110,6 +110,12 @@ def main():
         plan = json.loads(args.file.read_text(encoding="utf-8-sig"))
         data = {k: plan[k] for k in ("page", "base", "direction")}
         data.update({k: plan[k] for k in ("id", "intent", "parent", "lore", "evidence", "contextVersion", "offset", "blockIndex") if k in plan})
+        if "carry" in plan:
+            if tuple(map(int, desk.version.split("."))) < (1,9,2):
+                raise ValueError("Update Media Suite before continuing a reviewed draft.")
+            if not plan.get("parent") or not isinstance(plan["carry"],str) or not plan["carry"].strip():
+                raise ValueError("A continuation requires the parent review ID and its reviewed prose.")
+            data["carry"] = plan["carry"]
         data.setdefault("id", uuid.uuid4().hex)
         return desk.call("plan", **data, chatReview=True)
     if args.command == "generate":
