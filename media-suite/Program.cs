@@ -95,6 +95,7 @@ internal static class Program
         using var replace = new AutoResetEvent(false);
         string requestedLauncher = null;
         host.FindLauncher = updates.NewerProgram;
+        host.CheckLauncher = CheckSuite;
         host.ReplaceLauncher = path => { requestedLauncher = path; replace.Set(); };
         host.Updates = apps;
         host.StartAsync(resumeTabs).GetAwaiter().GetResult();

@@ -6,7 +6,15 @@ let updateTimer, reconnectTimer, tabPreparation, requested = false, lastRun;
 
 function connectPresence() {
   presence = new EventSource('/api/presence?tab=' + tabId);
-  presence.addEventListener('suite-pulse', () => document.dispatchEvent(new Event('suite-pulse')));
+  presence.addEventListener('suite-pulse', () => {
+    if (!tabPreparation) document.dispatchEvent(new Event('suite-pulse'));
+  });
+  // Network events still arrive when background page timers are coalesced.
+  // On a launcher restart the new host's session restores the prepared mode.
+  presence.onopen = () => {
+    if (tabPreparation?.plan.launcher) session().catch(() => {});
+    else document.dispatchEvent(new Event('suite-pulse'));
+  };
   presence.addEventListener('suite-update', event => handleUpdate(JSON.parse(event.data)));
   presence.onerror = () => { if (tabPreparation?.plan.launcher) watchLauncher(); };
 }
@@ -29,13 +37,15 @@ function frameMessage(page, message) {
 
 function watchLauncher() {
   if (reconnectTimer || !tabPreparation?.plan.launcher) return;
+  const work = tabPreparation;
   async function poll() {
-    if (!tabPreparation?.plan.launcher) { reconnectTimer = null; return; }
+    if (work !== tabPreparation) return;
     // session() reloads this exact tab only after the replacement is listening.
     try { await session(); } catch { }
-    reconnectTimer = setTimeout(poll, 650);
+    if (work === tabPreparation) reconnectTimer = setTimeout(poll, 650);
   }
-  reconnectTimer = setTimeout(poll, 250);
+  reconnectTimer = -1;
+  void poll();
 }
 
 function rememberReturn(work) {

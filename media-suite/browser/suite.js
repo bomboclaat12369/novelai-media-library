@@ -73,6 +73,7 @@ async function connect(page) {
     frame.addEventListener('load', async () => {
       if (page.frame !== frame) return;
       page.loaded = true; page.feedback.hidden = true; frame.hidden = false;
+      if (page.button.id === 'Writing') document.dispatchEvent(new Event('suite-pulse'));
       if (page.restoreOwner) {
         const owner = page.restoreOwner;
         delete page.restoreOwner;
@@ -100,6 +101,7 @@ function select(id) {
   });
   if (!page.frame) connect(page);
   else if (id === 'Battles') openBattles();
+  document.dispatchEvent(new Event('suite-pulse'));
 }
 
 for (const button of picker.querySelectorAll('nav button')) {

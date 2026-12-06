@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 import sys
+import time
 import uuid
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -23,19 +24,46 @@ class Desk:
         self.http = build_opener(ProxyHandler({}), LocalOnly())
         session = Request(self.origin + "/api/session", headers={"X-Suite-Request": "session"})
         with self.http.open(session, timeout=5) as response:
-            self.token = json.load(response)["token"]
+            info = json.load(response)
+            self.token = info["token"]
+            self.version = info["version"]
 
     def call(self, action, **data):
-        req = Request(self.origin + "/api/writing/" + action, json.dumps(data, ensure_ascii=False).encode(),
+        return self.post("writing/" + action, data, timeout=870 if action == 'generate' else 145)
+
+    def post(self, path, data, timeout=10):
+        req = Request(self.origin + "/api/" + path, json.dumps(data, ensure_ascii=False).encode(),
                       headers={"Origin": self.origin, "X-Suite-Request": self.token, "Content-Type": "application/json"})
-        with self.http.open(req, timeout=870 if action == 'generate' else 145) as response:
+        with self.http.open(req, timeout=timeout) as response:
             return json.load(response)
+
+    def update_launcher(self, profile):
+        # Start once. A dropped connection during the restart is never a
+        # reason to submit another update or acknowledge on behalf of a tab.
+        run = self.post("updates/launcher", {})
+        end = time.monotonic() + 200
+        while time.monotonic() < end:
+            if run["phase"] in ("done", "deferred", "error"):
+                return {"version": self.version, **run}
+            time.sleep(1)
+            try:
+                current = Desk(profile)
+                if current.version != self.version:
+                    return {"phase": "restarted", "version": current.version}
+                status = current.post("updates/launcher-status", {})
+                if status["id"] != run["id"]:
+                    raise ValueError("The active Suite update changed. Check its status before continuing.")
+                run = status
+            except (URLError, TimeoutError, ConnectionError):
+                continue
+        raise ValueError("The Suite update could not be confirmed. Check Mode → Updates.")
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--profile", type=Path, default=Path(os.environ["LOCALAPPDATA"]) / "NovelAI Media Suite")
     sub = p.add_subparsers(dest="command", required=True)
+    sub.add_parser("update-suite", help="Install a verified launcher update in the background after every open tab agrees")
     sub.add_parser("status", help="Show setup and draft IDs without printing prose").add_argument("--page")
     context = sub.add_parser("context", help="Save accepted context and its revision for planning")
     context.add_argument("--page")
@@ -55,6 +83,8 @@ def main():
     deliver.add_argument("--text-file", type=Path, help="Optional edited draft; original output is retained")
     args = p.parse_args()
     desk = Desk(args.profile)
+    if args.command == "update-suite":
+        return desk.update_launcher(args.profile)
     if args.command == "status":
         s = desk.call("snapshot", page=args.page)
         return {k: s[k] for k in ("configured", "page", "storyVersion", "contextVersion", "loreCount", "incomingPage", "pilotAt")} | {

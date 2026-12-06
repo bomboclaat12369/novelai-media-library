@@ -51,6 +51,8 @@ internal sealed class WritingDesk
     private readonly string secret;
     private readonly SemaphoreSlim generation = new(1, 1);
     private readonly WebsiteSession edge;
+    internal bool AwaitingWebsite => edge.AwaitingWebsite;
+    internal Action WakeTabs { get; set; }
     internal object PrepareWebsite(string folder,Uri address,string url) =>
         WebsiteSetup.Prepare(store,folder,address,url);
     internal object InstalledWebsite(string folder,Uri address) =>
@@ -164,7 +166,7 @@ internal sealed class WritingDesk
         string reply, receipt = null;
         try
         {
-            if(native!=null) (reply,receipt)=await edge.Send(native);
+            if(native!=null) (reply,receipt)=await edge.Send(native,WakeTabs);
             else reply = await provider.Generate(send.key, send.body);
         }
         catch (Exception error)

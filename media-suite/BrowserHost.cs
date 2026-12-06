@@ -57,7 +57,11 @@ internal sealed partial class BrowserHost : IDisposable
     private volatile bool ready;
 
     internal BrowserHost(Preferences settings, string folder, Services services, WritingDesk writing = null)
-    { this.settings = settings; this.folder = folder; this.services = services; this.writing = writing ?? new WritingDesk(folder); }
+    {
+        this.settings = settings; this.folder = folder; this.services = services;
+        this.writing = writing ?? new WritingDesk(folder);
+        this.writing.WakeTabs = () => { lock (requestLock) Pulse(); };
+    }
 
     private readonly WritingDesk writing;
 
@@ -180,6 +184,13 @@ internal sealed partial class BrowserHost : IDisposable
         if (req.Method != "POST") { res.StatusCode = 405; return; }
         if (req.Headers.Origin != Address.GetLeftPart(UriPartial.Authority) || req.Headers["X-Suite-Request"] != token)
         { res.StatusCode = 403; return; }
+        if(path is "/api/updates/launcher" or "/api/updates/launcher-status")
+        {
+            if(CheckLauncher==null || ReplaceLauncher==null){res.StatusCode=503;return;}
+            var run=path.EndsWith("/launcher",StringComparison.Ordinal)?StartUpdate(null):UpdateStatus();
+            await res.WriteAsJsonAsync(new {run.id,run.phase,run.message});
+            return;
+        }
         if(path is "/api/writing/web-setup" or "/api/writing/web-files")
         {
             try
@@ -198,7 +209,10 @@ internal sealed partial class BrowserHost : IDisposable
         }
         if (path.StartsWith("/api/writing/", StringComparison.Ordinal))
         {
-            await writing.Handle(context, path["/api/writing/".Length..]);
+            string action=path["/api/writing/".Length..];
+            await writing.Handle(context, action);
+            if (res.StatusCode==200 && action is "plan" or "generate" or "deliver" or "web-result" or "web-cancel" or "web-fail")
+                writing.WakeTabs();
             return;
         }
         if (req.ContentLength.GetValueOrDefault() > 32768 || req.Headers.ContainsKey("Transfer-Encoding"))

@@ -42,6 +42,10 @@ When changing the linked story or local Suite address, prepare the link again, r
 
 ## Chat workflow
 
+**Background use from 1.8.2.** Leave one Suite tab in Writing and the dedicated website copy open in the same Edge profile. Both may be behind other tabs. The desktop event stream prompts the editor to fetch new drafts and wakes the connection when a request is queued. Only an explicit generation request can send text. If Edge suspends a document completely, delivery can pause until it resumes. Keep the website document open to preserve Retry and pending results.
+
+For an authorized desktop update, run `story-bridge.py update-suite` from the active installation. It checks for a verified launcher release, asks each open Suite tab to save, and reports the new running version or a reason for deferral. Open work, an unresolved edit, or a pending response can block the restart. No tab needs to be selected. The normal Mode menu still checks all connected programs. Writing Link 1.1.0 continues to work without reinstallation.
+
 The installed launcher hosts the editor and its authenticated loopback API. Open the Suite once. The shipped `story-bridge.py` uses Python’s standard library. It reads the local launcher port and obtains a Suite session token. The NovelAI credential stays inside the Windows host.
 
 For a specific insertion, put the caret in the manuscript and choose **Mark for chat**. Run `context --marked --out <private-context.json>`. Copy the returned `page`, `offset` and `blockIndex` into the plan. The offset counts UTF-16 units in the passage and the index counts preceding instruction boxes. Read `accepted` and `instructions` separately. The remaining passage is available for continuity checks. Changes to the manuscript invalidate the mark. The reviewed draft appears at the marked position and stays editable until Keep.

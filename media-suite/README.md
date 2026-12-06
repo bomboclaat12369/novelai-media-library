@@ -8,7 +8,7 @@ To generate through NovelAI’s own editor, choose **Writing settings → Advanc
 
 ## Install
 
-For first-time setup, run **Install-Media-Suite.cmd** from the [Windows suite release](https://github.com/bomboclaat12369/novelai-media-library/releases/tag/media-suite-v1.8.1). Your Desktop and Start shortcuts use the frontmost Edge browser window and its profile. If that window already has a suite tab, the shortcut selects it. When all Edge windows are closed, the shortcut starts Edge normally. To install from the ZIP, extract it and double-click **Install Media Suite.cmd**.
+For first-time setup, run **Install-Media-Suite.cmd** from the [Windows suite release](https://github.com/bomboclaat12369/novelai-media-library/releases/tag/media-suite-v1.8.2). Your Desktop and Start shortcuts use the frontmost Edge browser window and its profile. If that window already has a suite tab, the shortcut selects it. When all Edge windows are closed, the shortcut starts Edge normally. To install from the ZIP, extract it and double-click **Install Media Suite.cmd**.
 
 From version 1.4.0, choose **Mode → Updates… → Update Media Suite**. One press checks the Windows launcher, Media Library and Battles, Workbench, and After Hours and applies available verified releases. Each open tab keeps its Edge window, profile, address and selected mode. The updater refreshes a changed app when needed. Open reviews and active operations can defer an update. The dialog shows each program’s result and tells you when to retry.
 

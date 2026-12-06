@@ -41,7 +41,9 @@ internal sealed class WebsiteSession
     private string owner, phase="offline", note="Open your linked NovelAI story in Edge.";
     private DateTime seen, deadline, lateUntil;
     private string late;
-    private bool outdated;
+    private DateTime outdated;
+    private DateTime writingSeen, linkSeen;
+    internal bool AwaitingWebsite { get { lock(gate)return job!=null || (late!=null && DateTime.UtcNow<lateUntil); } }
     private readonly TimeSpan deliveryLimit;
     internal WebsiteSession(TimeSpan? deliveryLimit=null) =>
         this.deliveryLimit=deliveryLimit??TimeSpan.FromSeconds(115);
@@ -56,8 +58,19 @@ internal sealed class WebsiteSession
         completion?.TrySetException(Error(message));
         completion=null; job=null;
     }
-    internal async Task<(string Text,string Receipt)> Send(WebsiteRequest next)
+    internal async Task<(string Text,string Receipt)> Send(WebsiteRequest next,Action wake=null)
     {
+        // An idle Edge tab may have missed a timer. Let it re-establish the
+        // connection before assigning any work. Never replay an assigned job.
+        if(wake!=null)
+        {
+            for(int i=0;i<30;i++)
+            {
+                lock(gate)if(Online || phase=="paused" || job!=null)break;
+                if(i%10==0)wake();
+                await Task.Delay(250);
+            }
+        }
         Task<(string,string)> pending;
         lock(gate)
         {
@@ -67,6 +80,7 @@ internal sealed class WebsiteSession
             pending=completion.Task;phase="queued";note="Waiting for the linked editor…";
             deadline=DateTime.UtcNow.AddSeconds(115);
         }
+        wake?.Invoke();
         while(!pending.IsCompleted)
         {
             TimeSpan left;
@@ -96,8 +110,20 @@ internal sealed class WebsiteSession
         {
             if(late!=null && DateTime.UtcNow>=lateUntil)
             {late=null;note="No late receipt. Inspect the linked copy before resuming.";}
-            object Status()=>new {online=Online,phase=Online?phase:"offline",active=job!=null,
-                note=Online?note:outdated?"Reload Writing Link 1.1 at edge://extensions and reopen both tabs.":"Open your linked story and Writing in the same Edge profile."};
+            string OfflineNote()
+            {
+                if(DateTime.UtcNow<outdated)return "Reload Writing Link 1.1 at edge://extensions and reopen both tabs.";
+                if(DateTime.UtcNow<linkSeen)return "Writing Link is running. Open the linked working copy from Advanced and check its Suite button.";
+                if(DateTime.UtcNow<writingSeen)return "Writing is open. Check that Writing Link is enabled in this Edge profile.";
+                return "Open NovelAI Writing and the linked copy in the same Edge profile. Both can stay in the background.";
+            }
+            object Status()=>new {online=Online,phase=Online?phase:"offline",active=job!=null,note=Online?note:OfflineNote()};
+            if(action=="web-presence")
+            {
+                writingSeen=DateTime.UtcNow.AddSeconds(20);
+                if(x.Note=="linked")linkSeen=writingSeen;
+                return Status();
+            }
             if(action=="web-status")return Status();
             if(action=="web-resume")
             {
@@ -119,8 +145,8 @@ internal sealed class WebsiteSession
             if(!Guid.TryParse(x.Token,out _))throw Error("Reconnect the linked Edge tabs.");
             if(action=="web-connect")
             {
-                outdated=x.Version!=110;
-                if(outdated)throw Error("Reload Writing Link 1.1 in Edge.");
+                if(x.Version!=110){outdated=DateTime.UtcNow.AddSeconds(15);throw Error("Reload Writing Link 1.1 in Edge.");}
+                outdated=default;
                 if(owner!=x.Token && job!=null && phase!="sent")
                     Fail("Writing reconnected before Send. Check the copy and resume.");
                 if(owner!=x.Token)replaceChanged=false;

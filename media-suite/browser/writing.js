@@ -439,10 +439,17 @@ let storyScript='';
 function showWebsiteFiles(info){
   storyScript=info.script;el('web-folder').value=info.folder;el('web-install').hidden=false;
 }
-async function webStatus(){
-  if(!state?.websiteEnabled || !el('advanced-dialog').open)return;
+async function webStatus(presence=false){
+  if(!state?.websiteEnabled || (!presence && !el('advanced-dialog').open))return;
   try{
-    const s=await api('web-status');
+    let s;
+    if (presence && state.link && navigator.locks?.query) {
+      // The extension owns this origin-local lock. Report only its presence,
+      // never lock IDs, tab titles, or the contents of the linked document.
+      const locks=await navigator.locks.query();
+      const linked=locks.held.some(item=>item.name==='suite-writing-'+state.link);
+      s=await api('web-presence',{name:state.link,note:linked?'linked':'open'});
+    } else s=await api('web-status');
     el('web-status').textContent=s.note;
     el('web-cancel').hidden=!s.active;
     el('web-resume').hidden=el('web-replace-label').hidden=s.phase!=='paused';
@@ -535,9 +542,26 @@ window.addEventListener('message', async event => {
     await flushAll(); port.postMessage({reload:true});
   } catch (e) { port.postMessage({reason:e.message}); } finally { port.close(); }
 });
-async function poll() {
+// Use the launcher's event stream for chat delivery even when Edge delays
+// a hidden tab's timers. A foreground refresh also catches an actual sleep.
+async function syncWriting() {
   try { await refresh(); } catch (e) { warn(e.message); }
-  setTimeout(poll, document.hidden ? 4500 : 1400);
+}
+const onPulse = () => {
+  if (document.hidden) void syncWriting();
+  if (!window.frameElement?.closest('[hidden]')) void webStatus(true);
+};
+if (parent!==window) {
+  window.addEventListener('pageshow', () => parent.document.addEventListener('suite-pulse',onPulse));
+  window.addEventListener('pagehide', () => parent.document.removeEventListener('suite-pulse',onPulse));
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) flushAll().catch(e => warn(e.message));
+  else void syncWriting();
+});
+async function poll() {
+  await syncWriting();
+  setTimeout(poll, document.hidden ? 30000 : 1400);
 }
 
 poll();

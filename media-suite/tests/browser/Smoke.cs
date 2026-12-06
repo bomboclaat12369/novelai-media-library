@@ -24,7 +24,14 @@ if(args[0]=="--website-host")
     });
     var pref=new Preferences {LastSection="Writing"};
     // A short delivery window makes late receipts reproducible without waiting two minutes.
-    using var app=new BrowserHost(pref,cursorProfile,new Services(pref,rootPath),new WritingDesk(cursorProfile,WritingChecks.Provider(),TimeSpan.FromSeconds(4)));
+    var fixtureServices=new Services(pref,rootPath);
+    using var app=new BrowserHost(pref,cursorProfile,fixtureServices,new WritingDesk(cursorProfile,WritingChecks.Provider(),TimeSpan.FromSeconds(4)));
+    using var offline=new HttpClient(new NoGameRelease());
+    app.CheckLauncher=()=>Task.FromResult("Update ready");
+    app.FindLauncher=()=>"isolated-launcher";
+    app.ReplaceLauncher=path=>File.WriteAllText(Path.Combine(rootPath,"handoff"),path);
+    app.Updates=new ApplicationUpdates(pref,fixtureServices,offline,new GameUpdates(cursorProfile,offline),
+        app.CheckLauncher,app.WhileIdle,CancellationToken.None);
     await app.StartAsync();Console.WriteLine(app.Address.AbsoluteUri);await Task.Delay(TimeSpan.FromHours(3));return;
 }
 

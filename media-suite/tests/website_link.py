@@ -1,6 +1,6 @@
 """Exercise the working-copy connection offline through an isolated desktop."""
 from pathlib import Path
-import json, runpy, subprocess, sys, tempfile, uuid, concurrent.futures, gzip
+import json, os, runpy, subprocess, sys, tempfile, uuid, concurrent.futures, gzip
 from playwright.sync_api import sync_playwright, expect
 
 folder = Path(__file__).resolve().parents[1]
@@ -202,6 +202,29 @@ def run(browser, url, root, engine=None):
     frame.locator('#continue').click()
     expect(frame.locator('[data-phase="draft"] textarea').last).to_have_value('\nAnswer '+('1' if engine else '4'),timeout=16000)
     assert site.evaluate('sends')==(1 if engine else 4)
+    # Keep an unrelated tab in front for chat delivery, Retry and the update.
+    # Headless Chromium can report every page as visible. In that case model
+    # hidden documents explicitly. Stop the page's recurring timer as well.
+    foreground=ctx.new_page()
+    foreground.goto('about:blank')
+    foreground.bring_to_front()
+    background=all(doc.evaluate("document.hidden") for doc in (shell,site,shell.frame(name='suite-Writing')))
+    if os.environ.get('SUITE_REQUIRE_BACKGROUND'):
+        assert background, 'Disable driver focus emulation before the real background test'
+        print('Edge reports both tabs and the Writing frame hidden.',flush=True)
+    for doc in (shell,site,shell.frame(name='suite-Writing')):
+        doc.evaluate("""()=>{
+          if(!document.hidden)Object.defineProperty(document,'hidden',{value:true,configurable:true});
+          document.dispatchEvent(new Event('visibilitychange'));
+        }""")
+    def freeze_poll():
+        shell.frame(name='suite-Writing').evaluate("""()=>{
+          const timer=window.setTimeout;
+          window.setTimeout=(fn,ms,...args)=>fn.name==='poll'?0:timer(fn,ms,...args);
+          if(!document.hidden)Object.defineProperty(document,'hidden',{value:true,configurable:true});
+        }""")
+    freeze_poll()
+    shell.wait_for_timeout(1800)
     def submit():
         snap=desk.call("snapshot")
         job=uuid.uuid4().hex
@@ -213,10 +236,20 @@ def run(browser, url, root, engine=None):
             if task.done():return task.result()
             shell.wait_for_timeout(100)
         raise AssertionError('No completed website task')
+    def sent(before):
+        # Background tabs suspend requestAnimationFrame, including Playwright's
+        # default wait_for_function poller. Check from the external test driver.
+        for _ in range(120):
+            if site.evaluate('window.sends')>before:return
+            shell.wait_for_timeout(100)
+        raise AssertionError(('No native click',desk.call('web-status')))
     with concurrent.futures.ThreadPoolExecutor() as pool:
         job,task=submit()
         assert complete(task)["phase"]=="review"
         result=desk.call('response',id=job)
+        # An unpacked extension runs in an isolated world, so the page's
+        # simulated visibility override cannot alter its real receipt.
+        assert ('background' if background or not engine else 'foreground') in result['note']
         assert json.loads(result['request'])['path']=='website' and result['draft']==result['response']
         assert 'Mara opened' not in result['request']
         history=profile/'writing'
@@ -225,7 +258,8 @@ def run(browser, url, root, engine=None):
         saved=json.loads(blob(next(j['websiteBackup'] for j in record['jobs'] if j['id']==job)))
         assert saved and saved[0]['text']==original.split('\n')[0]
         desk.call("deliver",id=job,note="Checked the cursor.")
-        expect(frame.locator('[data-job="'+job+'"] textarea')).to_have_value(result['response'])
+        expect(frame.locator('[data-job="'+job+'"] textarea')).to_have_value(result['response'],timeout=8500)
+        print('Verified chat generation and draft delivery with hidden documents and the editor timer suspended.',flush=True)
         # Delay a real native Retry beyond the test host's delivery window.
         # The result must be collected once as a review, never auto-inserted.
         before=site.evaluate('sends')
@@ -235,11 +269,12 @@ def run(browser, url, root, engine=None):
         desk.call("plan",id=retry,base=snap["storyVersion"],page=snap["page"],contextVersion=snap["contextVersion"],
                   direction="Keep the station quiet.",offset=split,blockIndex=0,chatReview=True,parent=job)
         task=pool.submit(desk.call,"generate",id=retry)
-        site.wait_for_function('before=>window.sends>before',arg=before,timeout=12000)
+        sent(before)
         if engine:
             # Kill the desk document after the native click. Reconnect by ID only.
             shell.reload()
             expect(editor.first).to_be_visible()
+            freeze_poll()
             assert editor.evaluate_all("fields=>fields.map(f=>f.value).join('')")==original
         assert complete(task)['phase']=='failed'
         for _ in range(160):
@@ -254,7 +289,7 @@ def run(browser, url, root, engine=None):
         site.evaluate('window.hold=true')
         before=site.evaluate('sends')
         job,task=submit()
-        site.wait_for_function('before=>window.sends>before',arg=before,timeout=12000)
+        sent(before)
         desk.call('web-cancel')
         assert complete(task)['phase']=='failed'
         assert not desk.call('response',id=job)['response']
@@ -263,6 +298,35 @@ def run(browser, url, root, engine=None):
         assert site.evaluate('sends')==before+1
     print('Verified immutable backup, chat review, delivery, cancellation and no partial insertion.')
     print('Passed scoped setup, cursor suffix, native Retry, Undo, directions, conflict stop and no duplicate sends.')
+    expect(frame.locator('[data-job="'+job+'"]')).to_have_attribute('data-phase','failed',timeout=8000)
+    files=frame.locator('#files-dialog')
+    files.evaluate('d=>d.showModal()')
+    check=subprocess.Popen([sys.executable,str(folder/'story-bridge.py'),'--profile',str(profile),'update-suite'],
+                           stdout=subprocess.PIPE,text=True)
+    try:
+        for _ in range(100):
+            if check.poll() is not None:break
+            shell.wait_for_timeout(100)
+        assert check.poll()==0
+        refused=json.loads(check.stdout.read())
+        assert refused['phase']=='deferred' and 'writing dialog' in refused['message'],refused
+        assert not (root/'handoff').exists()
+    finally:
+        if check.poll() is None:check.terminate()
+        check.wait(timeout=5)
+    files.evaluate('d=>d.close()')
+    # Preserve an unsaved draft while allowing a background restart.
+    draft=frame.locator('[data-phase="draft"] textarea').first
+    draft.evaluate("""d=>{d.value='Saved before handoff';d.dispatchEvent(new Event('input',{bubbles:true}))}""")
+    assert desk.post('updates/launcher',{})['phase']=='checking'
+    for _ in range(130):
+        if (root/'handoff').exists():break
+        shell.wait_for_timeout(100)
+    assert (root/'handoff').read_text()=='isolated-launcher'
+    record=json.loads(blob((history/'head').read_text()))
+    assert any(j.get('draft') and blob(j['draft'])=='Saved before handoff' for j in record['jobs'])
+    assert site.evaluate('sends')==before+1 and not foreground.is_closed()
+    print('Verified deferred update for open work and background handoff after saving the latest draft.',flush=True)
     site.context.close()
 
 with tempfile.TemporaryDirectory() as temp, sync_playwright() as p:

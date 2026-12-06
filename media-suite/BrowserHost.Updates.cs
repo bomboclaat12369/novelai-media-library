@@ -13,6 +13,7 @@ namespace NovelAI.MediaSuite;
 internal sealed partial class BrowserHost
 {
     internal Func<string> FindLauncher { get; set; }
+    internal Func<Task<string>> CheckLauncher { get; set; }
     internal Action<string> ReplaceLauncher { get; set; }
     private sealed record TabReply(string tab, string id, string reason);
     private sealed record UpdateRun(string id, string phase, string message, ApplicationUpdates.Plan plan = null)
@@ -31,6 +32,10 @@ internal sealed partial class BrowserHost
     private void SetUpdate(UpdateRun state)
     {
         update = state;
+        Pulse();
+    }
+    private void Pulse()
+    {
         var previous = changed;
         changed = NewSignal();
         previous.TrySetResult();
@@ -65,15 +70,16 @@ internal sealed partial class BrowserHost
         finally { lock (requestLock) { if (--tabs[tab] == 0) tabs.Remove(tab); } }
     }
 
-    private void StartUpdate(string initiator)
+    private UpdateRun StartUpdate(string initiator)
     {
         lock (requestLock)
         {
-            if (update.Active) return;
+            if (update.Active) return update;
             readyTabs.Clear();
             var id = Guid.NewGuid().ToString();
-            SetUpdate(new(id, "checking", "Checking all suite programs…"));
+            SetUpdate(new(id, "checking", initiator==null?"Checking the Suite launcher…":"Checking all suite programs…"));
             _ = Task.Run(() => RunUpdate(id, initiator));
+            return update;
         }
     }
 
@@ -92,9 +98,18 @@ internal sealed partial class BrowserHost
         TaskCompletionSource exclusive = null;
         try
         {
-            await Updates.Check();
+            // A local background request has no initiating browser tab. Every
+            // open tab must still save and agree before the launcher can exit.
+            bool launcherOnly = initiator == null;
+            if (launcherOnly) await CheckLauncher();
+            else await Updates.Check();
             string replacement = FindLauncher?.Invoke();
-            var plan = Updates.Prepared(replacement != null);
+            if (launcherOnly && replacement == null)
+            {
+                lock (requestLock) SetUpdate(update with {phase="done",message="No verified launcher update is staged."});
+                return;
+            }
+            var plan = launcherOnly ? new ApplicationUpdates.Plan(true,false,false,false,null) : Updates.Prepared(replacement != null);
             lock (requestLock) SetUpdate(new(id, "preparing", "Saving your place in the open suite tabs…", plan));
             var deadline = System.Diagnostics.Stopwatch.StartNew();
             while (true)
@@ -102,9 +117,14 @@ internal sealed partial class BrowserHost
                 lock (requestLock)
                 {
                     if (update.id != id || update.phase != "preparing") return;
-                    if (tabs.ContainsKey(initiator) && readyTabs.Contains(initiator) && tabs.Keys.All(readyTabs.Contains)
+                    if ((launcherOnly || (tabs.ContainsKey(initiator) && readyTabs.Contains(initiator))) && tabs.Keys.All(readyTabs.Contains)
                         && activeRequests == tabs.Values.Sum() && maintenance == null)
                     {
+                        if (writing.AwaitingWebsite)
+                        {
+                            SetUpdate(update with {phase="deferred",message="Waiting for the pending NovelAI response. The launcher update is staged."});
+                            return;
+                        }
                         maintenance = exclusive = NewSignal();
                         SetUpdate(update with {phase = "applying", message = "Applying verified updates…"});
                         break;
@@ -117,8 +137,8 @@ internal sealed partial class BrowserHost
                 }
                 await Task.Delay(100, closing.Token);
             }
-            await Updates.ApplyFromTab();
-            var result = Updates.Applied(plan);
+            if (!launcherOnly) await Updates.ApplyFromTab();
+            var result = launcherOnly ? plan : Updates.Applied(plan);
             lock (requestLock)
             {
                 if (replacement == null) SetUpdate(update with {phase = "done", message = "Update check finished. See each program’s result below.", plan = result});
