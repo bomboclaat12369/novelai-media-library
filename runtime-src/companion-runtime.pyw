@@ -3747,7 +3747,7 @@ class LibraryStore:
                         events.append(self._tracking_event('relationship.replacement', ident,
                             {'before_sha256': old.get('sha256'), 'after_sha256': new.get('sha256'),
                              'relationship': 'replacement', 'same_photo_verified': False, **context}))
-        for table in ('duplicate_replacements','duplicate_cleanups','organizer_links','organizer_review_links'):
+        for table in ('duplicate_replacements','duplicate_cleanups','organizer_links','organizer_review_links','retired_sets'):
             before=self._saved_data.get(table,{})
             after=self.data.get(table,{})
             for key in before.keys() | after.keys():
@@ -3996,7 +3996,15 @@ class LibraryStore:
         changed = False
         if groups is None:
             groups = (*self.data.get("sets", []), *self.data.get("review_sets", []))
+        reviewed = {g['id']:g for g in self._saved_data.get('sets',[]) if g.get('reviewed')}
         for group in groups:
+            if group.get('reviewed') and group.get('id') in reviewed:
+                previous = reviewed[group['id']]
+                if group.get('media_ids') != previous.get('media_ids'):
+                    added = set(group.get('media_ids',[])) - set(previous.get('media_ids',[]))
+                    if any(media.get(i,{}).get('media_type')=='image' for i in added):
+                        group['reviewed']=False
+                        changed=True
             evolution = group.get('after_hours_evolution')
             if isinstance(evolution, dict) and type(evolution.get('version')) is int and evolution['version'] == 1:
                 # Check before removing departed members: even a four-to-three change needs another review.
@@ -4100,6 +4108,9 @@ class LibraryStore:
     def _protected_media_files(self) -> set:
         protected = {m.get(k) for m in self.data["media"] + self.data.get("rapid_queue", []) for k in ("stored_rel", "thumb_rel")}
         for entry in self.data.get("undo_history", []):
+            if entry['kind']=='set_operation':
+                for record in entry.get('removed_photos',[]):
+                    protected.update(record['media'].get(k) for k in ('stored_rel','thumb_rel'))
             if entry["kind"] == "delete":
                 protected.update(entry["media"].get(k) for k in ("stored_rel", "thumb_rel"))
             elif entry["kind"] == "replace":
@@ -4115,7 +4126,9 @@ class LibraryStore:
     def _purge_undo_files(self, expired: list[dict[str, Any]]) -> None:
         protected = self._protected_media_files()
         for entry in expired:
-            if entry["kind"] == "delete":
+            if entry['kind']=='set_operation':
+                paths=[r['media'].get(k) for r in entry.get('removed_photos',[]) for k in ('stored_rel','thumb_rel')]
+            elif entry["kind"] == "delete":
                 paths = [entry["media"].get(k) for k in ("stored_rel", "thumb_rel")]
             elif entry["kind"] == "replace":
                 paths = [entry[side].get("stored_rel") for side in ("before", "after")]
@@ -4154,7 +4167,227 @@ class LibraryStore:
         if not was_in_main and self._in_main(media):
             media["main_added_at"] = now_iso()
 
-    def _change_media(self, media: dict[str, Any], changes: dict[str, Any], label: str) -> dict[str, Any]:
+    @TrackingJournal.action("manual")
+    def edit_images(self, body):
+        """Validate a whole selection before writing any changes. One save and one Undo."""
+        with self.lock:
+            ids = body.get('ids')
+            field, value = body.get('field'), body.get('value')
+            owner = body.get('character_id')
+            if (not isinstance(ids, list) or not ids or len(ids)>10000
+                    or not all(isinstance(i,str) and i for i in ids)
+                    or field not in ('main','favorite','needs_replacement','category') or type(value) is not bool):
+                raise ValueError('Choose images and an action.')
+            if body.get('revision') != self.revision:
+                raise ValueError('The Library changed. Refresh and review the selection again.')
+            if field == 'category':
+                category = body.get('category')
+                if not isinstance(category,str) or self._validate_categories(owner,[category],'image')!=[category]:
+                    raise ValueError('Choose a valid image category.')
+            plan = []
+            for mid in dict.fromkeys(ids):
+                m = self.media_item(mid)
+                if not m or m['character_id']!=owner or m.get('media_type')!='image' or m.get('in_purgatory') or m.get('in_review'):
+                    raise ValueError('Select saved images from one character outside Review and Purgatory.')
+                if field == 'main':
+                    delta = dict(in_all=value, main_explicit=value)
+                elif field == 'needs_replacement':
+                    delta = dict(needs_replacement=value, replacement_auto=False, replacement_override_sha=m.get('sha256'))
+                elif field == 'favorite':
+                    delta = dict(favorite=value)
+                else:
+                    current = m.get('categories', [])
+                    if (category in current)==value:
+                        continue
+                    delta = dict(categories=current+[category] if value else [c for c in current if c!=category])
+                delta = self._media_delta(m, delta)
+                if delta:
+                    plan.append(dict(id=mid, before={k: copy.deepcopy(m[k]) for k in delta if k in m}, after=delta))
+            if plan:
+                for change in plan:
+                    self.media_item(change['id']).update(copy.deepcopy(change['after']))
+                self._save_undo(dict(kind='bulk_images', media_id=plan[0]['id'], changes=plan,
+                                     label='Edit '+str(len(plan))+' images · '+field.replace('_',' ')))
+            return {'changed':len(plan)}
+
+    def _undo_images(self, entry, history):
+        for change in entry['changes']:
+            m=self.media_item(change['id'])
+            if not m or any(m.get(k)!=v for k,v in change['after'].items()):
+                raise ValueError('A selected image has changed. The batch cannot be safely undone.')
+            if 'categories' in change['before']:
+                cats = change['before']['categories']
+                if self._validate_categories(m['character_id'],cats,'image') != cats:
+                    raise ValueError('A category needed for Undo is missing.')
+        for change in entry['changes']:
+            m=self.media_item(change['id'])
+            for key in change['after']:
+                m.pop(key,None)
+            m.update(copy.deepcopy(change['before']))
+        self.data['undo_history']=history[:-1]
+        self.save()
+
+    @TrackingJournal.action("manual")
+    def mark_reviewed(self,body):
+        with self.lock:
+            group=self.set_item(body.get('id'))
+            if not group or type(body.get('reviewed')) is not bool:
+                raise ValueError('Choose a saved Set and review status.')
+            if group.get('media_ids')!=body.get('members'):
+                raise ValueError('The photos have changed. Reopen the Set before marking it reviewed.')
+            group['reviewed']=body['reviewed']
+            self.save()
+            return group
+
+    def storage_overview(self):
+        """Measure on request only. Never follow junctions or inspect external collections."""
+        with self.lock:
+            active = {m.get('stored_rel') for m in self.data['media'] + self.data.get('rapid_queue', [])}
+            protected = self._protected_media_files() - active
+        sizes = dict(originals=0, thumbnails=0, retained=0, backups=0, other=0)
+        skipped = 0
+        def error(_):
+            nonlocal skipped
+            skipped += 1
+        def linked(path):
+            return path.is_symlink() or getattr(path,'is_junction',lambda:False)()
+        for base, dirs, files in os.walk(self.root, onerror=error, followlinks=False):
+            folder=Path(base)
+            dirs[:]=[d for d in dirs if not linked(folder/d)]
+            for name in files:
+                file=folder/name
+                try:
+                    if linked(file):
+                        continue
+                    rel=file.relative_to(self.root)
+                    if rel.parts[0]=='thumbnails': bucket='thumbnails'
+                    elif rel.parts[0]=='backups': bucket='backups'
+                    elif str(rel) in active or rel.as_posix() in active: bucket='originals'
+                    elif str(rel) in protected or rel.as_posix() in protected or rel.parts[0]=='replacement-originals': bucket='retained'
+                    else: bucket='other'
+                    sizes[bucket]+=file.stat().st_size
+                except OSError as exc:
+                    error(exc)
+        return dict(sizes=sizes, skipped=skipped, free=shutil.disk_usage(self.root).free)
+
+    @TrackingJournal.action("manual")
+    def set_operation(self, body):
+        """Compute the preview again under lock. Never migrate card identities or combine votes."""
+        with self.lock:
+            action = body.get('action')
+            source = self.set_item(body.get('source'))
+            if action not in ('merge','delete') or not source or source.get('kind','set')!='set':
+                raise ValueError('Choose a saved Set.')
+            owner=source['character_id']
+            target=self.set_item(body.get('target')) if action=='merge' else None
+            if action=='merge' and (not target or source is target or target['character_id']!=owner
+                    or target.get('kind','set')!='set' or target.get('in_purgatory') or source.get('in_purgatory')):
+                raise ValueError('Choose two different regular Sets belonging to this character.')
+            groups=[source]+([target] if target else [])
+            if any(self.review_set_item(g['id']) for g in groups):
+                raise ValueError('Resolve the pending Set membership review first.')
+            recipes=[label for key,label in [('after_hours_duo','Duo'),('after_hours_duos','Duos'),
+                        ('after_hours_trios','Trios'),('after_hours_evolution','Evolution')] if source.get(key)]
+            if target and recipes:
+                raise ValueError('The Set being removed has saved cards. Keep that Set instead or resolve the card conflict first.')
+            old_ids=source.get('media_ids',[])
+            members=self._validate_set_media(owner, (target or {}).get('media_ids',[])+old_ids)
+            photos=[self.media_item(i) for i in members]
+            if target and any(set(members).intersection(g.get('media_ids',[])) for g in self.data.get('review_sets',[])):
+                raise ValueError('Resolve the pending Set membership review first.')
+            if target and any(m.get('in_review') or m.get('in_purgatory') for m in photos):
+                raise ValueError('Review held photos before merging these Sets.')
+            changed=None
+            if target:
+                changed=copy.deepcopy(target)
+                def combine(k):
+                    return list(dict.fromkeys(target.get(k,[])+source.get(k,[])))
+                aliases=combine('aliases')
+                if source['name'] not in aliases: aliases.append(source['name'])
+                notes='\n\n'.join(dict.fromkeys(n for n in [target.get('notes'),source.get('notes')] if n))
+                changed.update(self._set_details(aliases,combine('colors'),notes))
+                changed.update(categories=self._validate_set_categories(owner,combine('categories')),media_ids=members)
+                for key in ['favorite','possible_duo','possible_evolution']:
+                    if source.get(key): changed[key]=True
+                if target.get('cover_media_id') in members:
+                    changed['cover_source']='manual'
+                elif members:
+                    changed.update(cover_media_id=source.get('cover_media_id') or members[0],cover_source='manual')
+            delete_photos=body.get('delete_photos', False)
+            if type(delete_photos) is not bool or (delete_photos and target):
+                raise ValueError('Choose a valid photo deletion option.')
+            elsewhere={mid for g in (*self.data.get('sets',[]),*self.data.get('review_sets',[]))
+                       if g is not source for mid in g.get('media_ids',[])}
+            eligible=[m for m in photos if not target and m.get('media_type')=='image'
+                      and m.get('in_all') is False and not m.get('in_purgatory') and not m.get('in_review')
+                      and m['id'] not in elsewhere]
+            board=self.battles._load()['boards'].get(owner+':sets',{})
+            ratings=board.get('ratings',{})
+            result={'removed':source['name'],'kept':target['name'] if target else None,
+                    'members':len(members),'main':sum(self._in_main(m) and m.get('media_type')=='image' for m in photos),
+                    'cards':recipes,'eligible':[m['id'] for m in eligible],'delete_photos':delete_photos,
+                    'votes':{g['id']:ratings.get(g['id'],{}).get('played',0) for g in groups}}
+            token=hashlib.sha256(json.dumps([action,groups,result,self.revision],sort_keys=True).encode()).hexdigest()
+            if 'token' not in body:
+                return dict(result,token=token)
+            if body['token']!=token:
+                raise ValueError('This preview is out of date. Check both Sets again before saving.')
+            entry=dict(kind='set_operation',media_id=members[0] if members else '',label='Merge Sets' if target else 'Delete Set',
+                       filename=source['name'],removed=copy.deepcopy(source),index=self.data['sets'].index(source),
+                       kept=copy.deepcopy(target))
+            if target:
+                self._advance_set_recency(changed,set_change_iso())
+                target.update(changed)
+            self.data['sets'].remove(source)
+            if delete_photos:
+                deleting={m['id'] for m in eligible}
+                entry['removed_photos']=[dict(index=i,media=copy.deepcopy(m)) for i,m in enumerate(self.data['media']) if m['id'] in deleting]
+                self.data['media']=[m for m in self.data['media'] if m['id'] not in deleting]
+                self._media_lookup=None
+            # Keep placement, media IDs and files unchanged. Unassigned photos remain accessible via Unfiled.
+            self.data.setdefault('retired_sets',{})[source['id']]={'owner':owner,'successor':target['id'] if target else None}
+            self._refresh_set_metadata()
+            entry['after']=copy.deepcopy(target)
+            self._save_undo(entry)
+            return result
+
+    def _undo_set_operation(self,entry,history):
+        source=entry['removed']
+        kept=entry['kept']
+        owner=source['character_id']
+        members=set(source.get('media_ids',[]))
+        restoring=entry.get('removed_photos',[])
+        restored_ids={r['media']['id'] for r in restoring}
+        existing={m.get('sha256') for m in self.data['media'] if m['character_id']==owner}
+        for record in restoring:
+            m=record['media']
+            file=(self.root/m['stored_rel']).resolve()
+            if (self.media_item(m['id']) or m.get('sha256') in existing or not file.is_relative_to(self.media_dir.resolve())
+                    or not file.is_file() or self._hash_file(file)!=m.get('sha256')
+                    or self._validate_categories(owner,m.get('categories',[]),'image')!=m.get('categories',[])):
+                raise ValueError('An original or category changed, or a photo was imported again. Cannot safely restore the Set.')
+        if (self.set_item(source['id']) or self.review_set_item(source['id']) or
+                any(not self.media_item(mid) or self.media_item(mid)['character_id']!=owner for mid in members-restored_ids)
+                or source['name'].casefold() in self._set_names(owner)
+                or (kept and self.set_item(kept['id'])!=entry['after'])
+                or any(members.intersection(group.get('media_ids',[])) for group in self.data.get('review_sets',[]))
+                or any(members.intersection(group.get('media_ids',[])) for group in self.data.get('sets',[])
+                       if not kept or group['id']!=kept['id'])):
+            raise ValueError('The Sets or their photos have changed. Cannot safely undo this action.')
+        self._validate_set_categories(owner,source.get('categories',[]))
+        if kept:
+            target=self.set_item(kept['id'])
+            target.clear()
+            target.update(copy.deepcopy(kept))
+        for record in restoring:
+            self.data['media'].insert(record['index'],copy.deepcopy(record['media']))
+        self._media_lookup=None
+        self.data['sets'].insert(entry['index'],copy.deepcopy(source))
+        self.data.get('retired_sets',{}).pop(source['id'],None)
+        self.data['undo_history']=history[:-1]
+        self.save()
+
+    def _media_delta(self, media, changes):
         dates = dict(media.get('category_added_at') or {})
         added = set(changes.get('categories', media.get('categories', []))) - set(media.get('categories', []))
         for flag, category in [('favorite','favorites'),('featured','featured'),('in_review','review'),('in_purgatory','purgatory')]:
@@ -4165,6 +4398,10 @@ class LibraryStore:
         if not self._in_main(media) and self._in_main({**media, **changes}):
             changes = {**changes, "main_added_at": now_iso()}
         changes = {k: v for k, v in changes.items() if media.get(k) != v}
+        return changes
+
+    def _change_media(self, media: dict[str, Any], changes: dict[str, Any], label: str) -> dict[str, Any]:
+        changes = self._media_delta(media, changes)
         if not changes:
             return media
         before = {k: copy.deepcopy(media.get(k)) for k in changes}
@@ -4213,6 +4450,12 @@ class LibraryStore:
             if not history or history[-1]["id"] != entry_id:
                 raise ValueError("History changed. Reopen Undo before trying again.")
             entry = history[-1]
+            if entry['kind'] in ('bulk_images','set_operation'):
+                if entry['kind']=='bulk_images':
+                    self._undo_images(entry,history)
+                else:
+                    self._undo_set_operation(entry,history)
+                return dict(ok=True,media_id=entry['media_id'],label=entry['label'],kind=entry['kind'])
             if entry["kind"] == "fields":
                 media = self.media_item(entry["media_id"])
                 if not media or any(media.get(k) != v for k, v in entry["after"].items()):
@@ -4593,6 +4836,11 @@ class LibraryStore:
                     and type(acknowledged) in (int,float) and type(edited) in (int,float)
                     and 0 < edited <= acknowledged and math.isfinite(acknowledged))
                 sid=group.get('library_id') or linked.get(draft_id)
+                retired=self.data.get('retired_sets',{}).get(sid)
+                if retired and retired['owner']==owner:
+                    if not group['already_applied']:
+                        issues.append('This Set was merged or deleted in Library. Choose a current destination for '+group['name'])
+                    continue
                 target=self.set_item(sid) if sid else None
                 if sid and (not target or target.get('character_id')!=owner):issues.append('Destination set unavailable: '+group['name']);continue
                 if group['already_applied']:
@@ -8943,6 +9191,9 @@ class MediaHandler(BaseHTTPRequestHandler):
                 self._send_json(200,self.store.missing_files.status(query.get('id',[None])[0],query.get('offset',[0])[0],query.get('limit',[100])[0]));return
             if path == "/api/diagnostics":
                 self._send_json(200,self.store.diagnostics());return
+            if path == "/api/storage-overview":
+                self._send_json(200,self.store.storage_overview())
+                return
             if path == "/api/checkpoints":
                 self._send_json(200,self.store.checkpoint_list());return
             if path == "/api/health":
@@ -9213,6 +9464,15 @@ class MediaHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/sets/find-matches":
                 self._send_json(200, self.store.outfit_matcher.start(self._read_json()))
+                return
+            if path == "/api/images/edit-selection":
+                self._send_json(200,self.store.edit_images(self._read_json()))
+                return
+            if path == "/api/sets/operation":
+                self._send_json(200,self.store.set_operation(self._read_json()))
+                return
+            if path == "/api/sets/reviewed":
+                self._send_json(200,self.store.mark_reviewed(self._read_json()))
                 return
             if path == "/api/sets/purgatory-bulk":
                 self._send_json(200,self.store.bulk_set_purgatory(self._read_json()))

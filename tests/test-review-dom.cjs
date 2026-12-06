@@ -393,7 +393,8 @@ test('update indicator distinguishes active and ready versions and blocks reload
     await f.open([1]);
     assert.equal(status.querySelector('button').disabled,true);
     f.root.getElementById('naiReviewClose270').click();
-    await delay(30);
+    // Closing waits for the queue state to persist. Observe that boundary before checking the update control.
+    await waitFor(()=>!f.root.getElementById('naiReviewClose270'),f.errors);
     assert.equal(status.querySelector('button').disabled,false);
     assert.deepEqual(f.errors,[]);
   } finally { f.dom.window.close(); }

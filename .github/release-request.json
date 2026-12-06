@@ -1,9 +1,11 @@
 {
   "schema": 1,
-  "id": "workbench-hidden-set-photos-2.0.104",
+  "id": "library-set-curation-2.9.58",
   "components": [
+    "standalone",
+    "runtime",
     "workbench"
   ],
   "publish": true,
-  "workbench_notes": "The Set list explains how many photos are hidden by Workbench discard decisions. Saved inventories recover verified single JPEGs with stale multi-picture headers while honoring those decisions. No rescan needed."
+  "workbench_notes": "Includes the updated Library companion. Transfers respect Sets merged or deleted in the Library and flag conflicting changes for review."
 }

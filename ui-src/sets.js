@@ -378,9 +378,13 @@
     const q=String(searchInput.value || '').trim().toLowerCase();
     let items=availableSetIds(set).map(mediaById);
     if(set?.id===RECENT_SET_ID){
+      const advanced=q&&root.naiSearchTerms?.(q,library);
       const names=new Map();for(const group of setsForCurrentCharacter())for(const id of group.media_ids||[])names.set(id,(names.get(id)||'')+' '+searchText(group));
-      items=items.filter(m=>(recentType==='all' || (m.media_type||'image')===recentType) && (!recentOnlyOutsideMain || !isInMain(m)) && (!q || String(searchScope==='sets' ? names.get(m.id)||'' : m.original_name||'').toLowerCase().includes(q)));
-    }else items=items.filter(m=>!q || String(m.original_name || '').toLowerCase().includes(q));
+      items=items.filter(m=>(recentType==='all' || (m.media_type||'image')===recentType) && (!recentOnlyOutsideMain || !isInMain(m)) && (!q || (advanced?advanced(m):String(searchScope==='sets' ? names.get(m.id)||'' : m.original_name||'').toLowerCase().includes(q))));
+    }else if(q){
+      const advanced=root.naiSearchTerms?.(q,library);
+      items=items.filter(m=>advanced?advanced(m):String(m.original_name || '').toLowerCase().includes(q));
+    }
     items = root.naiApplyCombinedFilters?.(items,library) || items;
     if (usesAliceSetSort(set) && !arranging && aliceSetSort !== 'set-order') {
       const pixels = m => (Number(m.width) || 0) * (Number(m.height) || 0);
@@ -816,7 +820,8 @@
 
     const count = document.createElement('div');
     count.className = 'naiSetCount';
-    count.textContent = counts(set);
+    count.textContent = (set.reviewed?'✓ ':'')+counts(set);
+    if(set.reviewed){count.title='Reviewed';tile.title+=' · Reviewed';}
     tile.appendChild(count);
 
     const caption = document.createElement('div');
@@ -928,12 +933,142 @@
     return 0;
   }
 
+  let reviewChoice='', mainChoice='', imageCategory='';
+  function setFilterKey(){return JSON.stringify([reviewChoice,mainChoice,imageCategory]);}
+  function moreSetFilters(controls){
+    if(!root.naiLibraryMenu)return;
+    const count=[reviewChoice,mainChoice,imageCategory].filter(Boolean).length;
+    const {trigger,popup}=root.naiLibraryMenu(controls,'naiSetFilters',count?'Filters · '+count:'Filters','Filter Sets');
+    trigger.classList.toggle('primary',!!count);
+    const fields=[];
+    function field(title,id,items,value){
+      const label=document.createElement('label'),select=document.createElement('select');
+      label.textContent=title;select.id=id;select.setAttribute('aria-label',title);
+      for(const [v,name] of items)select.append(new Option(name,v));
+      select.value=value;label.append(select);popup.append(label);fields.push(select);
+    }
+    field('Review status','naiReviewedFilter',[['','Any status'],['no','Not reviewed'],['yes','Reviewed']],reviewChoice);
+    field('Main images','naiMainFilter',[['','Any number'],['no','No Main images'],['yes','Has Main images']],mainChoice);
+    field('Contains a photo in','naiMemberCategory',[['','Any image category'],...(currentCharacter()?.categories||[]).filter(c=>c.media_type!=='video').map(c=>[c.id,c.name])],imageCategory);
+    const apply=clear=>{[reviewChoice,mainChoice,imageCategory]=fields.map(f=>clear?'':f.value);renderSetsView();};
+    for(const text of ['Apply filters','Clear filters']){
+      const b=document.createElement('button');b.type='button';b.textContent=text;b.onclick=()=>apply(text==='Clear filters');popup.append(b);
+    }
+  }
+  function reviewCheckbox(set){
+    const label=document.createElement('label'),box=document.createElement('input');
+    box.type='checkbox';box.id='naiReviewedSet';box.checked=!!set.reviewed;
+    label.className='naiReviewedLabel';label.title='I’ve looked through this Set. Adding another photo clears this check.';
+    label.append(box,'Reviewed');
+    box.onchange=async()=>{
+      box.disabled=true;
+      try{
+        const updated=await postSet('/api/sets/reviewed',{id:set.id,members:set.media_ids,reviewed:box.checked});
+        if(updated.reviewed!==box.checked)throw Error('Update the companion to save review status.');
+        await applySetChanges();
+      }catch(e){box.checked=!!set.reviewed;alert(e.message)}finally{box.disabled=false}
+    };
+    return label;
+  }
+
+  function planSetAction(a,b=null){
+    const merging=!!b;
+    const d=setDialog(merging?'Merge two Sets':'Delete Set',`
+      <div class="naiPlan"></div>`,merging?'Merge Sets':'Delete Set');
+    const area=d.wrap.querySelector('.naiPlan');
+    const line=(tag,text,parent=area)=>{const el=document.createElement(tag);el.textContent=text;parent.append(el);return el};
+    const ids=merging?[a,b]:[a];
+    const keep=merging?line('select','',line('label','Keep this Set')):null;
+    if(keep){keep.id='naiMergeKeep';for(const g of ids)keep.append(new Option(g.name,g.id))}
+    const summary=line('div','');
+    const choice=line('label','');choice.className='naiDeleteOption';
+    const del=document.createElement('input');del.type='checkbox';del.id='naiDeleteSetPhotos';
+    const delLabel=document.createElement('span');choice.append(del,delLabel);choice.hidden=true;
+    const details=line('div','');details.className='naiDeleteDetails';
+    let seq=0,confirmed=null;
+    if(!merging)d.save.className='danger';
+    async function preview(){
+      const ticket=++seq;
+      const target=keep && ids.find(g=>g.id===keep.value),source=ids.find(g=>g!==target);
+      const body={action:merging?'merge':'delete',source:source.id,target:target?.id,delete_photos:del.checked};
+      confirmed=null;d.save.disabled=true;summary.textContent='Checking membership…';details.replaceChildren();
+      try{
+        const data=await postSet('/api/sets/operation',body);
+        if(seq!==ticket||!d.wrap.isConnected)return;
+        summary.replaceChildren();
+        if(merging){
+          const before=line('div','',summary);before.className='naiMergeCovers';
+          for(const g of [source,target]){
+            const card=line('div','',before);
+            const mid=g.cover_media_id||g.media_ids[0];
+            if(mid){
+              const img=line('img','',card);img.alt='';root.naiLoadThumbnail(mid,img);
+            }
+            line('strong',g.name,card);
+            line('span',(g===target?'Keep':'Merge')+' · '+g.media_ids.length+(g.media_ids.length===1?' item':' items'),card);
+          }
+          line('p',data.members+(data.members===1?' item':' items')+' after merging · '+data.main+(data.main===1?' Main photo':' Main photos'),summary);
+          line('p','Keep the selected Set’s name, cover, cards and leaderboard entry ('+data.votes[target.id]+' comparisons). Append the other photos in order. Combine categories, notes and aliases.',summary);
+          line('p','The other Set leaves the leaderboard. Its '+data.votes[source.id]+' comparisons stay in history. Individual image ratings stay unchanged.',summary);
+        }else{
+          line('strong',data.removed+' · '+data.members+(data.members===1?' item':' items'),summary);
+          line('p','The Set leaves the Library and the Set leaderboard. Main photos, videos and photos held elsewhere stay where they are.',summary);
+          if(data.cards.length)line('p','This also removes the saved card definitions: '+data.cards.join(', ')+'.',summary);
+          choice.hidden=!data.eligible.length;
+          const quantity=data.eligible.length+' Set-only photo'+(data.eligible.length===1?'':'s');
+          delLabel.textContent='Also delete '+quantity+' from the Library';
+          if(del.checked){
+            line('p','These photos will be removed. Undo retains the originals for the last 20 supported actions.',details);
+            const list=line('div','',details);list.className='naiRemovalPreview';
+            const observer=new IntersectionObserver(entries=>{
+              for(const entry of entries)if(entry.isIntersecting){
+                observer.unobserve(entry.target);
+                root.naiLoadThumbnail(entry.target.dataset.mid,entry.target);
+              }
+            },{root:list,rootMargin:'120px'});
+            for(const id of data.eligible){
+              const photo=mediaById(id),card=line('div','',list),img=line('img','',card);
+              img.alt='';img.loading='lazy';img.dataset.mid=id;
+              line('span',photo?.original_name||id,card);observer.observe(img);
+            }
+            d.save.textContent='Delete Set and '+quantity;
+          }else{
+            line('p','Keep all files. Unassigned photos stay outside Main and can be found in their categories or Unfiled.',details);
+            d.save.textContent='Delete Set only';
+          }
+        }
+        confirmed={...body,token:data.token};d.save.disabled=false;
+      }catch(e){if(seq===ticket)summary.textContent=e.message;}
+    }
+    if(keep)keep.onchange=preview;
+    del.onchange=preview;
+    d.save.onclick=()=>d.run(async()=>{
+      if(!confirmed)throw Error('Review this action first.');
+      const body=confirmed;confirmed=null;
+      try{await postSet('/api/sets/operation',body)}catch(e){confirmed=body;throw e}
+      selectingSets=false;chosenSets.clear();openSetId=null;setsView=true;arranging=false;
+      defaultSetSearch();restoreSetSearch();await root.naiReloadLibrary();await applySetChanges();
+    });
+    preview();
+  }
+
   function visibleCollections() {
     const q=String(searchInput.value || '').trim().toLowerCase(),stats=new Map();
     let sets=setsForCurrentCharacter(true).filter(s=>{
       if(!!s.in_purgatory!==setPurgatory)return false;
       if(favoriteSetsOnly && !s.favorite)return false;
       if(setCategory && (setCategory==='__none' ? (s.categories||[]).length : !(s.categories||[]).includes(setCategory)))return false;
+      if(reviewChoice && !!s.reviewed!==(reviewChoice==='yes'))return false;
+      if(mainChoice || imageCategory){
+        let main=false,member=false;
+        for(const id of s.media_ids||[]){
+          const item=mediaById(id);
+          if(!item || item.media_type==='video' || item.in_review)continue;
+          if(isInMain(item))main=true;
+          if(imageCategory && item.categories?.includes(imageCategory))member=true;
+        }
+        if(mainChoice && main!==(mainChoice==='yes') || imageCategory && !member)return false;
+      }
       const count=collectionStats(s);stats.set(s.id,count);
       if(videoPresence==='yes' && !count.videos || videoPresence==='no' && count.videos)return false;
       return !q || searchText(s).includes(q);
@@ -961,6 +1096,7 @@
     const q = String(searchInput.value || '').trim().toLowerCase();
     const categories=currentCharacter()?.set_categories||[];
     if(setCategory && setCategory!=='__none' && !categories.some(c=>c.id===setCategory))setCategory='';
+    if(imageCategory && !(currentCharacter()?.categories||[]).some(c=>c.id===imageCategory))imageCategory='';
     const sets = visibleCollections();
 
     const head=document.createElement('div'); head.className='naiSetBreadcrumb';head.style.flexWrap='wrap';
@@ -982,10 +1118,18 @@
     if(selectingSets){action('naiBulkSetCategories',`Categories (${chosenSets.size})`,editSelectedSetCategories).disabled=!chosenSets.size;
       action('naiBulkSetPurgatory',setPurgatory?'Restore selected Sets':'Move selected Sets to Purgatory',async()=>{try{await postSet('/api/sets/purgatory-bulk',{character_id:charSelect.value,set_ids:[...chosenSets],in_purgatory:!setPurgatory});chosenSets.clear();await applySetChanges();}catch(e){alert(e.message);}}).disabled=!chosenSets.size;}
     if(setPurgatory)head.append(Object.assign(document.createElement('span'),{textContent:'Set Purgatory · Membership, categories and ratings are kept. Restore a Set whenever you want.'}));
+    if(selectingSets && chosenSets.size===2 && !setPurgatory && root.naiLibraryMenu){
+      action('naiMergeSets','Merge Sets…',()=>{
+        const pair=[...chosenSets].map(setById);
+        if(pair.some(g=>!g))return alert('The selection changed. Choose both Sets again.');
+        planSetAction(...pair);
+      });
+    }
+    moreSetFilters(controls);
     head.append(actions,controls);
     const empty=document.createElement('div'); empty.className='empty';
     empty.textContent=favoriteSetsOnly?'No favorite sets match this view. Use the star on a set to add it.':'No collections match this view.';
-    root.naiVirtualGrid.render(`sets:${setPurgatory}:${charSelect.value}:${setCategory}:${favoriteSetsOnly}:${videoPresence}:${collectionSort}:${q}`,sets.map(set=>({key:`set:${set.id}:${set.name}:${set.cover_media_id}:${set.cover_source}:${!!set.favorite}:${!!set.possible_duo}:${!!set.possible_evolution}:${set.updated_at || ''}:${availableSetIds(set).join(',')}:${(set.categories||[]).join(',')}:${selectingSets}:${chosenSets.has(set.id)}`,value:set})),{create:entry=>createSetTile(entry.value),empty,header:head,headerKey:`${setPurgatory}:${videoPresence}:${collectionSort}:${setCategory}:${JSON.stringify(categories)}:${selectingSets}:${chosenSets.size}`});
+    root.naiVirtualGrid.render(`sets:${setFilterKey()}:${setPurgatory}:${charSelect.value}:${setCategory}:${favoriteSetsOnly}:${videoPresence}:${collectionSort}:${q}`,sets.map(set=>({key:`set:${set.id}:${!!set.reviewed}:${set.name}:${set.cover_media_id}:${set.cover_source}:${!!set.favorite}:${!!set.possible_duo}:${!!set.possible_evolution}:${set.updated_at || ''}:${availableSetIds(set).join(',')}:${(set.categories||[]).join(',')}:${selectingSets}:${chosenSets.has(set.id)}`,value:set})),{create:entry=>createSetTile(entry.value),empty,header:head,headerKey:`${setFilterKey()}:${setPurgatory}:${videoPresence}:${collectionSort}:${setCategory}:${JSON.stringify(categories)}:${selectingSets}:${chosenSets.size}`});
   }
 
   root.naiCreateSetTile = createSetTile;
@@ -1059,8 +1203,10 @@
       head.querySelector('.naiSetTitle').after(favoriteButton(set));
       const {popup}=root.naiLibraryMenu(head,'naiSetMore','⋯','More Set actions');
       popup.append(head.querySelector('#naiFindMissingMembers'));
+      const remove=document.createElement('button');remove.type='button';remove.id='naiDeleteOpenSet';
+      remove.textContent='Delete Set…';remove.onclick=()=>planSetAction(set);popup.append(remove);
       subnav=document.createElement('div');subnav.className='naiSetSubnav';
-      subnav.append(arrange);head.append(subnav);
+      subnav.append(arrange,reviewCheckbox(set));head.append(subnav);
     }
     if (usesAliceSetSort(set)) {
       const sort = document.createElement('select');
@@ -1133,7 +1279,7 @@
     const empty=document.createElement('div'); empty.className='empty';
     empty.textContent=q ? 'No matching media in this collection.' : 'This collection has no media.';
     root.naiRenderSetMedia216(library,shown,{
-      key:`set:${set.id}:${q}:${root.naiCombinedFilterKey?.() || ''}`, header:head, headerKey:`${set.id}:${set.name}:${ids.length}:${aliceSetSort}:${!!set.favorite}:${!!set.possible_duo}:${!!set.possible_evolution}:${arranging}:${orderSaving}`,
+      key:`set:${set.id}:${q}:${root.naiCombinedFilterKey?.() || ''}`, header:head, headerKey:`${set.id}:${!!set.reviewed}:${set.name}:${ids.length}:${aliceSetSort}:${!!set.favorite}:${!!set.possible_duo}:${!!set.possible_evolution}:${arranging}:${orderSaving}`,
       decorationKey:`${set.id}:${set.cover_media_id}:${set.cover_source}:${coverSaving}:${arranging}:${orderSaving}:${set.media_ids.join(',')}`,decorate,empty,
     });
     updateSetCounter();
@@ -1209,6 +1355,8 @@
   root.naiOpenGroup = openSet;
   root.naiOpenGroupManager = openSetManager;
   root.naiOpenGroupId = () => openSetId;
+  root.naiSetBrowserActive = () => setsView && !openSetId;
+  root.naiSetArranging = () => arranging || selectingSets;
   async function openSet(setId) {
     const characterId = charSelect.value;
     try { await refreshLibrary(); } catch (err) { alert(err?.message || String(err)); return; }
@@ -1600,6 +1748,7 @@
       if (!editingId) return;
       const set = setsForCurrentCharacter().find(s => s.id === editingId);
       if (!set) return;
+      if(root.naiLibraryMenu){planSetAction(set);return;}
       if (!confirm(`Delete ${labelOf(set).toLowerCase()} “${set.name}”?\n\nThe media will stay in your library; only this collection will be removed.`)) return;
       deleteBtn.disabled = true;
       try {
@@ -1753,7 +1902,18 @@
     const press=blankPress;blankPress=null;
     if(!press || !openSetId || press.id!==openSetId || !blankSetTarget(event.target) || event.button!==0 || Math.hypot(event.clientX-press.x,event.clientY-press.y)>5)return;
     const rect=grid.getBoundingClientRect();if(event.clientX>=rect.left+grid.clientWidth)return;
-    if(arranging||orderSaving)return;event.preventDefault();event.stopPropagation();returnToPreviousView();
+    if(arranging||orderSaving||root.naiSelectingImages?.())return;
+    // Only the open area past the final thumbnail is a Back target. A virtualized
+    // scroll spacer, a row gutter or a few pixels beside a photo must do nothing.
+    const ids=root.naiViewerCollectionIds?.()||[];
+    if(ids.length){
+      const last=[...grid.querySelectorAll('.tile[data-id]')].find(tile=>tile.dataset.id===ids.at(-1));
+      if(!last)return;
+      const edge=last.getBoundingClientRect();
+      const safe=(x,y)=>y>=edge.bottom+12 || (x>=edge.right+12 && y>=edge.top && y<=edge.bottom);
+      if(!safe(press.x,press.y)||!safe(event.clientX,event.clientY))return;
+    }
+    event.preventDefault();event.stopPropagation();returnToPreviousView();
   });
 
   root.addEventListener('click', event => {
@@ -1776,6 +1936,8 @@
 
   // Run before the base character-change renderer can reuse the Set query.
   charSelect.addEventListener('change',()=>{
+    reviewChoice=mainChoice=imageCategory='';
+    selectingSets=false;chosenSets.clear();
     if(setsView || openSetId || searchScope==='files'){setsView=false;openSetId=null;clearSetSearchFromMedia();}
   },true);
 

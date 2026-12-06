@@ -179,3 +179,51 @@ for (const [person,ownerId] of [['Alice','744a53a2ad5b4aa59696ea97e7c645f4'],['M
     } finally { f.dom.window.close(); }
   });
 }
+
+test('Library advanced terms preserve plain search and limit selections to eligible photos',async()=>{
+ const f=await fixture({media:[image,{...image,id:'second',categories:['dress'],in_all:false,width:2400}]});
+ try{
+  const {root,library}=f;
+  const match=root.naiSearchTerms('main:no category:"Dress" width:>1900',library);
+  assert.equal(match(library.media[0]),false);
+  assert.equal(match(library.media[1]),true);
+  assert.equal(root.naiSearchTerms('Original.png',library),null);
+  assert.equal(root.getElementById('naiBulk').hidden,true);
+  root.getElementById('naiSelectImages').click();
+  root.querySelector('#grid .tile[data-id="photo"]').click();
+  assert.equal(root.querySelectorAll('.naiPicked').length,1);
+  root.getElementById('naiCancelImages').click();
+  assert.equal(root.querySelectorAll('.naiPicked').length,0);
+  assert.deepEqual(f.errors,[]);
+ }finally{f.dom.window.close()}
+});
+
+test('Set filters use image membership and Back ignores thumbnail gaps',async()=>{
+ const f=await fixture({media:[image,{...image,id:'other',in_all:false,categories:['dress']}]});
+ try{
+  const {root,library,w}=f,find=id=>root.getElementById(id);
+  library.sets.push({id:'a',name:'First',kind:'set',character_id:'character',media_ids:['photo']},
+    {id:'b',name:'Second',kind:'set',character_id:'character',media_ids:['other'],reviewed:true});
+  root.naiSetsApplyLibrary216(library);
+  find('naiSetsCat').click();
+  await waitFor(()=>find('naiMainFilter')&&root.querySelectorAll('.naiSetTile').length===2,f.errors);
+  find('naiMainFilter').value='no';find('naiReviewedFilter').value='yes';find('naiMemberCategory').value='dress';
+  click(root,'Apply filters');
+  await waitFor(()=>root.querySelectorAll('.naiSetTile').length===1,f.errors);
+  const tile=root.querySelector('.naiSetTile');
+  assert.equal(tile.dataset.setId,'b');
+  tile.click();
+  const last=await waitFor(()=>root.querySelector('#grid .tile[data-id="other"]'),f.errors);
+  const grid=find('grid');
+  Object.defineProperty(grid,'clientWidth',{value:500,configurable:true});
+  last.getBoundingClientRect=()=>({top:200,bottom:300,right:330});
+  function point(x,y){
+   for(const type of ['pointerdown','click'])grid.dispatchEvent(new w.MouseEvent(type,{bubbles:true,clientX:x,clientY:y}));
+  }
+  point(105,245);point(208,304);point(335,260);
+  assert.ok(find('naiSetBackBtn'));
+  point(390,250);
+  await waitFor(()=>!find('naiSetBackBtn'),f.errors);
+  assert.deepEqual(f.errors,[]);
+ }finally{f.dom.window.close()}
+});
