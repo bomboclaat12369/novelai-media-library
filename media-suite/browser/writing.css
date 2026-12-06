@@ -55,7 +55,14 @@ label { display:block; font-weight:600 }
 :root[data-theme="navy"] .manuscript-input textarea { font:400 18px/calc(var(--leading) + .08) "Source Sans Pro",sans-serif }
 #cursor-tool { position:absolute; left:calc((100vw - var(--rail) - min(1112px,100vw - var(--rail) - 108px))/2 - 40px); border-color:var(--line); width:34px; height:34px }
 .caret-measure { position:absolute; visibility:hidden; top:0; left:0; overflow-wrap:anywhere; white-space:pre-wrap }
-.instruction { position:relative; width:fit-content; max-width:calc(100% - 24px); min-width:12em; margin:.45rem 0 .45rem 5px; padding:5px 15px;
+.manuscript-input > .prose:is(.join-start,.join-end) {
+  margin-block:calc(-1 * var(--trim-start,0px)) calc(-1 * var(--trim-end,0px));
+  clip-path:inset(var(--trim-start,0px) 0 var(--trim-end,0px));
+}
+.prose.join-start { --trim-start:1lh }
+.prose.join-end { --trim-end:1lh }
+.manuscript-input > .between-boxes:not(:focus) { height:6px; min-height:0 }
+.instruction { position:relative; width:fit-content; max-width:calc(100% - 24px); min-width:12em; margin:0 0 0 5px; padding:5px 15px;
   background:var(--inset); border-inline-start:2px solid var(--ink); border-radius:3px }
 .instruction textarea { width:auto; max-width:100%; min-width:min(12em,50vw); color:var(--user,var(--accent)); white-space:pre-wrap; overflow-wrap:anywhere }
 .instruction .icon { position:absolute; top:0; right:-33px; opacity:0; font-size:12px }

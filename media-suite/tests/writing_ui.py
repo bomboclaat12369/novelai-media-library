@@ -8,6 +8,42 @@ from pathlib import Path
 from playwright.sync_api import expect, sync_playwright
 
 
+def verify_instruction_spacing(frame):
+    # A restored direction follows a newline. A TXT import may also have
+    # a newline after the braces. Neither should create an extra display row.
+    frame.evaluate(r"""() => {
+        const probe = manuscriptEditor();
+        const root = probe.root;
+        root.style.cssText = 'position:absolute;top:80px;width:680px;left:32px;background:var(--paper);z-index:4';
+        document.body.append(root);
+        const check = (v, label) => { if(!v) throw Error(label); };
+        try {
+            for (const n of [0,1,2]) {
+                const left = 'Railway.' + '\n'.repeat(n), right = '\n'.repeat(n) + 'Dawn.';
+                const value = {text:left+right,blocks:[{offset:left.length,text:'Show the station.'}]};
+                probe.write(value);
+                const [a,box,b] = root.children;
+                const line = parseFloat(getComputedStyle(a).lineHeight);
+                const above = box.getBoundingClientRect().top-a.getBoundingClientRect().top;
+                const below = b.getBoundingClientRect().top-box.getBoundingClientRect().bottom;
+                check(Math.abs(above - Math.max(1,n)*line) <= 1, 'Incorrect gap before box: '+above);
+                check(Math.abs(below + (n ? line : 0)) <= 1, 'Incorrect gap below box: '+below);
+                check(JSON.stringify(probe.read()) === JSON.stringify(value), 'Spacing changed saved text');
+                if(n===1) {
+                    probe.focusAt({offset:left.length,blockIndex:0});
+                    check(!a.classList.contains('join-end'), 'Hidden cursor before box');
+                    probe.focusAt({offset:left.length,blockIndex:1});
+                    check(!b.classList.contains('join-start'), 'Hidden cursor after box');
+                    check(probe.position().offset===left.length && probe.position().blockIndex===1,'Cursor moved');
+                    b.blur();
+                    check(b.classList.contains('join-start'), 'Blank row left behind after blur');
+                }
+            }
+        } finally { root.remove(); }
+    }""")
+    print('Verified instruction spacing, deliberate empty lines and editable boundary positions.', flush=True)
+
+
 def verify_writing(page, address, root, section):
     frame = section("Writing", "NovelAI Writing")
     profile = root / "Suite profile"
@@ -32,6 +68,7 @@ def verify_writing(page, address, root, section):
     expect(frame.locator("#passage")).to_contain_text("The third bell sounded.")
     assert frame.locator("#passage p").first.evaluate("p => getComputedStyle(p).fontFamily.includes('Georgia')")
     expect(frame.locator("#setup-note")).to_be_visible()
+    verify_instruction_spacing(frame)
     assert page.request.post(address + "api/writing/export", data={}).status == 403
     frame.locator("#continue").click()
     expect(frame.locator("#advanced-dialog")).to_be_visible()

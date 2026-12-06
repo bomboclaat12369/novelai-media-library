@@ -32,6 +32,7 @@ function manuscriptEditor() {
     if (!field) return;
     field.focus({preventScroll:true});
     field.setSelectionRange(at, at);
+    fitBoundary(field);
     showCursor(field, true);
   }
   function showCursor(field, reveal = false) {
@@ -65,7 +66,26 @@ function manuscriptEditor() {
       start += field.value.length;
     }
   }
-  function change() { root.dispatchEvent(new Event('input', {bubbles:true})); }
+  // An instruction already starts and ends its own line. Keep the actual
+  // newlines in the textarea for saving, selection and cursor offsets.
+  function fitBoundary(field) {
+    if (!field.classList.contains('prose')) return;
+    const before = field.previousElementSibling?.classList.contains('instruction');
+    const after = field.nextElementSibling?.classList.contains('instruction');
+    const editing = document.activeElement === field;
+    field.classList.toggle('join-start', Boolean(before && field.value.startsWith('\n') &&
+      !(editing && field.selectionStart === 0)));
+    field.classList.toggle('join-end', Boolean(after && field.value.endsWith('\n') &&
+      !(editing && field.selectionEnd === field.value.length)));
+    field.classList.toggle('between-boxes', Boolean(before && after && !field.value));
+  }
+  function fitBoundaries() {
+    for (const field of root.querySelectorAll(':scope > .prose')) fitBoundary(field);
+  }
+  function change() {
+    fitBoundaries();
+    root.dispatchEvent(new Event('input', {bubbles:true}));
+  }
   function insert(field, initial = '') {
     const at = field.selectionStart;
     const after = field.value.slice(at);
@@ -86,9 +106,9 @@ function manuscriptEditor() {
     field.rows = 1;
     field.value = value;
     field.setAttribute('aria-label', label);
-    field.onfocus = () => { current = field; showCursor(field); };
-    field.onblur = () => { el('cursor-tool').hidden = true; };
-    field.onselectionchange = () => showCursor(field, true);
+    field.onfocus = () => { current = field; fitBoundary(field); showCursor(field); };
+    field.onblur = () => { fitBoundary(field); el('cursor-tool').hidden = true; };
+    field.onselectionchange = () => { fitBoundary(field); showCursor(field, true); };
     return field;
   }
   function instruction(value) {
@@ -116,6 +136,7 @@ function manuscriptEditor() {
   function prose(value) {
     const field = fieldFor(value, 'Edit accepted passage');
     field.className = 'prose';
+    field.oninput = () => fitBoundary(field);
     field.onbeforeinput = e => {
       if (e.inputType === 'insertText' && e.data === '{' && !e.isComposing) {
         e.preventDefault(); insert(field);
@@ -180,6 +201,7 @@ function manuscriptEditor() {
       root.append(prose(text.slice(start, block?.offset ?? text.length)));
       if (block) { root.append(instruction(block.text)); start = block.offset; }
     }
+    fitBoundaries();
   }
   function place(jobs) {
     const signature = jobs.map(j => j.id).join(',');
