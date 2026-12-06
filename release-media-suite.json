@@ -1,7 +1,7 @@
 {
-  "version": "1.8.2",
-  "file": "Media-Suite-1.8.2.zip",
-  "bytes": 78341861,
-  "sha256": "230fc2d3e011c652b8bbad9fd694a27f4e14ab086f5c3c9f7326e786350fb2ac",
-  "installer_sha256": "e14ca69642a7b1c812e84a03f073097186e4a66752dbfa796c6c9530a1528525"
+  "version": "1.9.0",
+  "file": "Media-Suite-1.9.0.zip",
+  "bytes": 78343707,
+  "sha256": "bbc5690389c3a1a0f621e81e302915c7031405bfb8889dd376e84bdd4491bd26",
+  "installer_sha256": "f9f887b01c7484585585f62f9f1ece1b528c746ed215d986a594a61a0da0a76c"
 }
