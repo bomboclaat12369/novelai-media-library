@@ -174,6 +174,91 @@ def verify_writing(page, address, root, section):
     print("Verified the Suite Mode menu, Reader, protected setup, chat bridge, live draft delivery while editing, stale draft, Keep, TXT export and reopen.", flush=True)
 
 
+def verify_continuous(page, address, root):
+    # Local disposable writing host only. All requests go to FixtureNovelAI.
+    page.goto(address)
+    frame = page.locator('iframe[name="suite-Writing"]').element_handle().content_frame()
+    expect(frame.locator('#title')).to_be_visible()
+    frame.evaluate("async()=>{await api('configure',{token:'fixture-credential'});await refresh(true)}")
+    paragraphs = [f"Platform {i}. " + "The train rolled into the station. " * 4 for i in range(5550)]
+    directions = [f"Describe the platform at stop {i}." for i in range(963)]
+    lines = [p + ("{" + directions[i // 5] + "}" if i % 5 == 0 and i // 5 < len(directions) else "")
+             for i,p in enumerate(paragraphs)]
+    source = root / 'Long railway.txt'
+    source.write_bytes("\n".join(lines).encode())
+    frame.locator('#menu').click()
+    frame.locator('#files').click()
+    frame.locator('#import-file').set_input_files(source)
+    frame.locator('#all-lines').click()
+    frame.locator('#import').click()
+    frame.wait_for_function("()=>sections.size>=130 && !opening",timeout=30000)
+    assert frame.locator('#pages').count() == 0
+    chunks = frame.locator('#story-editor > [data-section]')
+    count = chunks.count()
+    def prose(i):
+        return chunks.nth(i).locator('.manuscript-input > .prose')
+    def content():
+        return frame.evaluate("""()=>state.pages.map(id=>pageEditor(id).manuscript.read().text).join('')""")
+    assert content() == "\n".join(paragraphs)
+    assert frame.locator('.instruction textarea').evaluate_all("a=>a.map(t=>t.value)") == directions
+    expect(prose(-1).last).to_be_in_viewport()
+    frame.locator('#menu').click()
+    frame.locator('#beginning').click()
+    expect(prose(0).first).to_be_in_viewport()
+    mid = count // 2
+    before, after = prose(mid-1).last, prose(mid).first
+    before.evaluate("e=>e.scrollIntoView({block:'end'})")
+    at = frame.evaluate("scrollY")
+    page.mouse.move(600,400)
+    page.mouse.wheel(0,650)
+    frame.wait_for_function('y=>scrollY>y+350',arg=at)
+    expect(after).to_be_in_viewport()
+    before.focus()
+    before.evaluate("e=>e.setSelectionRange(e.value.length,e.value.length)")
+    before.press("ArrowRight")
+    expect(after).to_be_focused()
+    after.press("ArrowLeft")
+    expect(before).to_be_focused()
+    first,second = before.input_value(),after.input_value()
+    before.fill(first+"West. ")
+    after.fill("East. "+second)
+    after.evaluate("e=>e.setSelectionRange(6,6)")
+    after.press("Control+Shift+Enter")
+    expect(after).to_have_value("East.  A folded timetable rested on the sill."+second,timeout=15000)
+    expect(before).to_have_value(first+"West. ")
+    frame.locator('#undo').click()
+    expect(after).to_have_value("East. "+second)
+    correct = content()
+    assert correct == "\n".join(paragraphs).replace(first+second,first+"West. East. "+second,1)
+    after.evaluate("e=>e.scrollIntoView({block:'center'})")
+    frame.wait_for_timeout(420)
+    page.reload()
+    frame = page.locator('iframe[name="suite-Writing"]').element_handle().content_frame()
+    frame.wait_for_function("()=>sections.size>=130 && !opening",timeout=30000)
+    chunks = frame.locator('#story-editor > [data-section]')
+    assert content()==correct
+    expect(prose(mid).first).to_be_in_viewport()
+    prose(mid).first.press("Control+Home")
+    expect(prose(0).first).to_be_focused()
+    prose(0).first.press("Control+End")
+    expect(prose(-1).last).to_be_focused()
+    prose(mid).first.press('Control+Enter')
+    expect(chunks.last.locator('[data-phase=draft]')).to_be_visible(timeout=15000)
+    assert content()==correct
+    frame.locator('#menu').click()
+    frame.locator('#ending').click()
+    expect(prose(-1).last).to_be_in_viewport()
+    frame.locator('#menu').click()
+    frame.locator('#edit').click()
+    expect(frame.locator('#passage')).to_be_visible()
+    assert frame.locator('#passage > div').count()==count
+    frame.locator('#menu').click()
+    frame.locator('#files').click()
+    frame.locator('#restore-import').click()
+    frame.wait_for_function("()=>sections.size===1")
+    print(f"Verified scrolling through {count} stored sections and 963 boxes, cross-boundary editing, inline generation, Undo, resume, true end continuation, reading and restore.",flush=True)
+
+
 if __name__ == "__main__":
     dotnet, dll = sys.argv[1:]
     with tempfile.TemporaryDirectory(prefix="SuiteWritingEdge-") as scratch:
@@ -194,6 +279,7 @@ if __name__ == "__main__":
                             tag.wait_for(state="visible")
                             return tag.element_handle().content_frame()
                         verify_writing(page,address,Path(scratch),section)
+                        verify_continuous(page,address,Path(scratch))
                     finally:
                         browser.close()
             finally:

@@ -2,7 +2,8 @@
 const el = id => document.getElementById(id);
 const make = (tag, text) => Object.assign(document.createElement(tag), {textContent:text || ''});
 const editors = new Map(), cards = new Map();
-let token, state, wanted = localStorage.getItem('writing-last-passage'), serial = 0, fileText, generating = false;
+let token, state, activePage, serial = 0, fileText, generating = false;
+const sections = new Map();
 let pendingInsertion, refreshing = 0;
 const tabKey = sessionStorage.getItem('writing-tab') || crypto.randomUUID();
 sessionStorage.setItem('writing-tab', tabKey);
@@ -132,26 +133,32 @@ function editor(key, kind, id, hash, text) {
   return entry;
 }
 async function flushAll() { for (const item of editors.values()) await item.flush(); }
-function showPassage(text) {
+function showPassage(node, text) {
   const lines = text.split(/\r?\n/).filter(line => line.trim().length);
-  el('passage').replaceChildren(...lines.map(line => make('p', line)));
-  if (!lines.length) el('passage').append(make('p', 'Start your story here, or import a TXT from Manuscript.'));
+  node.replaceChildren(...lines.map(line => make('p', line)));
+  if (!lines.length && state.pages.length === 1) node.append(make('p', 'Start your story here, or import a TXT from Manuscript.'));
 }
-const pageEditor = () => editors.get('page-' + state.page);
+const pageEditor = (id = activePage) => editors.get('page-' + id);
+el('story-editor').addEventListener('focusin', event => {
+  const id = event.target.closest('[data-section]')?.dataset.section;
+  if (id && !event.target.closest('.draft')) activePage = id;
+});
 click(el('edit'), async () => {
   el('navigation').hidePopover();
   await flushAll(); await refresh(true);
+  const anchor = locationInStory();
   const reading = !el('story-editor').hidden;
   el('story-editor').hidden = reading; el('passage').hidden = !reading;
-  el('edit').textContent = reading ? 'Edit passage' : 'Reading mode';
+  el('edit').textContent = reading ? 'Edit story' : 'Reading mode';
   el('inline').disabled = el('mark').disabled = el('focus-editor').disabled = reading;
   await refresh(true);
+  restoreLocation(anchor);
 });
-async function generate(id, instant = false) {
+async function generate(id, instant = false, page = activePage) {
   if (generating) throw Error('A generation is already running.');
   generating = true;
   pendingInsertion = instant ? id : null;
-  const source = pageEditor();
+  const source = pageEditor(page);
   el('save-status').textContent = 'Writing with Xialong…';
   try {
     const result = await api('generate', {id});
@@ -159,13 +166,13 @@ async function generate(id, instant = false) {
     if (instant && result.phase === 'draft') {
       await flushAll(); await refresh(true);
       const job = state.jobs.find(j => j.id === id);
-      if (!job || source !== pageEditor() || source.dirty() || job.base !== state.storyVersion || job.contextVersion !== state.contextVersion) {
+      if (!job || source !== pageEditor(page) || source.dirty() || job.base !== state.storyVersion || job.contextVersion !== state.contextVersion) {
         warn('The passage changed during generation. The response is saved as a draft.'); return;
       }
       await api('keep', {id, hash:job.hash});
       await refresh(true);
       const kept = state.jobs.find(j => j.id === id && j.phase === 'kept');
-      if (kept && !source.dirty()) source.manuscript.focusAt({offset:kept.insertEnd, blockIndex:kept.blockIndex});
+      if (kept && !source.dirty() && activePage === page) source.manuscript.focusAt({offset:kept.insertEnd, blockIndex:kept.blockIndex});
     }
   } finally {
     generating = false; pendingInsertion = null;
@@ -178,8 +185,8 @@ async function capturePoint() {
   await flushAll();
   const hash = source.hash();
   await refresh(true);
-  if (source !== pageEditor() || source.dirty() || hash !== state.hash) throw Error('The passage changed. Place the cursor again.');
-  return point;
+  if (source !== pageEditor() || source.dirty() || hash !== sections.get(activePage)?.hash) throw Error('The story changed. Place the cursor again.');
+  return {...point, page:activePage};
 }
 async function newGeneration(parentJob, inline = false) {
   if (generating) return;
@@ -191,10 +198,13 @@ async function newGeneration(parentJob, inline = false) {
   if (parentJob?.offset != null) Object.assign(point, {offset:parentJob.offset, blockIndex:parentJob.blockIndex});
   const direction = el('direction').value.trim();
   const id = crypto.randomUUID().replaceAll('-', '');
-  await api('plan', {id, page:state.page, base:state.storyVersion, contextVersion:state.contextVersion, ...point, instant,
+  const page = parentJob?.page || point.page || state.pages.at(-1);
+  await api('plan', {id, page, base:state.storyVersion, contextVersion:state.contextVersion, ...point, instant,
     intent:parentJob?.intent || 'continue', parent:parentJob?.id || null,
     direction:direction || parentJob?.direction || '', chatReview:parentJob?.chatReview || false});
-  await generate(id, instant);
+  await generate(id, instant, page);
+  if (!instant && !parentJob && cards.get(id)?.node.dataset.phase === 'draft')
+    cards.get(id).node.scrollIntoView({block:'center'});
 }
 click(el('continue'), () => newGeneration());
 click(el('inline'), () => newGeneration(null, true));
@@ -206,7 +216,7 @@ el('cursor-tool').onmousedown = e => e.preventDefault();
 el('cursor-tool').onclick = () => el('inline').click();
 click(el('mark'), async () => {
   const point = await capturePoint();
-  await api('mark', {page:state.page, base:state.storyVersion, ...point});
+  await api('mark', {base:state.storyVersion, ...point});
   await refresh(true);
 });
 const recent = () => state.jobs.find(j => j.instant && j.phase === 'kept');
@@ -215,7 +225,7 @@ async function history(action, job) {
   if (!job || generating) return;
   await flushAll();
   await api(action, {id:job.id, hash:job.hash}); await refresh(true);
-  pageEditor().manuscript.focusAt({offset:action === 'redo' ? job.insertEnd : job.offset, blockIndex:job.blockIndex});
+  pageEditor(job.page).manuscript.focusAt({offset:action === 'redo' ? job.insertEnd : job.offset, blockIndex:job.blockIndex});
 }
 click(el('undo'), () => history('undo-keep', recent()));
 click(el('redo'), () => history('redo', undone()));
@@ -224,6 +234,15 @@ document.addEventListener('keydown', e => {
   if (!state || e.isComposing || el('files-dialog').open) return;
   if (e.key === 'Escape' && !el('sidebar').hidden) { el('collapse').click(); return; }
   if (e.target.closest('#sidebar') && !e.altKey) return;
+  if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && ['Home','End'].includes(e.key) &&
+      e.target.matches('.manuscript-input > .prose')) {
+    e.preventDefault();
+    const end = e.key === 'End';
+    const view = pageEditor(state.pages.at(end ? -1 : 0)).manuscript;
+    const data = view.read();
+    view.focusAt({offset:end ? data.text.length : 0, blockIndex:end ? data.blocks.length : 0});
+    return;
+  }
   let id;
   if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') id = e.shiftKey ? 'inline' : 'continue';
   else if (e.altKey && !e.ctrlKey) id = {z:'undo',y:'redo',r:'retry',l:'quick-lore',e:el('sidebar').hidden ? 'open-story' : 'collapse',s:'continue'}[e.key.toLowerCase()];
@@ -276,16 +295,22 @@ function jobCard(j) {
   if (j.phase === 'kept') buttons.push(actionButton('Undo Keep', () => change('undo-keep')));
   actions.replaceChildren(...buttons);
 }
+// The journal still owns individual revisions. Only changed sections arrive
+// on a refresh, preserving selection, local undo stacks and unsaved text elsewhere.
 function render(next) {
-  const switched = state?.page !== next.page;
+  const switched = !state || state.pages.length !== next.pages.length ||
+    next.pages.some((id,i) => id !== state.pages[i]);
   if (switched && state && Array.from(editors.values()).some(e => e.dirty())) {
     warn('The working copy changed. Your open edits are retained.'); return;
   }
   if (switched) {
     for (const e of editors.values()) e.dispose();
-    cards.clear(); el('drafts').replaceChildren(); el('story-editor').replaceChildren();
+    sections.clear(); cards.clear();
+    for (const id of ['drafts','story-editor','passage']) el(id).replaceChildren();
+    for (const card of el('alternatives').querySelectorAll('.draft')) card.remove();
+    activePage = next.pages.at(-1);
   }
-  const prior = state; state = next; wanted = next.page; localStorage.setItem('writing-last-passage', wanted);
+  const prior = state; state = next;
   document.documentElement.dataset.link=next.websiteEnabled?next.link:'';
   if (prior?.link!==next.link || prior?.websiteEnabled!==next.websiteEnabled)
     window.parent.document.dispatchEvent(new Event('suite-pulse'));
@@ -300,51 +325,113 @@ function render(next) {
   el('web-status').textContent=next.websiteEnabled?'Checking the linked copy…':'Using the NovelAI API.';
   el('api-token').closest('fieldset').hidden=next.websiteEnabled;
   el('manuscript').hidden = false; el('title').textContent = next.title;
-  if (switched || prior.hash !== next.hash) showPassage(next.text);
-  const entry = editor('page-' + next.page, 'save', next.page, next.hash, JSON.stringify({text:next.text, blocks:next.blocks}));
-  if (switched) el('story-editor').replaceChildren(entry.node);
-  if (switched || prior.pages.length !== next.pages.length) {
-    const select = el('pages'); select.replaceChildren(...next.pages.map((id, i) => new Option('Passage ' + (i+1) + ' of ' + next.pages.length, id)));
-    select.value = next.page;
-  }
-  const pos = next.pages.indexOf(next.page);
-  el('prev').disabled = pos === 0; el('next').disabled = pos === next.pages.length - 1;
   el('setup-note').hidden = next.configured; el('restore-import').hidden = !next.canRestore;
+  for (const part of next.changes) {
+    const entry = editor('page-' + part.id, 'save', part.id, part.hash, JSON.stringify({text:part.text, blocks:part.blocks}));
+    let reader = sections.get(part.id)?.reader;
+    if (!reader) {
+      reader = make('div');
+      reader.dataset.section = entry.node.dataset.section = part.id;
+      el('story-editor').append(entry.node);
+      el('passage').append(reader);
+    }
+    showPassage(reader, part.text);
+    sections.set(part.id, {reader, hash:part.hash});
+  }
   const visible = next.jobs.filter(j => j.id !== pendingInsertion && j.phase !== 'undone' && !(j.instant && j.phase === 'kept'));
   for (const [id, card] of cards) if (!visible.some(j => j.id === id) && !editors.get('draft-' + id)?.dirty()) {
     card.node.remove(); cards.delete(id); editors.get('draft-' + id)?.dispose();
   }
   visible.forEach(jobCard);
-  if (!entry.dirty()) entry.manuscript.place(el('story-editor').hidden ? [] : visible.filter(j =>
-    j.offset != null && j.phase === 'draft' && j.base === next.storyVersion && j.contextVersion === next.contextVersion)
-    .sort((a,b) => a.offset - b.offset));
+  for (const page of next.pages) {
+    const entry = pageEditor(page);
+    if (entry.dirty()) continue;
+    const local = visible.filter(j => j.page === page);
+    const inline = el('story-editor').hidden ? [] : local.filter(j =>
+      j.offset != null && j.phase === 'draft' && j.base === next.storyVersion && j.contextVersion === next.contextVersion)
+      .sort((a,b) => a.offset - b.offset);
+    entry.manuscript.place(inline);
+    for (const job of local) {
+      if (inline.includes(job)) continue;
+      const card = cards.get(job.id).node;
+      const slot = job.phase.startsWith('dismissed-') ? el('alternatives') :
+        el('story-editor').hidden ? el('drafts') : entry.node;
+      if (card.parentElement !== slot) slot.append(card);
+    }
+  }
+  el('alternatives').hidden = !el('alternatives').querySelector('.draft');
   el('undo').disabled = el('retry').disabled = !recent();
   el('redo').disabled = !undone();
-  el('mark').textContent = next.mark?.page === next.page ? 'Marked for chat' : 'Mark for chat';
-  el('incoming').hidden = !next.incomingPage && !next.jobs.some(j => j.phase === 'draft' || j.phase === 'planned' || j.phase === 'review');
-  if (switched) el('direction').value = sessionStorage.getItem('writing-direction-' + wanted) || '';
+  el('mark').textContent = next.mark ? 'Marked for chat' : 'Mark for chat';
+  el('incoming').hidden = !visible.some(j => ['draft','planned','review'].includes(j.phase));
+  if (switched) {
+    el('direction').value = sessionStorage.getItem('writing-direction-' + next.pages.at(-1)) || '';
+    openStory(next.pages[0]);
+  }
 }
 async function refresh(force = false) {
   if (!force && refreshing) return;
   const ticket = ++serial;
   refreshing++;
   try {
-    const next = await api('snapshot', {page:wanted, version:!force && state?.page === wanted ? state?.version : null});
+    const revisions = Object.fromEntries(Array.from(sections, ([id,part]) => [id,part.hash]));
+    const next = await api('snapshot', {revisions, version:force ? null : state?.version});
     if (ticket === serial && !next.unchanged) render(next);
   } finally { refreshing--; }
 }
-async function go(page) {
-  await flushAll(); wanted = page; await refresh(true); window.scrollTo(0, 0);
+const locationKey = () => 'writing-location-' + state.pages[0];
+const storyNode = id => el('story-editor').hidden ? sections.get(id)?.reader : pageEditor(id)?.node;
+function locationInStory() {
+  if (scrollY + innerHeight >= document.documentElement.scrollHeight - 3) return {end:true};
+  const node = document.elementFromPoint((innerWidth - (el('sidebar').hidden ? 0 : 400)) / 2, 100)?.closest('[data-section]');
+  if (!node) return null;
+  const rect = node.getBoundingClientRect();
+  return {id:node.dataset.section, fraction:(100 - rect.top) / Math.max(1,rect.height)};
 }
-el('pages').onchange = () => go(el('pages').value).catch(e => { el('pages').value = state.page; warn(e.message); });
-click(el('prev'), () => go(state.pages[state.pages.indexOf(state.page)-1]));
-click(el('next'), () => go(state.pages[state.pages.indexOf(state.page)+1]));
-click(el('incoming'), async () => {
-  if (state.incomingPage) await go(state.incomingPage);
-  const list = el('manuscript').querySelectorAll('[data-phase="draft"],[data-phase="planned"],[data-phase="review"]');
-  list[list.length-1]?.scrollIntoView({block:'start'});
+function restoreLocation(anchor) {
+  if (!anchor) return;
+  const node = anchor.end ? storyNode(state.pages.at(-1)) : storyNode(anchor.id);
+  if (!node) return;
+  const rect = node.getBoundingClientRect();
+  if (anchor.end) {
+    const end = el('story-editor').hidden ? node : pageEditor(state.pages.at(-1)).input;
+    window.scrollBy(0,end.getBoundingClientRect().bottom - innerHeight + 185);
+  } else window.scrollBy(0,rect.top + rect.height * anchor.fraction - 100);
+}
+let scrollTimer, opening = false;
+function saveLocation() {
+  if (!state || opening || !innerHeight || window.frameElement?.closest('[hidden]')) return;
+  const anchor = locationInStory();
+  if (anchor) localStorage.setItem(locationKey(), JSON.stringify(anchor));
+}
+function openStory(first) {
+  opening = true;
+  let anchor;
+  try { anchor = JSON.parse(localStorage.getItem(locationKey())); } catch {}
+  if (!sections.has(anchor?.id)) anchor = {end:true};
+  // Wait for the manuscript font before using the final document height.
+  requestAnimationFrame(async () => {
+    await document.fonts.ready;
+    if (state.pages[0] !== first) return;
+    restoreLocation(anchor);
+    opening = false;
+  });
+}
+window.addEventListener('scroll', () => {
+  clearTimeout(scrollTimer); scrollTimer = setTimeout(saveLocation, 180);
+}, {passive:true});
+window.addEventListener('pagehide', saveLocation);
+for (const id of ['beginning','ending']) click(el(id), () => {
+  el('navigation').hidePopover();
+  if (id === 'beginning') window.scrollTo(0,0);
+  else restoreLocation({end:true});
 });
-el('direction').oninput = () => sessionStorage.setItem('writing-direction-' + wanted, el('direction').value);
+click(el('incoming'), () => {
+  const job = state.jobs.findLast(j => j.phase === 'draft') ||
+    state.jobs.findLast(j => ['planned','review'].includes(j.phase));
+  cards.get(job?.id)?.node.scrollIntoView({block:'center'});
+});
+el('direction').oninput = () => sessionStorage.setItem('writing-direction-' + state.pages.at(-1), el('direction').value);
 
 let editContextVersion, panelDirty = false, bookEntries = [], panelSave;
 const activePanel = () => el('sidebar').querySelector('dialog[open]');
@@ -523,12 +610,12 @@ el('last-line').oninput = importPreview;
 click(el('all-lines'), () => { el('last-line').value = fileText.replace(/\r\n?/g,'\n').split('\n').length; importPreview(); });
 click(el('import'), async () => {
   await flushAll(); await refresh(true);
-  const result = await api('import', {base:state.storyVersion, name:el('import-file').files[0].name, text:fileText, lastLine:Number(el('last-line').value)});
-  el('files-dialog').close(); fileText = null; el('import-file').value = ''; importPreview(); await go(result.page);
+  await api('import', {base:state.storyVersion, name:el('import-file').files[0].name, text:fileText, lastLine:Number(el('last-line').value)});
+  el('files-dialog').close(); fileText = null; el('import-file').value = ''; importPreview(); await refresh(true);
 });
 click(el('restore-import'), async () => {
   await flushAll(); await refresh(true);
-  const result = await api('restore-import', {base:state.storyVersion}); el('files-dialog').close(); await go(result.page);
+  await api('restore-import', {base:state.storyVersion}); el('files-dialog').close(); await refresh(true);
 });
 window.addEventListener('beforeunload', event => {
   if (panelDirty || panelSave || [...editors.values()].some(e => e.dirty())) { event.preventDefault(); event.returnValue = ''; }
@@ -539,7 +626,7 @@ window.addEventListener('message', async event => {
   try {
     if (generating || state?.jobs.some(j => j.phase === 'generating')) throw Error('Wait for the NovelAI generation before updating.');
     if (el('files-dialog').open || panelDirty || panelSave) throw Error('Finish the open writing dialog before updating.');
-    await flushAll(); port.postMessage({reload:true});
+    await flushAll(); saveLocation(); port.postMessage({reload:true});
   } catch (e) { port.postMessage({reason:e.message}); } finally { port.close(); }
 });
 // Use the launcher's event stream for chat delivery even when Edge delays

@@ -10,7 +10,7 @@
 </head>
 <body>
   <header>
-    <button class="icon" id="menu" title="Manuscript and passages" aria-label="Manuscript and passages" popovertarget="navigation">&#xE8F1;</button>
+    <button class="icon" id="menu" title="Manuscript" aria-label="Manuscript menu" popovertarget="navigation">&#xE8F1;</button>
     <div class="bar">
       <h2 id="title">My story</h2>
       <button id="incoming" hidden>View draft</button>
@@ -20,24 +20,24 @@
     <div id="navigation" popover>
       <h1>NovelAI Writing</h1>
       <div class="pager">
-        <button id="prev" aria-label="Previous passage">‹</button>
-        <select id="pages" aria-label="Go to passage"></select>
-        <button id="next" aria-label="Next passage">›</button>
+        <button id="beginning">Beginning</button>
+        <button id="ending">End of story</button>
       </div>
       <button id="edit">Reading mode</button>
       <button id="files">Manuscript</button>
       <p>Type <kbd>{</kbd> to add an instruction. Press Enter to write below it.</p>
-      <p>Ctrl+Shift+Enter writes at the cursor. Ctrl+Enter continues at the end of the passage.</p>
+      <p>Ctrl+Shift+Enter writes at the cursor. Ctrl+Enter continues at the end of the story.</p>
       <p>Alt+Z undoes an insertion. Alt+Y redoes it. Alt+R retries it.</p>
     </div>
   </header>
   <main>
     <p id="message" role="alert" hidden></p>
     <section aria-labelledby="title" id="manuscript" hidden>
-      <article id="passage" aria-label="Accepted passage" hidden></article>
+      <article id="passage" aria-label="Accepted manuscript" hidden></article>
       <div id="story-editor"></div>
       <button class="icon" id="cursor-tool" hidden aria-label="Generate at cursor" title="Generate Inline · Ctrl+Shift+Enter">&#xE70F;</button>
-      <section id="drafts" aria-label="Drafts for this passage"></section>
+      <section id="drafts" aria-label="Story drafts"></section>
+      <details id="alternatives" hidden><summary>Set aside</summary></details>
       <div class="compose">
         <div class="dock">
           <div class="direction-line"><button class="icon" id="focus-editor" title="Focus manuscript" aria-label="Focus manuscript">&#xE70F;</button><textarea id="direction" aria-label="Direction" rows="1" placeholder="What should happen next?"></textarea></div>

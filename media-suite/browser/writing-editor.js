@@ -143,6 +143,18 @@ function manuscriptEditor() {
     field.onkeydown = e => {
       if (e.isComposing || e.ctrlKey || e.metaKey || e.altKey || field.selectionStart !== field.selectionEnd) return;
       const previous = field.previousElementSibling, next = field.nextElementSibling;
+      if (!e.shiftKey) {
+        const section = root.parentElement;
+        const back = !previous && !field.selectionStart && ['ArrowLeft','ArrowUp'].includes(e.key);
+        const forward = !next && field.selectionEnd === field.value.length && ['ArrowRight','ArrowDown'].includes(e.key);
+        const target = back ? section.previousElementSibling?.querySelector('.manuscript-input > .prose:last-child') :
+          forward ? section.nextElementSibling?.querySelector('.manuscript-input > .prose:first-child') : null;
+        if (target) {
+          e.preventDefault();
+          focus(target, back ? target.value.length : 0);
+          return;
+        }
+      }
       if (!field.selectionStart && previous?.classList.contains('instruction') && ['Backspace','ArrowLeft','ArrowUp'].includes(e.key)) {
         e.preventDefault();
         const box = previous.firstElementChild;

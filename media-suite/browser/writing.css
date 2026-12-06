@@ -61,7 +61,11 @@ label { display:block; font-weight:600 }
 .instruction .icon { position:absolute; top:0; right:-33px; opacity:0; font-size:12px }
 .instruction:is(:hover,:focus-within) .icon { opacity:1 }
 .instruction:focus-within { border-color:var(--accent) }
-.manuscript-input > .prose:only-child:placeholder-shown { min-height:45vh }
+#story-editor > :only-child .manuscript-input > .prose:only-child:placeholder-shown { min-height:45vh }
+#story-editor > div, #passage > div { scroll-margin-top:72px }
+#alternatives { margin:1rem 0; color:var(--muted) }
+#alternatives summary { cursor:pointer }
+#alternatives .draft { color:var(--ink) }
 .draft { margin:1.5rem 0; padding:1.2rem 1.4rem; background:var(--inset); border-inline-start:3px solid var(--accent); scroll-margin-top:115px }
 .draft h3 { color:var(--accent); margin-bottom:.6rem }
 .draft p,.compose p,dialog p { color:var(--muted); margin:.5rem 0; overflow-wrap:anywhere }

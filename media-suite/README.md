@@ -2,13 +2,13 @@
 
 Open Media Library, Battles, Workbench, NovelAI Writing and After Hours in one regular Microsoft Edge tab. Each mode fills the tab. Click **Mode** in the bottom-right corner to open the menu above it. A checkmark shows the current mode. Each page keeps your place when you switch, and the suite remembers the last mode for your next launch. Battles uses the character selected in Media Library when opening a matchup.
 
-**Mode → NovelAI Writing** opens the private manuscript. Type **{** for an Instruct Block and **Ctrl+Shift+Enter** to generate directly at the cursor. Use **Alt+Z** to undo or **Alt+R** to retry. **Mark for chat** places a reviewed draft at a chosen position for editing and Keep. [Writing setup and local chat bridge](WRITING.md)
+**Mode → NovelAI Writing** opens the private manuscript in one continuous scroll. Use **Ctrl+Home** and **Ctrl+End** in the prose to jump to either end. Type **{** for an Instruct Block and **Ctrl+Shift+Enter** to generate directly at the cursor. Use **Alt+Z** to undo or **Alt+R** to retry. **Mark for chat** places a reviewed draft at a chosen position for editing and Keep. [Writing setup and local chat bridge](WRITING.md)
 
 To generate through NovelAI’s own editor, choose **Writing settings → Advanced → Link a dedicated working copy**. Use a duplicate with the model, preset, Memory, Author’s Note and Lorebook you want. The link replaces the duplicate’s text on each Send. The [one-time setup](WRITING.md#website-connection-in-edge) pairs Edge with that copy and this desktop installation. The API remains available as a separate choice.
 
 ## Install
 
-For first-time setup, run **Install-Media-Suite.cmd** from the [Windows suite release](https://github.com/bomboclaat12369/novelai-media-library/releases/tag/media-suite-v1.8.2). Your Desktop and Start shortcuts use the frontmost Edge browser window and its profile. If that window already has a suite tab, the shortcut selects it. When all Edge windows are closed, the shortcut starts Edge normally. To install from the ZIP, extract it and double-click **Install Media Suite.cmd**.
+For first-time setup, run **Install-Media-Suite.cmd** from the [Windows suite release](https://github.com/bomboclaat12369/novelai-media-library/releases/tag/media-suite-v1.9.0). Your Desktop and Start shortcuts use the frontmost Edge browser window and its profile. If that window already has a suite tab, the shortcut selects it. When all Edge windows are closed, the shortcut starts Edge normally. To install from the ZIP, extract it and double-click **Install Media Suite.cmd**.
 
 From version 1.4.0, choose **Mode → Updates… → Update Media Suite**. One press checks the Windows launcher, Media Library and Battles, Workbench, and After Hours and applies available verified releases. Each open tab keeps its Edge window, profile, address and selected mode. The updater refreshes a changed app when needed. Open reviews and active operations can defer an update. The dialog shows each program’s result and tells you when to retry.
 

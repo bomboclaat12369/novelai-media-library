@@ -14,6 +14,8 @@ namespace NovelAI.MediaSuite;
 internal sealed class WritingInput
 {
     public string Page { get; set; }
+    // Present only for the continuous editor. The bridge still reads a single section.
+    public System.Collections.Generic.Dictionary<string,string> Revisions { get; set; }
     public int? Version { get; set; }
     public int Base { get; set; } = -1;
     public string Hash { get; set; }
@@ -68,14 +70,18 @@ internal sealed class WritingDesk
     {
         if (s.Version == x.Version) return new {unchanged = true};
         var page = s.Pages.Find(p => p.Id == x.Page) ?? s.Pages[^1];
-        var jobs = s.Jobs.Where(j => j.Page == page.Id && (j.Phase != "kept" || j.KeptAt == s.StoryVersion))
-            .Select(j => new {j.Id, j.Phase, j.Direction, j.Intent, j.ChatReview, j.Error, j.Note, j.Base, j.ContextVersion,
+        var ids = x.Revisions == null ? null : s.Pages.Select(p => p.Id).ToHashSet();
+        var changes = s.Pages.Where(p => x.Revisions != null &&
+                (!x.Revisions.TryGetValue(p.Id, out var revision) || revision != p.Revision))
+            .Select(p => new {p.Id, hash = p.Revision, text = store.Text(p.Text), blocks = store.Blocks(p)}).ToArray();
+        var jobs = s.Jobs.Where(j => (ids?.Contains(j.Page) ?? (j.Page == page.Id)) && (j.Phase != "kept" || j.KeptAt == s.StoryVersion))
+            .Select(j => new {j.Id, j.Page, j.Phase, j.Direction, j.Intent, j.ChatReview, j.Error, j.Note, j.Base, j.ContextVersion,
                 j.Offset, j.BlockIndex, j.Instant, j.InsertEnd, hash = j.Draft, text = j.Phase == "draft" ? store.Text(j.Draft) : null});
         var active = s.Jobs.LastOrDefault(j => j.Page != page.Id && j.Phase is "draft" or "planned" or "review"
             && s.Pages.Any(p => p.Id == j.Page));
         return new {s.Version, s.StoryVersion, s.Title, page = page.Id, hash = page.Revision, text = store.Text(page.Text),
             blocks = store.Blocks(page), mark = s.Mark?.Base == s.StoryVersion ? s.Mark : null,
-            pages = s.Pages.Select(p => p.Id), jobs, incomingPage = active?.Page, configured = s.WebsiteEnabled || File.Exists(secret),
+            pages = s.Pages.Select(p => p.Id), changes, jobs, incomingPage = active?.Page, configured = s.WebsiteEnabled || File.Exists(secret),
             websiteEnabled=s.WebsiteEnabled, tokenSaved=File.Exists(secret), link=s.WebsiteLink, websiteStory=s.WebsiteStory,
             s.Temperature, s.OutputTokens, s.PresetName, s.TopK, s.TopP, s.MinP, s.PresencePenalty, s.FrequencyPenalty,
             s.ContextVersion, s.LoreCount, s.PilotAt, canRestore = s.ImportParent != null};
