@@ -3,6 +3,7 @@ const el = id => document.getElementById(id);
 const make = (tag, text) => Object.assign(document.createElement(tag), {textContent:text || ''});
 const editors = new Map(), cards = new Map();
 let token, state, wanted = localStorage.getItem('writing-last-passage'), serial = 0, fileText, generating = false;
+let pendingInsertion, refreshing = 0;
 const tabKey = sessionStorage.getItem('writing-tab') || crypto.randomUUID();
 sessionStorage.setItem('writing-tab', tabKey);
 
@@ -40,7 +41,7 @@ function readerSetting(id, values, fallback) {
   function apply() { document.documentElement.dataset[id] = select.value; }
   apply(); select.onchange = () => { apply(); localStorage.setItem(key, select.value); };
 }
-readerSetting('theme', ['warm','navy','light'], 'warm');
+readerSetting('theme', ['warm','navy','light'], 'navy');
 readerSetting('spacing', ['compact','roomy','extra'], 'roomy');
 
 function recovery(key) {
@@ -62,23 +63,29 @@ function editor(key, kind, id, hash, text) {
     existing.sync(hash, text);
     return existing;
   }
-  const node = make('div'), input = make('textarea'), conflict = make('div'), hint = make('p');
+  const manuscript = kind === 'save' ? manuscriptEditor() : null;
+  const node = make('div'), input = manuscript?.root || make('textarea'), conflict = make('div'), hint = make('p');
   const useMine = make('button', 'Save my version'), useSaved = make('button', 'Use saved version');
-  input.className = 'prose'; input.rows = kind === 'save' ? 16 : 6;
-  input.setAttribute('aria-label', kind === 'save' ? 'Edit accepted passage' : 'Edit draft');
+  if (!manuscript) {
+    input.className = 'prose'; input.rows = 6;
+    input.setAttribute('aria-label', 'Edit draft');
+  }
+  const valueOf = () => manuscript ? JSON.stringify(manuscript.read()) : input.value;
+  const write = value => { if (manuscript) manuscript.write(JSON.parse(value)); else input.value = value; };
   conflict.className = 'conflict'; conflict.hidden = true;
   conflict.append(hint, useMine, useSaved); node.append(input, conflict);
   const saved = recovery(key), own = 'writing-recovery:' + key + ':' + tabKey;
   let base = saved?.hash || hash, currentHash = hash, currentText = text, timer, saving;
-  let dirty = Boolean(saved && saved.text !== text);
-  input.value = dirty ? saved.text : text;
+  const recovered = manuscript && saved && !saved.structured ? JSON.stringify({text:saved.text, blocks:[]}) : saved?.text;
+  let dirty = Boolean(saved && recovered !== text);
+  write(dirty ? recovered : text);
   function clearCopy(value) {
     for (const k of [own, saved?.id].filter(Boolean)) {
       try { if (JSON.parse(localStorage.getItem(k))?.text === value) localStorage.removeItem(k); } catch {}
     }
   }
   function remember() {
-    localStorage.setItem(own, JSON.stringify({hash:base, text:input.value, when:Date.now()}));
+    localStorage.setItem(own, JSON.stringify({hash:base, text:valueOf(), structured:Boolean(manuscript), when:Date.now()}));
   }
   function flag() {
     conflict.hidden = !(dirty && base !== currentHash);
@@ -89,10 +96,10 @@ function editor(key, kind, id, hash, text) {
     if (saving) await saving;
     if (!dirty) return;
     if (!conflict.hidden) throw Error('Resolve the passage edit before continuing.');
-    const value = input.value;
+    const value = valueOf();
     saving = (async () => {
-      const result = await api(kind, {page:id, id, hash:base, text:value});
-      base = currentHash = result.hash; currentText = value; dirty = input.value !== value;
+      const result = await api(kind, {page:id, id, hash:base, ...(manuscript ? JSON.parse(value) : {text:value})});
+      base = currentHash = result.hash; currentText = value; dirty = valueOf() !== value;
       if (dirty) remember(); else clearCopy(value);
       el('save-status').textContent = dirty ? 'Saving…' : 'Saved on this PC';
     })();
@@ -105,7 +112,8 @@ function editor(key, kind, id, hash, text) {
     clearTimeout(timer);
     timer = setTimeout(() => flush().then(() => refresh()).catch(async e => { warn(e.message); await refresh(true).catch(() => {}); }), 650);
   }
-  input.oninput = () => {
+  input.oninput = event => {
+    if (manuscript && event.target.closest('.draft')) return;
     dirty = true; el('save-status').textContent = 'Saving…';
     try { remember(); } catch { warn('Browser recovery storage is full. Keep this page open until the edit saves.'); }
     queue();
@@ -113,12 +121,12 @@ function editor(key, kind, id, hash, text) {
   function sync(newHash, newText) {
     if (saving) return;
     currentHash = newHash; currentText = newText;
-    if (!dirty) { base = newHash; if (input.value !== newText) input.value = newText; }
+    if (!dirty) { base = newHash; if (valueOf() !== newText) write(newText); }
     flag();
   }
   click(useMine, async () => { base = currentHash; flag(); await flush(); await refresh(true); });
-  click(useSaved, async () => { clearCopy(input.value); dirty = false; sync(currentHash, currentText); await refresh(true); });
-  const entry = {node, input, flush, sync, hash:() => base, dirty:() => dirty || Boolean(saving), dispose:() => { clearTimeout(timer); editors.delete(key); }};
+  click(useSaved, async () => { clearCopy(valueOf()); dirty = false; sync(currentHash, currentText); await refresh(true); });
+  const entry = {node, input, manuscript, flush, sync, hash:() => base, dirty:() => dirty || Boolean(saving), dispose:() => { clearTimeout(timer); editors.delete(key); }};
   editors.set(key, entry);
   flag(); if (dirty && conflict.hidden) queue();
   return entry;
@@ -129,35 +137,98 @@ function showPassage(text) {
   el('passage').replaceChildren(...lines.map(line => make('p', line)));
   if (!lines.length) el('passage').append(make('p', 'Start your story here, or import a TXT from Manuscript.'));
 }
-function showEditor() {
-  const item = editor('page-' + state.page, 'save', state.page, state.hash, state.text);
-  el('story-editor').replaceChildren(item.node); el('story-editor').hidden = false; el('passage').hidden = true;
-  el('edit').textContent = 'Done editing'; return item;
-}
+const pageEditor = () => editors.get('page-' + state.page);
 click(el('edit'), async () => {
-  if (el('story-editor').hidden) { showEditor().input.focus(); return; }
+  el('navigation').hidePopover();
   await flushAll(); await refresh(true);
-  el('story-editor').hidden = true; el('passage').hidden = false; el('edit').textContent = 'Edit passage';
+  const reading = !el('story-editor').hidden;
+  el('story-editor').hidden = reading; el('passage').hidden = !reading;
+  el('edit').textContent = reading ? 'Edit passage' : 'Reading mode';
+  el('inline').disabled = el('mark').disabled = el('focus-editor').disabled = reading;
+  await refresh(true);
 });
-async function generate(id) {
+async function generate(id, instant = false) {
   if (generating) throw Error('A generation is already running.');
   generating = true;
+  pendingInsertion = instant ? id : null;
+  const source = pageEditor();
+  el('save-status').textContent = 'Writing with Xialong…';
   try {
     const result = await api('generate', {id});
     if (result.error) warn(result.error);
-  } finally { generating = false; await refresh(true); }
+    if (instant && result.phase === 'draft') {
+      await flushAll(); await refresh(true);
+      const job = state.jobs.find(j => j.id === id);
+      if (!job || source !== pageEditor() || source.dirty() || job.base !== state.storyVersion || job.contextVersion !== state.contextVersion) {
+        warn('The passage changed during generation. The response is saved as a draft.'); return;
+      }
+      await api('keep', {id, hash:job.hash});
+      await refresh(true);
+      const kept = state.jobs.find(j => j.id === id && j.phase === 'kept');
+      if (kept && !source.dirty()) source.manuscript.focusAt({offset:kept.insertEnd, blockIndex:kept.blockIndex});
+    }
+  } finally {
+    generating = false; pendingInsertion = null;
+    if (el('save-status').textContent === 'Writing with Xialong…') el('save-status').textContent = '';
+    await refresh(true);
+  }
 }
-async function newGeneration(parentJob) {
-  await flushAll(); await refresh(true);
-  if (!state.configured) { openSettings(); el('api-token').focus(); return; }
+async function capturePoint() {
+  const source = pageEditor(), point = source.manuscript.position();
+  await flushAll();
+  const hash = source.hash();
+  await refresh(true);
+  if (source !== pageEditor() || source.dirty() || hash !== state.hash) throw Error('The passage changed. Place the cursor again.');
+  return point;
+}
+async function newGeneration(parentJob, inline = false) {
+  if (generating) return;
+  const point = inline ? await capturePoint() : {};
+  if (!inline) { await flushAll(); await refresh(true); }
+  await savePanel();
+  if (!state.configured) { await openSettings(); el('api-token').focus(); return; }
+  const instant = inline || Boolean(parentJob?.instant);
+  if (parentJob?.offset != null) Object.assign(point, {offset:parentJob.offset, blockIndex:parentJob.blockIndex});
   const direction = el('direction').value.trim();
   const id = crypto.randomUUID().replaceAll('-', '');
-  await api('plan', {id, page:state.page, base:state.storyVersion,
+  await api('plan', {id, page:state.page, base:state.storyVersion, contextVersion:state.contextVersion, ...point, instant,
     intent:parentJob?.intent || 'continue', parent:parentJob?.id || null,
     direction:direction || parentJob?.direction || '', chatReview:parentJob?.chatReview || false});
-  await generate(id);
+  await generate(id, instant);
 }
 click(el('continue'), () => newGeneration());
+click(el('inline'), () => newGeneration(null, true));
+click(el('focus-editor'), () => {
+  const view = pageEditor().manuscript;
+  view.focusAt(view.position());
+});
+el('cursor-tool').onmousedown = e => e.preventDefault();
+el('cursor-tool').onclick = () => el('inline').click();
+click(el('mark'), async () => {
+  const point = await capturePoint();
+  await api('mark', {page:state.page, base:state.storyVersion, ...point});
+  await refresh(true);
+});
+const recent = () => state.jobs.find(j => j.instant && j.phase === 'kept');
+const undone = () => state.jobs.find(j => j.phase === 'undone' && j.base === state.storyVersion);
+async function history(action, job) {
+  if (!job || generating) return;
+  await flushAll();
+  await api(action, {id:job.id, hash:job.hash}); await refresh(true);
+  pageEditor().manuscript.focusAt({offset:action === 'redo' ? job.insertEnd : job.offset, blockIndex:job.blockIndex});
+}
+click(el('undo'), () => history('undo-keep', recent()));
+click(el('redo'), () => history('redo', undone()));
+click(el('retry'), () => newGeneration(recent()));
+document.addEventListener('keydown', e => {
+  if (!state || e.isComposing || el('files-dialog').open) return;
+  if (e.key === 'Escape' && !el('sidebar').hidden) { el('collapse').click(); return; }
+  if (e.target.closest('#sidebar') && !e.altKey) return;
+  let id;
+  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') id = e.shiftKey ? 'inline' : 'continue';
+  else if (e.altKey && !e.ctrlKey) id = {z:'undo',y:'redo',r:'retry',l:'quick-lore',e:el('sidebar').hidden ? 'open-story' : 'collapse',s:'continue'}[e.key.toLowerCase()];
+  if (id) { e.preventDefault(); if (!e.repeat) el(id).click(); }
+});
 function actionButton(label, fn, primary = false) {
   const b = make('button', label); if (primary) b.className = 'primary'; click(b, fn); return b;
 }
@@ -195,10 +266,10 @@ function jobCard(j) {
     await api(action, {id:j.id, hash:editors.get(key)?.hash() || j.hash}); await refresh(true);
   };
   if (j.phase === 'planned' && !stale) buttons.push(actionButton('Generate plan', async () => {
-    await flushAll(); if (!state.configured) { openSettings(); return; } await generate(j.id);
+    await flushAll(); await savePanel(); if (!state.configured) { await openSettings(); return; } await generate(j.id);
   }, true));
   if (j.phase === 'draft' && !stale) buttons.push(actionButton('Keep', () => change('keep'), true));
-  if (['draft','failed'].includes(j.phase) || (j.phase === 'planned' && stale))
+  if ((['draft','failed'].includes(j.phase) || (j.phase === 'planned' && stale)) && !(j.offset != null && stale))
     buttons.push(actionButton('Retry or revise', () => newGeneration(j)));
   if (['draft','failed','planned','review'].includes(j.phase)) buttons.push(actionButton('Set aside', () => change('dismiss')));
   if (j.phase.startsWith('dismissed-')) buttons.push(actionButton('Restore', () => change('restore-draft')));
@@ -213,13 +284,12 @@ function render(next) {
   if (switched) {
     for (const e of editors.values()) e.dispose();
     cards.clear(); el('drafts').replaceChildren(); el('story-editor').replaceChildren();
-    el('story-editor').hidden = true; el('passage').hidden = false; el('edit').textContent = 'Edit passage';
   }
   const prior = state; state = next; wanted = next.page; localStorage.setItem('writing-last-passage', wanted);
   el('manuscript').hidden = false; el('title').textContent = next.title;
   if (switched || prior.hash !== next.hash) showPassage(next.text);
-  if (!el('story-editor').hidden) editors.get('page-' + next.page)?.sync(next.hash, next.text);
-  else if (switched && recovery('page-' + next.page)) showEditor();
+  const entry = editor('page-' + next.page, 'save', next.page, next.hash, JSON.stringify({text:next.text, blocks:next.blocks}));
+  if (switched) el('story-editor').replaceChildren(entry.node);
   if (switched || prior.pages.length !== next.pages.length) {
     const select = el('pages'); select.replaceChildren(...next.pages.map((id, i) => new Option('Passage ' + (i+1) + ' of ' + next.pages.length, id)));
     select.value = next.page;
@@ -227,17 +297,28 @@ function render(next) {
   const pos = next.pages.indexOf(next.page);
   el('prev').disabled = pos === 0; el('next').disabled = pos === next.pages.length - 1;
   el('setup-note').hidden = next.configured; el('restore-import').hidden = !next.canRestore;
-  for (const [id, card] of cards) if (!next.jobs.some(j => j.id === id) && !editors.get('draft-' + id)?.dirty()) {
+  const visible = next.jobs.filter(j => j.id !== pendingInsertion && j.phase !== 'undone' && !(j.instant && j.phase === 'kept'));
+  for (const [id, card] of cards) if (!visible.some(j => j.id === id) && !editors.get('draft-' + id)?.dirty()) {
     card.node.remove(); cards.delete(id); editors.get('draft-' + id)?.dispose();
   }
-  next.jobs.forEach(jobCard);
+  visible.forEach(jobCard);
+  if (!entry.dirty()) entry.manuscript.place(el('story-editor').hidden ? [] : visible.filter(j =>
+    j.offset != null && j.phase === 'draft' && j.base === next.storyVersion && j.contextVersion === next.contextVersion)
+    .sort((a,b) => a.offset - b.offset));
+  el('undo').disabled = el('retry').disabled = !recent();
+  el('redo').disabled = !undone();
+  el('mark').textContent = next.mark?.page === next.page ? 'Marked for chat' : 'Mark for chat';
   el('incoming').hidden = !next.incomingPage && !next.jobs.some(j => j.phase === 'draft' || j.phase === 'planned' || j.phase === 'review');
   if (switched) el('direction').value = sessionStorage.getItem('writing-direction-' + wanted) || '';
 }
 async function refresh(force = false) {
+  if (!force && refreshing) return;
   const ticket = ++serial;
-  const next = await api('snapshot', {page:wanted, version:!force && state?.page === wanted ? state?.version : null});
-  if (ticket === serial && !next.unchanged) render(next);
+  refreshing++;
+  try {
+    const next = await api('snapshot', {page:wanted, version:!force && state?.page === wanted ? state?.version : null});
+    if (ticket === serial && !next.unchanged) render(next);
+  } finally { refreshing--; }
 }
 async function go(page) {
   await flushAll(); wanted = page; await refresh(true); window.scrollTo(0, 0);
@@ -247,53 +328,117 @@ click(el('prev'), () => go(state.pages[state.pages.indexOf(state.page)-1]));
 click(el('next'), () => go(state.pages[state.pages.indexOf(state.page)+1]));
 click(el('incoming'), async () => {
   if (state.incomingPage) await go(state.incomingPage);
-  const list = el('drafts').querySelectorAll('[data-phase="draft"],[data-phase="planned"],[data-phase="review"]');
+  const list = el('manuscript').querySelectorAll('[data-phase="draft"],[data-phase="planned"],[data-phase="review"]');
   list[list.length-1]?.scrollIntoView({block:'start'});
 });
 el('direction').oninput = () => sessionStorage.setItem('writing-direction-' + wanted, el('direction').value);
 
-function openSettings() {
-  el('temperature').value = state?.temperature ?? .85; el('tokens').value = state?.outputTokens ?? 192;
-  el('api-token').value = ''; el('api-token').placeholder = state?.configured ? 'Token saved · enter a replacement here' : 'Paste your NovelAI token';
-  el('preset-file').value = '';
-  if (state) el('preset-summary').textContent = state.presetName + ' · Top-K ' + (state.topK ?? 'off') + ' · Nucleus ' + (state.topP ?? 'off')
-    + ' · Min-P ' + (state.minP ?? 'off') + ' · Presence ' + state.presencePenalty + ' · Frequency ' + state.frequencyPenalty;
-  el('pilot-result').textContent = state?.pilotAt ? 'Last connection test succeeded ' + new Date(state.pilotAt).toLocaleString() :
-    'Generate one short railway-station sample to check your connection.';
-  el('settings-dialog').showModal();
+let editContextVersion, panelDirty = false, bookEntries = [], panelSave;
+const activePanel = () => el('sidebar').querySelector('dialog[open]');
+function sliders() {
+  el('randomness').value = el('temperature').value;
+  el('length').value = '~ ' + Number(el('tokens').value) * 4 + ' Characters';
+  el('top-k-value').value = el('top-k').disabled ? 'Off' : el('top-k').value;
+  el('top-p-value').value = el('top-p').disabled ? 'Off' : el('top-p').value;
 }
-click(el('settings'), openSettings);
-el('settings-dialog').onclose = () => { el('api-token').value = ''; };
-async function configure() {
-  await api('configure', {token:el('api-token').value, temperature:Number(el('temperature').value), outputTokens:Number(el('tokens').value),
-    preset:await el('preset-file').files[0]?.text()});
+function searchLore() {
+  const query = el('lore-search').value.trim().toLowerCase();
+  const results = el('lore-results');
+  results.replaceChildren();
+  if (!query && document.activeElement !== el('lore-search')) return;
+  for (const entry of bookEntries) {
+    if (![entry.displayName, ...entry.keys, entry.text].join(' ').toLowerCase().includes(query)) continue;
+    const details = make('details');
+    details.append(make('summary', (entry.displayName || 'Untitled') + (entry.enabled === false ? ' · Disabled' : '')), make('p',entry.text));
+    results.append(details);
+  }
+  if (!results.childElementCount) results.append(make('p','No matching entries.'));
+}
+el('lore-search').oninput = el('lore-search').onfocus = searchLore;
+el('sidebar').oninput = e => {
+  if (['theme','spacing','lore-search'].includes(e.target.id)) return;
+  panelDirty = true;
+  if (e.target.type === 'range') sliders();
+};
+async function savePanel() {
+  if (panelSave) await panelSave;
+  const panel = activePanel();
+  if (!panel || !panelDirty) return;
+  panelDirty = false;
+  panelSave = (async () => {
+    if (panel.id === 'context-dialog') {
+      const saved = await api('save-context', {contextVersion:editContextVersion, memory:el('memory').value, authorsNote:el('authors-note').value,
+        lorebook:await el('lore-file').files[0]?.text()});
+      editContextVersion = saved.contextVersion;
+    } else if (panel.id === 'settings-dialog') {
+      await api('configure', {temperature:Number(el('temperature').value), outputTokens:Number(el('tokens').value),
+        topK:el('top-k').disabled ? null : Number(el('top-k').value), topP:el('top-p').disabled ? null : Number(el('top-p').value),
+        preset:await el('preset-file').files[0]?.text()});
+    } else if (el('api-token').value) {
+      await api('configure', {token:el('api-token').value, temperature:state.temperature, outputTokens:state.outputTokens});
+      el('api-token').value = '';
+    }
+    await refresh(true);
+  })();
+  try { await panelSave; }
+  catch (error) { panelDirty = true; throw error; }
+  finally { panelSave = null; }
+  if (panelDirty) await savePanel();
+}
+async function closePanel() {
+  await savePanel();
+  activePanel()?.close();
+  el('sidebar').hidden = true;
   el('api-token').value = '';
 }
-click(el('save-settings'), async () => {
-  await configure();
-  el('settings-dialog').close(); await refresh(true);
+async function openPanel(id) {
+  await savePanel();
+  if (id === 'context-dialog') {
+    await flushAll();
+    const [c, data] = await Promise.all([api('context',{page:state.page}), api('lorebook')]);
+    editContextVersion = c.contextVersion; el('memory').value = c.memory; el('authors-note').value = c.authorsNote; el('lore-file').value = '';
+    const names = c.entries.map(e => e.name);
+    el('lore-summary').textContent = c.loreCount + ' entries. ' + (names.length ? 'Active here: ' + names.join(', ') : 'No entries match this passage.');
+    bookEntries = data.book ? JSON.parse(data.book).entries : [];
+    el('lore-search').value = ''; el('lore-results').replaceChildren();
+    el('edit-preset').textContent = state.presetName;
+  } else if (id === 'settings-dialog') {
+    el('temperature').value = state.temperature; el('tokens').value = state.outputTokens;
+    el('top-k').disabled = state.topK == null; el('top-k').value = state.topK ?? 1;
+    el('top-p').disabled = state.topP == null; el('top-p').value = state.topP ?? 1;
+    sliders();
+    el('preset-file').value = ''; el('preset-name').textContent = state.presetName;
+    el('preset-summary').textContent = 'Min-P ' + (state.minP ?? 'off') + ' · Presence ' + state.presencePenalty + ' · Frequency ' + state.frequencyPenalty;
+  } else {
+    el('api-token').value = ''; el('api-token').placeholder = state.configured ? 'Token saved · enter a replacement here' : 'Paste your NovelAI token';
+    el('pilot-result').textContent = state.pilotAt ? 'Last connection test succeeded ' + new Date(state.pilotAt).toLocaleString() :
+      'Generate one short railway-station sample to check your connection.';
+  }
+  activePanel()?.close();
+  el('sidebar').hidden = false;
+  for (const button of document.querySelectorAll('[data-panel]')) button.setAttribute('aria-pressed', button.dataset.panel === id);
+  el(id).show(); el(id).scrollTop = 0;
+}
+function openSettings() { return openPanel('advanced-dialog'); }
+for (const button of document.querySelectorAll('[data-panel]')) click(button, () => openPanel(button.dataset.panel));
+for (const id of ['collapse','save-context','save-settings','save-token']) click(el(id),closePanel);
+click(el('settings'), openSettings);
+click(el('context'), () => openPanel('context-dialog'));
+click(el('open-story'), () => openPanel('context-dialog'));
+click(el('quick-lore'), async () => {
+  await openPanel('context-dialog');
+  el('lore-search').focus(); el('lore-search').scrollIntoView({block:'start'});
 });
+click(el('edit-preset'), () => openPanel('settings-dialog'));
 click(el('pilot'), async () => {
-  await configure(); el('pilot-result').textContent = 'Requesting one test passage from Xialong…';
+  await savePanel(); el('pilot-result').textContent = 'Requesting one test passage from Xialong…';
   try { const result = await api('pilot'); el('pilot-result').textContent = 'Xialong replied. ' + result.text; }
   catch (e) { el('pilot-result').textContent = e.message; }
   await refresh(true);
 });
-let editContextVersion;
-click(el('context'), async () => {
-  const c = await api('context', {page:state.page});
-  editContextVersion = c.contextVersion; el('memory').value = c.memory; el('authors-note').value = c.authorsNote; el('lore-file').value = '';
-  const names = c.entries.map(e => e.name);
-  el('lore-summary').textContent = c.loreCount + ' entries. ' + (names.length ? 'Active here: ' + names.join(', ') : 'No entries match this passage.');
-  el('context-dialog').showModal();
-});
-click(el('save-context'), async () => {
-  await api('save-context', {contextVersion:editContextVersion, memory:el('memory').value, authorsNote:el('authors-note').value,
-    lorebook:await el('lore-file').files[0]?.text()});
-  el('context-dialog').close(); await refresh(true);
-});
-for (const b of document.querySelectorAll('[data-close]')) b.onclick = () => b.closest('dialog').close();
-click(el('files'), () => el('files-dialog').showModal());
+for (const b of document.querySelectorAll('[data-close]')) click(b, () => b.closest('#sidebar') ? closePanel() : b.closest('dialog').close());
+click(el('story-export'), () => el('export').click());
+click(el('files'), () => { el('navigation').hidePopover(); el('files-dialog').showModal(); });
 click(el('export'), async () => {
   await flushAll();
   const file = await api('export'), url = URL.createObjectURL(new Blob([file.text], {type:'text/plain;charset=utf-8'}));
@@ -328,14 +473,14 @@ click(el('restore-import'), async () => {
   const result = await api('restore-import', {base:state.storyVersion}); el('files-dialog').close(); await go(result.page);
 });
 window.addEventListener('beforeunload', event => {
-  if ([...editors.values()].some(e => e.dirty())) { event.preventDefault(); event.returnValue = ''; }
+  if (panelDirty || panelSave || [...editors.values()].some(e => e.dirty())) { event.preventDefault(); event.returnValue = ''; }
 });
 window.addEventListener('message', async event => {
   if (event.origin !== location.origin || event.source !== parent || event.data?.type !== 'suite-prepare-update' || !event.ports[0]) return;
   const port = event.ports[0];
   try {
     if (generating || state?.jobs.some(j => j.phase === 'generating')) throw Error('Wait for the NovelAI generation before updating.');
-    if (document.querySelector('dialog[open]')) throw Error('Finish the open writing dialog before updating.');
+    if (el('files-dialog').open || panelDirty || panelSave) throw Error('Finish the open writing dialog before updating.');
     await flushAll(); port.postMessage({reload:true});
   } catch (e) { port.postMessage({reason:e.message}); } finally { port.close(); }
 });

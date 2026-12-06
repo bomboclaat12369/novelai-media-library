@@ -9,10 +9,15 @@ using System.Text.Json;
 
 namespace NovelAI.MediaSuite;
 
+internal sealed record WritingBlock(int Offset, string Text);
+internal sealed record WritingMark(string Page, int Base, int Offset, int BlockIndex);
+
 internal sealed class WritingPage
 {
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
     public string Text { get; set; }
+    public string Instructions { get; set; }
+    internal string Revision => Instructions == null ? Text : Text + ":" + Instructions;
 }
 
 internal sealed class WritingJob
@@ -34,6 +39,15 @@ internal sealed class WritingJob
     public string Note { get; set; }
     public string Error { get; set; }
     public string BeforeKeep { get; set; }
+    public string BeforeInstructions { get; set; }
+    public int? Offset { get; set; }
+    public int? BlockIndex { get; set; }
+    public string SourceText { get; set; }
+    public string SourceInstructions { get; set; }
+    public string PreviousKept { get; set; }
+    public string NextUndone { get; set; }
+    public bool Instant { get; set; }
+    public int? InsertEnd { get; set; }
     public int KeptAt { get; set; }
 }
 
@@ -50,6 +64,8 @@ internal sealed class WritingState
     public string ImportParent { get; set; }
     public string Title { get; set; } = "My story";
     public List<WritingPage> Pages { get; set; } = new();
+    public WritingMark Mark { get; set; }
+    public bool InstructionsLoaded { get; set; }
     public List<WritingJob> Jobs { get; set; } = new();
     public double Temperature { get; set; } = 0.85;
     public int OutputTokens { get; set; } = 192;
@@ -154,6 +170,7 @@ internal sealed class WritingStore
         {
             var state = new WritingState();
             Bootstrap(state);
+            RestoreInstructions(state);
             if (state.Pages.Count == 0) state.Pages.Add(new WritingPage {Text = PutText("")});
             Commit(state, null, state.Source == null ? "new-story" : "import-audited-seed");
         }
@@ -163,7 +180,13 @@ internal sealed class WritingStore
             var state = Load(key);
             var interrupted = state.Jobs.Where(j => j.Phase == "generating").ToArray();
             foreach (var j in interrupted) { j.Phase = "failed"; j.Error = "The Suite closed during generation. Retry when ready."; }
-            if (interrupted.Length != 0) Commit(state, key, "interrupted-generation");
+            if (!state.InstructionsLoaded)
+            {
+                RestoreInstructions(state);
+                if (state.Pages.Any(p => p.Instructions != null)) state.StoryVersion++;
+                Commit(state, key, "restore-source-instructions");
+            }
+            else if (interrupted.Length != 0) Commit(state, key, "interrupted-generation");
         }
         opened = true;
     }
@@ -211,6 +234,68 @@ internal sealed class WritingStore
     {
         s.LoreCount = WritingContext.CheckBook(raw); s.Lorebook = PutText(raw);
     }
+    // Reconstruct the audited reader filter before assigning any original directions.
+    // A passage that has been edited since the import keeps the user's version.
+    private void RestoreInstructions(WritingState state)
+    {
+        state.InstructionsLoaded = true;
+        if (state.SourceInfo == null) return;
+        using var doc = JsonDocument.Parse(Text(state.SourceInfo));
+        var metadata = doc.RootElement;
+        if (!metadata.TryGetProperty("removed_instruction_blocks", out var expected)
+            || !metadata.TryGetProperty("canonical_boundary", out var boundary)) return;
+        var source = Utf8.GetBytes(Text(state.Source));
+        var end = boundary.GetProperty("utf8_end_exclusive").GetInt32();
+        if (end < 0 || end > source.Length || Hash(source[..end]) != boundary.GetProperty("canonical_prefix_sha256").GetString()) return;
+        string prefix = Utf8.GetString(source, 0, end);
+        var reader = new StringBuilder();
+        var blocks = new List<WritingBlock>();
+        StringBuilder instruction = null;
+        bool after = false;
+        for (int start = 0; start < prefix.Length;)
+        {
+            int newline = prefix.IndexOf('\n', start);
+            int next = newline < 0 ? prefix.Length : newline + 1;
+            string raw = prefix[start..next], line = raw.Trim();
+            start = next;
+            if (line.StartsWith('{')) instruction ??= new();
+            if (instruction != null)
+            {
+                instruction.Append(raw);
+                if (!line.EndsWith('}')) continue;
+                blocks.Add(new(reader.Length, instruction.ToString().Trim()[1..^1].Trim()));
+                instruction = null;
+                after = true;
+                continue;
+            }
+            if (!after || line.Length != 0) reader.Append(raw);
+            after = false;
+        }
+        if (instruction != null || blocks.Count != expected.GetInt32()
+            || Hash(Utf8.GetBytes(reader.ToString())) != metadata.GetProperty("reader_sha256").GetString()) return;
+        AttachBlocks(state, Split(reader.ToString()), blocks);
+        state.Title = Path.GetFileNameWithoutExtension(metadata.GetProperty("source_file").GetString()).Split(" (")[0];
+    }
+
+    private void AttachBlocks(WritingState state, List<WritingPage> original, List<WritingBlock> blocks)
+    {
+        if (original.Count != state.Pages.Count) return;
+        int start = 0, index = 0;
+        for (int i = 0; i < original.Count; i++)
+        {
+            string text = Text(original[i].Text);
+            int end = start + text.Length;
+            var local = new List<WritingBlock>();
+            while (index < blocks.Count && (blocks[index].Offset < end || i == original.Count - 1))
+            {
+                var block = blocks[index++];
+                local.Add(block with { Offset = block.Offset - start });
+            }
+            if (state.Pages[i].Text == original[i].Text && local.Count != 0)
+                SaveBlocks(state.Pages[i], text, local.ToArray());
+            start = end;
+        }
+    }
     internal void SetPreset(WritingState s, string raw)
     {
         WritingContext.ApplyPreset(s, raw); s.Preset = PutText(raw);
@@ -255,12 +340,18 @@ internal sealed class WritingStore
         if (lastLine < 1 || lastLine > lines.Length) throw new ArgumentException("Choose the last accepted line of this export.");
         string prefix = string.Join("\n", lines.Take(lastLine));
         var result = new StringBuilder();
-        int depth = 0;
+        int depth = 0, start = 0;
+        var blocks = new List<WritingBlock>();
+        int position = 0;
         foreach (char c in prefix)
         {
-            if (c == '{') depth++;
-            else if (c == '}' && depth > 0) depth--;
+            if (c == '{') { if (depth++ == 0) start = position + 1; }
+            else if (c == '}' && depth > 0)
+            {
+                if (--depth == 0) blocks.Add(new(result.Length, prefix[start..position].Trim()));
+            }
             else if (depth == 0) result.Append(c);
+            position++;
         }
         if (depth != 0) throw new ArgumentException("The endpoint falls inside an author instruction. Choose a complete passage.");
         var accepted = result.ToString();
@@ -270,6 +361,7 @@ internal sealed class WritingStore
         state.SourceInfo = PutText(JsonSerializer.Serialize(new {filename = Path.GetFileName(name), lastLine, filterVersion = 1, readerSha256 = Hash(Utf8.GetBytes(accepted))}, Json));
         state.Title = Path.GetFileNameWithoutExtension(name);
         state.Pages = Split(accepted);
+        AttachBlocks(state, state.Pages, blocks);
         state.StoryVersion++;
     }
     internal void RestoreImport(WritingState state)
@@ -281,21 +373,98 @@ internal sealed class WritingStore
         state.Source = earlier.Source;
         state.SourceInfo = earlier.SourceInfo;
         state.Title = earlier.Title;
+        if (!earlier.InstructionsLoaded) RestoreInstructions(state);
         state.StoryVersion++;
     }
-    internal string Context(WritingState state, WritingPage page)
+    internal WritingBlock[] Blocks(WritingPage page) => page.Instructions == null ? Array.Empty<WritingBlock>() :
+        JsonSerializer.Deserialize<WritingBlock[]>(Text(page.Instructions), Json);
+
+    internal void SaveBlocks(WritingPage page, string text, WritingBlock[] blocks)
+    {
+        int last = 0, size = 0;
+        foreach (var block in blocks)
+        {
+            if (block?.Text == null || block.Offset < last || (size += block.Text.Length) > 64000 || block.Text.Length > 12000)
+                throw new ArgumentException("Check the instruction positions and length.");
+            CheckOffset(text, block.Offset);
+            last = block.Offset;
+        }
+        page.Instructions = blocks.Length == 0 ? null : PutText(JsonSerializer.Serialize(blocks, Json));
+    }
+
+    private static void CheckOffset(string text, int offset)
+    {
+        if (offset < 0 || offset > text.Length || offset < text.Length && char.IsLowSurrogate(text[offset]))
+            throw new ArgumentException("Choose an insertion point inside the passage.");
+    }
+
+    internal int Cursor(WritingPage page, int offset, int? blockIndex)
+    {
+        CheckOffset(Text(page.Text), offset);
+        var blocks = Blocks(page);
+        int index = blockIndex ?? blocks.Count(b => b.Offset <= offset);
+        if (index < 0 || index > blocks.Length || index > 0 && blocks[index-1].Offset > offset
+            || index < blocks.Length && blocks[index].Offset < offset)
+            throw new WritingConflict("The instruction at this position changed. Place the cursor again.");
+        return index;
+    }
+
+    // A full rewrite can change every sentence. Preserve the paragraph boundary
+    // of each instruction, and keep end-of-passage instructions at the end.
+    internal void RemapInstructions(WritingPage page, string replacement)
+    {
+        var blocks = Blocks(page);
+        if (blocks.Length == 0) return;
+        var original = Text(page.Text);
+        int oldStart = 0, newStart = 0;
+        for (int i = 0; i < blocks.Length; i++)
+        {
+            int at = blocks[i].Offset;
+            while (oldStart < at)
+            {
+                int newline = original.IndexOf('\n', oldStart, at - oldStart);
+                if (newline < 0) break;
+                oldStart = newline + 1;
+                int next = replacement.IndexOf('\n', newStart);
+                newStart = next < 0 ? replacement.Length : next + 1;
+            }
+            int end = replacement.IndexOf('\n', newStart);
+            int position = at == original.Length ? replacement.Length :
+                Math.Min(newStart + at - oldStart, end < 0 ? replacement.Length : end);
+            if (position < replacement.Length && char.IsLowSurrogate(replacement[position])) position++;
+            blocks[i] = blocks[i] with { Offset = position };
+        }
+        SaveBlocks(page, replacement, blocks);
+    }
+
+    internal (string Accepted, string[] Instructions) Context(WritingState state, WritingPage page, int? offset, int? blockIndex)
     {
         const int limit = 24000;
         var parts = new Stack<string>();
+        var directions = new Stack<string>();
         int left = limit;
-        for (int i = state.Pages.IndexOf(page); i >= 0 && left > 0; i--)
+        int first = state.Pages.FindIndex(p => p.Id == page.Id);
+        for (int i = first; i >= 0 && left > 0; i--)
         {
-            var text = Text(state.Pages[i].Text);
+            var current = i == first ? page : state.Pages[i];
+            var text = Text(current.Text);
+            var blocks = Blocks(current);
+            int count = blocks.Length;
+            if (current == page && offset.HasValue)
+            {
+                count = Cursor(page, offset.Value, blockIndex);
+                text = text[..offset.Value];
+            }
+            for (int n = count - 1; n >= 0; n--)
+            {
+                if (limit - left + text.Length - blocks[n].Offset > 1000) break;
+                if (!string.IsNullOrWhiteSpace(blocks[n].Text)) directions.Push(blocks[n].Text);
+            }
             int start = Math.Max(0, text.Length - left);
             if (start < text.Length && char.IsLowSurrogate(text[start])) start++;
             parts.Push(text[start..]);
             left -= text.Length - start;
         }
-        return string.Concat(parts);
+        return (string.Concat(parts), directions.ToArray());
     }
 }

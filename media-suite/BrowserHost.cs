@@ -149,10 +149,15 @@ internal sealed partial class BrowserHost : IDisposable
             {
                 case "/": await Asset(context, "index.html", "text/html; charset=utf-8"); return;
                 case "/writing":
-                    res.Headers["Content-Security-Policy"] = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'none'";
+                    res.Headers["Content-Security-Policy"] = "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'none'";
                     await Asset(context, "writing.html", "text/html; charset=utf-8"); return;
                 case "/writing.js": await Asset(context, "writing.js", "text/javascript; charset=utf-8"); return;
+                case "/writing-editor.js": await Asset(context, "writing-editor.js", "text/javascript; charset=utf-8"); return;
                 case "/writing.css": await Asset(context, "writing.css", "text/css; charset=utf-8"); return;
+                case "/eczar.woff2": case "/source-sans-pro-400.woff2": case "/source-sans-pro-600.woff2": case "/source-sans-pro-700.woff2":
+                    await Asset(context, path[1..], "font/woff2"); return;
+                case "/eczar-LICENSE.txt": case "/source-sans-pro-LICENSE.txt":
+                    await Asset(context, path[1..], "text/plain; charset=utf-8"); return;
                 case "/suite.js": await Asset(context, "suite.js", "text/javascript; charset=utf-8"); return;
                 case "/updates.js": await Asset(context, "updates.js", "text/javascript; charset=utf-8"); return;
                 case "/suite.css": await Asset(context, "suite.css", "text/css; charset=utf-8"); return;

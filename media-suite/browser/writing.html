@@ -1,77 +1,124 @@
 <!doctype html>
-<html lang="en" data-theme="warm" data-spacing="roomy">
+<html lang="en" data-theme="navy" data-spacing="roomy">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>NovelAI Writing</title>
   <link rel="stylesheet" href="/writing.css">
+  <script src="/writing-editor.js" defer></script>
   <script src="/writing.js" defer></script>
 </head>
 <body>
   <header>
+    <button class="icon" id="menu" title="Manuscript and passages" aria-label="Manuscript and passages" popovertarget="navigation">&#xE8F1;</button>
     <div class="bar">
-      <h1>NovelAI Writing</h1>
-      <nav aria-label="Manuscript tools">
-        <button id="files">Manuscript</button>
-        <button id="context">Story context</button>
-        <button id="settings">Writing settings</button>
-      </nav>
+      <h2 id="title">My story</h2>
+      <button id="incoming" hidden>View draft</button>
+      <button class="icon" id="context" aria-label="Story context" title="Story context · Alt+E">&#xE82D;</button>
     </div>
-    <div class="bar location">
+    <div class="side-toggle"><button class="icon" id="open-story" title="Story · Alt+E" aria-label="Open Story sidebar">&#xE76B;</button><button class="icon" id="settings" aria-label="Writing settings" title="Writing settings">&#xE713;</button></div>
+    <div id="navigation" popover>
+      <h1>NovelAI Writing</h1>
       <div class="pager">
         <button id="prev" aria-label="Previous passage">‹</button>
         <select id="pages" aria-label="Go to passage"></select>
         <button id="next" aria-label="Next passage">›</button>
       </div>
-      <button id="incoming" hidden>View draft</button>
-      <span id="save-status" role="status"></span>
+      <button id="edit">Reading mode</button>
+      <button id="files">Manuscript</button>
+      <p>Type <kbd>{</kbd> to add an instruction. Press Enter to write below it.</p>
+      <p>Ctrl+Shift+Enter writes at the cursor. Ctrl+Enter continues at the end of the passage.</p>
+      <p>Alt+Z undoes an insertion. Alt+Y redoes it. Alt+R retries it.</p>
     </div>
   </header>
   <main>
     <p id="message" role="alert" hidden></p>
     <section aria-labelledby="title" id="manuscript" hidden>
-      <div class="heading"><h2 id="title">My story</h2><button id="edit">Edit passage</button></div>
-      <article id="passage" aria-label="Accepted passage"></article>
-      <div id="story-editor" hidden></div>
+      <article id="passage" aria-label="Accepted passage" hidden></article>
+      <div id="story-editor"></div>
+      <button class="icon" id="cursor-tool" hidden aria-label="Generate at cursor" title="Generate Inline · Ctrl+Shift+Enter">&#xE70F;</button>
       <section id="drafts" aria-label="Drafts for this passage"></section>
       <div class="compose">
-        <label for="direction">Direction <span>(optional)</span></label>
-        <textarea id="direction" rows="2" placeholder="What should happen next?"></textarea>
-        <div class="actions"><button class="primary" id="continue">Continue with NovelAI</button><span>Xialong</span></div>
+        <div class="dock">
+          <div class="direction-line"><button class="icon" id="focus-editor" title="Focus manuscript" aria-label="Focus manuscript">&#xE70F;</button><textarea id="direction" aria-label="Direction" rows="1" placeholder="What should happen next?"></textarea></div>
+          <div class="actions">
+            <button id="inline" aria-label="Generate Inline" title="Generate Inline · Ctrl+Shift+Enter">Inline</button>
+            <button id="mark" title="Mark the current cursor position for the writing chat">Mark for chat</button>
+            <button id="quick-lore" class="icon" title="Lorebook · Alt+L" aria-label="Lorebook">&#xE82D;</button>
+            <span id="save-status" role="status"></span>
+            <button class="icon" id="undo" aria-label="Undo insertion" title="Undo · Alt+Z" disabled>&#xE7A7;</button>
+            <button class="icon" id="redo" aria-label="Redo insertion" title="Redo · Alt+Y" disabled>&#xE7A6;</button>
+            <button class="icon" id="retry" aria-label="Retry insertion" title="Retry · Alt+R" disabled>&#xE72C;</button>
+          </div>
+        </div>
+        <button class="icon" aria-label="Continue with NovelAI" id="continue" title="Continue with NovelAI · Ctrl+Enter">&#xE76C;</button>
         <p id="setup-note" hidden>Add your NovelAI token in Writing settings to generate.</p>
       </div>
     </section>
   </main>
-  <dialog id="settings-dialog" aria-labelledby="settings-title">
-    <h2 id="settings-title">Writing settings</h2>
-    <fieldset><legend>Reader</legend>
-      <div class="pair"><label>Theme<select id="theme"><option value="warm">Warm brown</option><option value="navy">Midnight navy</option><option value="light">Light paper</option></select></label>
-      <label>Paragraph spacing<select id="spacing"><option value="compact">Compact</option><option value="roomy">Roomy</option><option value="extra">Extra roomy</option></select></label></div>
-    </fieldset>
-    <fieldset><legend>Xialong</legend>
-      <label for="api-token">Persistent API token</label><input id="api-token" type="password" autocomplete="off" spellcheck="false">
-      <p id="token-hint">In NovelAI, open User Settings → Account → Get Persistent API Token. Windows protects the saved token for your user account.</p>
-      <label>Generation preset<input id="preset-file" type="file" accept=".preset,application/json"></label>
-      <p id="preset-summary"></p>
-      <div class="pair"><label>Temperature<input id="temperature" type="number" step="0.01" min="0" max="2"></label>
-      <label>Output tokens<input id="tokens" type="number" min="1" max="1024"></label></div>
-    </fieldset>
-    <button id="pilot">Test Xialong</button>
-    <p id="pilot-result">Generate one short railway-station sample to check your connection.</p>
-    <p class="dialog-error" role="alert"></p>
-    <footer><button data-close>Close</button><button class="primary" id="save-settings">Save settings</button></footer>
-  </dialog>
-  <dialog id="context-dialog" aria-labelledby="context-title">
-    <h2 id="context-title">Story context</h2>
-    <label>Memory<textarea id="memory" rows="5"></textarea></label>
-    <label>Author’s Note<textarea id="authors-note" rows="3"></textarea></label>
-    <fieldset><legend>Lorebook</legend>
-      <p id="lore-summary"></p>
-      <label>Import Lorebook<input id="lore-file" type="file" accept=".lorebook,application/json"></label>
-    </fieldset>
-    <p class="dialog-error" role="alert"></p>
-    <footer><button data-close>Close</button><button class="primary" id="save-context">Save context</button></footer>
-  </dialog>
+  <aside id="sidebar" hidden aria-label="Story settings">
+    <nav aria-label="Story panels">
+      <button class="icon" id="collapse" title="Close sidebar" aria-label="Close sidebar">&#xE76C;</button>
+      <button data-panel="context-dialog">Story</button>
+      <button data-panel="advanced-dialog">Advanced</button>
+      <button class="icon" data-panel="settings-dialog" title="Generation settings" aria-label="Generation settings">&#xE9E9;</button>
+    </nav>
+    <dialog id="settings-dialog" aria-label="Generation settings">
+      <fieldset><legend>Config Preset</legend>
+        <p>Choose a collection of generation settings.</p>
+        <strong class="setting-row" id="preset-name"></strong>
+        <label>Import preset<input id="preset-file" type="file" accept=".preset,application/json"></label>
+        <p id="preset-summary"></p>
+      </fieldset>
+      <fieldset><legend>Generation Options</legend>
+        <label>Randomness <output id="randomness"></output><input id="temperature" type="range" step="0.01" min="0" max="2"></label>
+        <label>Output Length <output id="length"></output><input id="tokens" type="range" min="1" max="1024"></label>
+      </fieldset>
+      <fieldset><legend>Advanced Options</legend>
+        <label>Top-K <output id="top-k-value"></output><input id="top-k" type="range" min="1" max="250"></label>
+        <label>Nucleus <output id="top-p-value"></output><input id="top-p" type="range" min="0.01" max="1" step="0.01"></label>
+      </fieldset>
+      <p class="dialog-error" role="alert"></p>
+      <footer><button class="primary" id="save-settings">Save settings</button></footer>
+    </dialog>
+    <dialog id="advanced-dialog" aria-label="Advanced">
+      <fieldset><legend>Xialong</legend>
+        <label for="api-token">Persistent API token</label><input id="api-token" type="password" autocomplete="off" spellcheck="false">
+        <button id="pilot">Test Xialong</button>
+        <p id="pilot-result">Generate one short railway-station sample to check your connection.</p>
+        <p class="dialog-error" role="alert"></p>
+        <footer><button class="primary" id="save-token">Save settings</button></footer>
+      </fieldset>
+      <fieldset><legend>Reader</legend>
+        <label>Theme<select id="theme"><option value="warm">Warm brown</option><option value="navy">NovelAI Dark</option><option value="light">Light paper</option></select></label>
+        <label>Paragraph spacing<select id="spacing"><option value="compact">Compact</option><option value="roomy">Roomy</option><option value="extra">Extra roomy</option></select></label>
+      </fieldset>
+    </dialog>
+    <dialog id="context-dialog" aria-label="Story context">
+      <fieldset><legend>AI Model</legend><strong class="setting-row">Xialong</strong></fieldset>
+      <fieldset><legend>Config Preset</legend>
+        <p>The settings of the AI model.</p>
+        <button id="edit-preset" class="setting-row" title="Edit Preset"></button>
+      </fieldset>
+      <fieldset>
+        <legend>Memory</legend>
+        <p>The AI will better remember info placed here.</p>
+        <textarea aria-label="Memory" id="memory" rows="9"></textarea>
+        <h3>Author’s Note</h3>
+        <p>Info placed here will strongly influence AI output.</p>
+        <textarea aria-label="Author’s Note" id="authors-note" rows="6"></textarea>
+      </fieldset>
+      <fieldset><legend>Lorebook Quick Access</legend>
+        <input type="search" id="lore-search" aria-label="Search Lorebook" placeholder="Search for an entry">
+        <div id="lore-results"></div>
+        <p id="lore-summary"></p>
+        <label>Import Lorebook<input id="lore-file" type="file" accept=".lorebook,application/json"></label>
+      </fieldset>
+      <p class="dialog-error" role="alert"></p>
+      <footer><button data-close>Close</button><button class="primary" id="save-context">Save context</button></footer>
+      <fieldset><legend>Story Options</legend><button id="story-export" class="primary setting-row">Export story to file</button></fieldset>
+    </dialog>
+  </aside>
   <dialog id="files-dialog" aria-labelledby="files-title">
     <h2 id="files-title">Manuscript</h2>
     <button id="export">Export accepted story as TXT</button>

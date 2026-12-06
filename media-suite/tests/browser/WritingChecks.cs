@@ -119,10 +119,47 @@ internal static class WritingChecks
             Check((await Call(desk,"generate",next)).GetProperty("error").GetString().Contains("rejected the token"),"Invalid credential");
             fake.Deny=false; await Call(desk,"pilot");
             Check(fake.LastRequest.Contains("station clock") && !fake.LastRequest.Contains("keeper") && !fake.LastRequest.Contains("tower"),"Isolated pilot");
+            await CheckInline(desk, fake, page);
             Check(!Encoding.UTF8.GetString(File.ReadAllBytes(Path.Combine(profile,"writing","novelai.dpapi"))).Contains("fixture-credential"),"DPAPI token");
             Console.WriteLine("Passed writing source, preset, lore, private setup, provider, concurrency, review, stale draft, edit, keep, undo, import, reopen and pilot checks.");
         }
         finally { temp.Delete(true); }
+    }
+    private static async Task CheckInline(WritingDesk desk, FixtureNovelAI fake, string page)
+    {
+        const string text = "At dawn 🌙 the bell rang.";
+        int at = text.IndexOf(" the", StringComparison.Ordinal);
+        var before = await Call(desk, "snapshot");
+        var save = new WritingInput {Page=page, Hash=before.GetProperty("hash").GetString(), Text=text,
+            Blocks=new[] {new WritingBlock(at,"Show the platform."), new WritingBlock(at,"Future direction.")}};
+        var saved = await Call(desk, "save", save);
+        var plan = new WritingInput {Page=page, Id=Guid.NewGuid().ToString("N"), Base=saved.GetProperty("storyVersion").GetInt32(),
+            Offset=at-1, BlockIndex=0, Instant=true};
+        await Fails<ArgumentException>(() => Call(desk,"plan",plan));
+        plan.Offset = at; plan.BlockIndex = 1;
+        await Call(desk,"plan",plan);
+        await Call(desk,"generate",plan);
+        Check(fake.LastRequest.Contains("Show the platform.") && !fake.LastRequest.Contains("Future direction.")
+            && !fake.LastRequest.Contains("three bells") && !fake.LastRequest.Contains("the bell rang"), "Inline context leaked text beyond cursor");
+        plan.Hash = Digest(Encoding.UTF8.GetBytes(FixtureNovelAI.Output));
+        await Call(desk,"keep",plan);
+        var kept = await Call(desk,"snapshot");
+        Check(kept.GetProperty("text").GetString()==text.Insert(at,FixtureNovelAI.Output)
+            && kept.GetProperty("blocks")[1].GetProperty("offset").GetInt32()==at+FixtureNovelAI.Output.Length, "Inline splice");
+        await Call(desk,"undo-keep",plan);
+        var undo = await Call(desk,"snapshot");
+        Check(undo.GetProperty("hash").GetString()==saved.GetProperty("hash").GetString(), "Undo changed instruction positions");
+        plan.Id=Guid.NewGuid().ToString("N"); plan.Base=undo.GetProperty("storyVersion").GetInt32();
+        await Call(desk,"plan",plan);
+        var generation = Call(desk,"generate",plan);
+        save.Hash = saved.GetProperty("hash").GetString();
+        save.Blocks[0]=new(at,"A later edit.");
+        await Call(desk,"save",save);
+        await Fails<WritingConflict>(() => Call(desk,"save",save));
+        await generation;
+        await Fails<WritingConflict>(() => Call(desk,"keep",plan));
+        Check((await Call(desk,"export")).GetProperty("text").GetString()==text, "Edit during inline generation");
+        Console.WriteLine("Passed cursor boundaries, instruction ordering, exact splice, Undo and concurrent direction changes.");
     }
     internal static async Task VerifySeed(string workspace, string profile)
     {
@@ -131,11 +168,29 @@ internal static class WritingChecks
         File.WriteAllText(Path.Combine(profile,"main-workspace.txt"), Path.GetFullPath(workspace));
         var desk = new WritingDesk(profile, Provider());
         var first = await Call(desk,"snapshot");
+        var store = new WritingStore(profile);
+        store.Change("simulate-pre-instruction-editor", s => {
+            foreach (var page in s.Pages) page.Instructions = null;
+            s.InstructionsLoaded = false; return true;
+        });
+        desk = new WritingDesk(profile, Provider());
+        first = await Call(desk,"snapshot");
         var accepted = (await Call(desk,"export")).GetProperty("text").GetString();
         var src = Directory.GetFiles(Path.Combine(workspace,"novelai-story","private","writing-seed"), "source.json", SearchOption.AllDirectories).Single();
-        var expected = JsonDocument.Parse(File.ReadAllBytes(src)).RootElement.GetProperty("reader_sha256").GetString();
+        var receipt = JsonDocument.Parse(File.ReadAllBytes(src)).RootElement;
+        var expected = receipt.GetProperty("reader_sha256").GetString();
         Check(Digest(Encoding.UTF8.GetBytes(accepted))==expected && !(first.GetProperty("configured").GetBoolean()), "Initial private reader fingerprint");
         var context=await Call(desk,"context");
+        var count = 0;
+        foreach (var page in first.GetProperty("pages").EnumerateArray())
+        {
+            var snapshot = await Call(desk, "snapshot", new() { Page = page.GetString() });
+            count += snapshot.GetProperty("blocks").GetArrayLength();
+        }
+        Check(count == receipt.GetProperty("removed_instruction_blocks").GetInt32(), "Restored instruction count");
+        var afterRestart = await Call(new WritingDesk(profile, Provider()), "snapshot");
+        Check(afterRestart.GetProperty("version").GetInt32()==first.GetProperty("version").GetInt32(), "Repeated migration");
+        Console.WriteLine($"Restored {count} private instruction boxes outside accepted prose.");
         Console.WriteLine($"Verified private first-open import, {Encoding.UTF8.GetByteCount(accepted)} reader bytes, {first.GetProperty("pages").GetArrayLength()} passages, {context.GetProperty("loreCount")} lore entries, {first.GetProperty("outputTokens")} output tokens. No provider request.");
     }
 }

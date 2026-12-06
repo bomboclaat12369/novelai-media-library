@@ -20,7 +20,7 @@ internal sealed class NovelAIWriting
     private readonly HttpClient http;
     internal NovelAIWriting(HttpClient http = null) { this.http = http ?? Client; }
 
-    internal static string Prepare(string context, string passage, WritingJob job, string priorDraft, WritingState s, List<ActivatedLore> entries)
+    internal static string Prepare(string context, string passage, WritingJob job, string priorDraft, WritingState s, List<ActivatedLore> entries, string[] directions = null)
     {
         string instruction = job.Intent == "revise" ? "Rewrite the source passage. Return its complete replacement." :
             "Continue immediately from the end of the accepted text. Return only the new prose.";
@@ -29,6 +29,7 @@ internal sealed class NovelAIWriting
         foreach (var entry in entries) input.AppendLine("Lorebook: " + entry.Name).AppendLine(entry.Text).AppendLine();
         if (job.Lore.Length != 0) input.AppendLine("Continuity notes:").AppendLine(job.Lore).AppendLine();
         input.AppendLine("Accepted story:").AppendLine(context);
+        if (directions?.Length > 0) input.AppendLine().AppendLine("Recent author instructions, in order:").AppendJoin('\n', directions).AppendLine();
         if (job.Intent == "revise") input.AppendLine().AppendLine("Source passage to replace:").AppendLine(passage);
         if (priorDraft.Length != 0) input.AppendLine().AppendLine("Unaccepted draft to revise:").AppendLine(priorDraft);
         if (job.Direction.Length != 0) input.AppendLine().AppendLine("Author's direction:").AppendLine(job.Direction);

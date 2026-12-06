@@ -19,26 +19,42 @@ def verify_writing(page, address, root, section):
         assert result.returncode == 0, result.stderr
         return json.loads(result.stdout)
 
+    def toggle_reader():
+        frame.locator("#menu").click()
+        frame.locator("#edit").click()
+
+    expect(frame.get_by_role("textbox", name="Edit accepted passage")).to_have_value("The keeper wound the clock.\nThe third bell sounded.")
+    assert frame.evaluate("""async () => {
+        await document.fonts.ready;
+        return ['Source Sans Pro','Eczar'].every(name => [...document.fonts].some(f =>
+            f.family.replaceAll('"','') === name && f.status === 'loaded'));
+    }""")
     expect(frame.locator("#passage")).to_contain_text("The third bell sounded.")
     assert frame.locator("#passage p").first.evaluate("p => getComputedStyle(p).fontFamily.includes('Georgia')")
     expect(frame.locator("#setup-note")).to_be_visible()
     assert page.request.post(address + "api/writing/export", data={}).status == 403
     frame.locator("#continue").click()
-    expect(frame.locator("#settings-dialog")).to_be_visible()
-    expect(frame.locator("#temperature")).to_have_value("1")
-    expect(frame.locator("#tokens")).to_have_value("250")
+    expect(frame.locator("#advanced-dialog")).to_be_visible()
     frame.locator("#api-token").fill("fixture-credential")
-    frame.locator("#save-settings").click()
+    frame.locator("#save-token").click()
     expect(frame.locator("#setup-note")).to_be_hidden()
     frame.locator("#context").click()
     expect(frame.locator("#memory")).to_have_value("The keeper wears blue.")
     expect(frame.locator("#authors-note")).to_have_value("Use short sentences.")
     expect(frame.locator("#lore-summary")).to_contain_text("Clock")
-    frame.locator("#context-dialog [data-close]").click()
-    frame.locator("#edit").click()
+    frame.locator("#lore-search").fill("tower")
+    expect(frame.locator("#lore-results summary")).to_have_text("Clock")
+    frame.locator("#edit-preset").click()
+    expect(frame.locator("#temperature")).to_have_value("1")
+    expect(frame.locator("#tokens")).to_have_value("250")
+    expect(frame.locator("#top-k")).to_have_value("250")
+    expect(frame.locator("#top-p")).to_have_value("0.95")
+    frame.locator("#collapse").click()
+    expect(frame.locator("#sidebar")).to_be_hidden()
     editor = frame.get_by_role("textbox", name="Edit accepted passage")
     editor.fill("A bell sounded. The keeper set down the key.")
-    frame.locator("#edit").click()
+    toggle_reader()
+    expect(frame.locator("#passage")).to_be_visible()
     expect(frame.locator("#passage")).to_have_text("A bell sounded. The keeper set down the key.")
     status = bridge("status")
     language = root / "fixture-plan.json"
@@ -53,7 +69,7 @@ def verify_writing(page, address, root, section):
     response = root / "fixture-response.json"
     bridge("response", plan, "--out", response)
     assert json.loads(response.read_text(encoding="utf-8"))["response"].startswith(" A folded timetable")
-    frame.locator("#edit").click()
+    toggle_reader()
     editor.fill("A bell sounded. The keeper pocketed the key.")
     note = root / "fixture-note.txt"
     note.write_text("Checked against the station record.")
@@ -62,7 +78,7 @@ def verify_writing(page, address, root, section):
     expect(editor).to_have_value("A bell sounded. The keeper pocketed the key.")
     expect(card).to_contain_text("has changed since this request")
     expect(card.get_by_role("button", name="Keep", exact=True)).to_have_count(0)
-    frame.locator("#edit").click()
+    toggle_reader()
     frame.locator("#continue").click()
     direct = frame.locator('[data-phase="draft"]').filter(has=frame.get_by_role("button", name="Keep", exact=True))
     direct.get_by_role("textbox", name="Edit draft").fill(" The envelope arrived.")
@@ -77,6 +93,7 @@ def verify_writing(page, address, root, section):
         reader = reopened.frame_locator('iframe[name="suite-Writing"]')
         expect(reader.locator("#passage")).to_contain_text("The envelope arrived.")
         expect(reader.locator(f'[data-job="{plan}"]')).to_contain_text("Checked against the station record.")
+        reader.locator("#menu").click()
         reader.locator("#files").click()
         with reopened.expect_download() as download:
             reader.locator("#export").click()
@@ -89,6 +106,63 @@ def verify_writing(page, address, root, section):
     finally:
         export_profile.close()
     assert page.context.pages == [page], [p.url for p in page.context.pages]
+    toggle_reader()
+    editor.fill("Dawn. The bell sounded later.")
+    editor.evaluate("e => e.setSelectionRange(5,5)")
+    editor.press("{")
+    box = frame.get_by_role("textbox", name="Instruct Block")
+    expect(box).to_be_focused()
+    box.fill("Show the empty platform.")
+    box.press("Enter")
+    expect(editor.last).to_be_focused()
+    expect(editor.last).to_have_value(" The bell sounded later.")
+    editor.last.press("Control+Shift+Enter")
+    inserted = " A folded timetable rested on the sill."
+    expect(editor.last).to_have_value(inserted + " The bell sounded later.")
+    expect(editor.last).to_be_focused()
+    assert editor.last.evaluate("e => e.selectionStart") == len(inserted)
+    expect(frame.locator("#undo")).to_be_enabled()
+    first_insert = bridge("status")["storyVersion"]
+    editor.last.press("Alt+r")
+    frame.wait_for_function("version => state.storyVersion > version || !document.querySelector('#message').hidden", arg=first_insert, timeout=6000)
+    expect(frame.locator("#message")).to_be_hidden(timeout=500)
+    expect(editor.last).to_have_value(inserted + " The bell sounded later.")
+    frame.locator("#undo").click()
+    frame.wait_for_function("version => state.storyVersion >= version + 2", arg=first_insert)
+    frame.locator("#undo").click()
+    expect(editor.last).to_have_value(" The bell sounded later.")
+    frame.locator("#redo").click()
+    expect(editor.last).to_have_value(inserted + " The bell sounded later.")
+    editor.first.fill("Morning.")
+    editor.last.focus()
+    editor.last.evaluate("e => e.setSelectionRange(0,0)")
+    frame.locator("#mark").click()
+    expect(frame.locator("#mark")).to_have_text("Marked for chat")
+    target = root / "point.json"
+    bridge("context", "--marked", "--out", target)
+    context = json.loads(target.read_text(encoding="utf-8"))
+    assert context["accepted"] == "Morning." and context["instructions"] == ["Show the empty platform."]
+    assert not context["entries"] and context["offset"] == 8 and context["blockIndex"] == 1
+    language.write_text(json.dumps({"base":context["storyVersion"],"page":context["page"],"offset":8,
+                                    "blockIndex":1, "direction":"Add a timetable."}))
+    inline = bridge("plan",language)["id"]
+    assert bridge("generate",inline)["phase"] == "review"
+    bridge("response",inline,"--out",response)
+    prompt = json.loads(response.read_text(encoding="utf-8"))["request"]
+    assert "Show the empty platform." in prompt and "sounded later" not in prompt and "three bells" not in prompt
+    bridge("deliver",inline,"--note-file",note)
+    pending = frame.locator(f'.manuscript-input > [data-job="{inline}"]')
+    expect(pending).to_be_visible()
+    pending.get_by_role("button",name="Keep",exact=True).click()
+    expect(editor.last).to_have_value(inserted * 2 + " The bell sounded later.")
+    frame.locator("#menu").click()
+    frame.locator("#files").click()
+    with page.expect_download() as download:
+        frame.locator("#export").click()
+    assert Path(download.value.path()).read_text(encoding="utf-8") == "Morning." + inserted * 2 + " The bell sounded later."
+    frame.locator("#files-dialog [data-close]").click()
+    expect(box).to_have_value("Show the empty platform.")
+    print("Verified Instruct, cursor insertion, Retry, Undo, Redo, cursor-aware chat, inline review and clean export.", flush=True)
     print("Verified the Suite Mode menu, Reader, protected setup, chat bridge, live draft delivery while editing, stale draft, Keep, TXT export and reopen.", flush=True)
 
 

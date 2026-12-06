@@ -27,6 +27,8 @@ internal sealed class WritingInput
     public string Token { get; set; }
     public double Temperature { get; set; } = 0.85;
     public int OutputTokens { get; set; } = 192;
+    public int? TopK { get; set; }
+    public double? TopP { get; set; }
     public int LastLine { get; set; }
     public string Name { get; set; }
     public string Memory { get; set; }
@@ -34,6 +36,10 @@ internal sealed class WritingInput
     public string Lorebook { get; set; }
     public string Preset { get; set; }
     public int? ContextVersion { get; set; }
+    public WritingBlock[] Blocks { get; set; }
+    public int? Offset { get; set; }
+    public int? BlockIndex { get; set; }
+    public bool Instant { get; set; }
 }
 
 internal sealed class WritingDesk
@@ -54,10 +60,11 @@ internal sealed class WritingDesk
         var page = s.Pages.Find(p => p.Id == x.Page) ?? s.Pages[^1];
         var jobs = s.Jobs.Where(j => j.Page == page.Id && (j.Phase != "kept" || j.KeptAt == s.StoryVersion))
             .Select(j => new {j.Id, j.Phase, j.Direction, j.Intent, j.ChatReview, j.Error, j.Note, j.Base, j.ContextVersion,
-                hash = j.Draft, text = j.Phase == "draft" ? store.Text(j.Draft) : null});
+                j.Offset, j.BlockIndex, j.Instant, j.InsertEnd, hash = j.Draft, text = j.Phase == "draft" ? store.Text(j.Draft) : null});
         var active = s.Jobs.LastOrDefault(j => j.Page != page.Id && j.Phase is "draft" or "planned" or "review"
             && s.Pages.Any(p => p.Id == j.Page));
-        return new {s.Version, s.StoryVersion, s.Title, page = page.Id, hash = page.Text, text = store.Text(page.Text),
+        return new {s.Version, s.StoryVersion, s.Title, page = page.Id, hash = page.Revision, text = store.Text(page.Text),
+            blocks = store.Blocks(page), mark = s.Mark?.Base == s.StoryVersion ? s.Mark : null,
             pages = s.Pages.Select(p => p.Id), jobs, incomingPage = active?.Page, configured = File.Exists(secret),
             s.Temperature, s.OutputTokens, s.PresetName, s.TopK, s.TopP, s.MinP, s.PresencePenalty, s.FrequencyPenalty,
             s.ContextVersion, s.LoreCount, s.PilotAt, canRestore = s.ImportParent != null};
@@ -65,7 +72,7 @@ internal sealed class WritingDesk
     private static void CheckText(string text)
     {
         if (text == null || text.Length > 300000) throw new ArgumentException("Passage text is missing or too long.");
-        if (text.Contains('{') || text.Contains('}')) throw new ArgumentException("Put brace-delimited author instructions in the direction field before saving story prose.");
+        if (text.Contains('{') || text.Contains('}')) throw new ArgumentException("Put directions in an Instruct Block. Remove stray braces from the prose.");
     }
     private object NewPlan(WritingState s, WritingInput x)
     {
@@ -78,7 +85,8 @@ internal sealed class WritingDesk
         if (existing != null)
         {
             if (existing.Page != x.Page || existing.Base != x.Base || existing.Direction != x.Direction || existing.Lore != lore
-                || existing.Intent != x.Intent || existing.Parent != x.Parent || existing.Evidence != evidence || existing.ChatReview != chatReview)
+                || existing.Intent != x.Intent || existing.Parent != x.Parent || existing.Evidence != evidence || existing.ChatReview != chatReview
+                || existing.Offset != x.Offset || x.BlockIndex.HasValue && existing.BlockIndex != x.BlockIndex || existing.Instant != x.Instant)
                 throw new WritingConflict("That plan ID already belongs to another request.");
             return new {existing.Id, existing.Phase};
         }
@@ -89,11 +97,27 @@ internal sealed class WritingDesk
             || x.Lore == null || x.Lore.Length > 16000 || x.Evidence == null || x.Evidence.Length > 8000)
             throw new ArgumentException("Check the plan intent, direction and lore.");
         if (parent != null && parent.Page != page.Id) throw new ArgumentException("Choose a draft from this passage.");
+        if (x.Instant && (chatReview || !x.Offset.HasValue) || x.Offset.HasValue && x.Intent != "continue")
+            throw new ArgumentException("Choose an inline continuation or a reviewed passage revision.");
+        var source = page;
+        if (parent?.Phase == "kept")
+        {
+            s.CheckVersion(parent.KeptAt);
+            if (!parent.Instant || x.Offset != parent.Offset || x.BlockIndex != parent.BlockIndex)
+                throw new WritingConflict("Choose the previous inline generation to retry.");
+            source = Original(parent);
+        }
+        else if (parent?.Offset != null && parent.Base != s.StoryVersion)
+            throw new WritingConflict("The text changed. Place the cursor at the new location and generate again.");
         var j = new WritingJob {Id = x.Id, Page = page.Id, Base = x.Base, Intent = x.Intent, Direction = x.Direction,
+            Offset = x.Offset, BlockIndex = x.Offset.HasValue ? store.Cursor(source, x.Offset.Value, x.BlockIndex) : null,
+            SourceText = source.Text, SourceInstructions = source.Instructions, Instant = x.Instant,
             Lore = lore, Evidence = evidence, ChatReview = chatReview, Parent = x.Parent, ContextVersion = s.ContextVersion};
         s.Jobs.Add(j);
         return new {j.Id, j.Phase};
     }
+    private static WritingPage Original(WritingJob job) =>
+        new() {Id = job.Page, Text = job.SourceText, Instructions = job.SourceInstructions};
     private async Task<object> Generate(string id)
     {
         var send = store.Change("generation-requested", s => {
@@ -103,11 +127,11 @@ internal sealed class WritingDesk
             if (s.Jobs.Any(other => other.Phase == "generating")) throw new WritingConflict("A generation is already running.");
             if (j.ContextVersion != s.ContextVersion) throw new WritingConflict("Story context changed. Retry from the current Memory and Lorebook.");
             var key = Credential();
-            var page = s.Page(j.Page);
-            string prior = j.Parent == null || j.Direction.Length == 0 ? "" : store.Text(s.Job(j.Parent).Draft);
-            var context = store.Context(s, page);
-            var entries = WritingContext.Activate(store.Text(s.Lorebook), context, j.Direction, s.Memory, s.AuthorsNote);
-            var body = NovelAIWriting.Prepare(context, store.Text(page.Text), j, prior, s, entries);
+            var page = j.SourceText == null ? s.Page(j.Page) : Original(j);
+            string prior = j.Parent == null || j.Direction.Length == 0 || j.Instant ? "" : store.Text(s.Job(j.Parent).Draft);
+            var (accepted, directions) = store.Context(s, page, j.Offset, j.BlockIndex);
+            var entries = WritingContext.Activate(store.Text(s.Lorebook), accepted, string.Join("\n", directions.Append(j.Direction)), s.Memory, s.AuthorsNote);
+            var body = NovelAIWriting.Prepare(accepted, store.Text(page.Text), j, prior, s, entries, directions);
             j.Request = store.PutText(body);
             j.Phase = "generating";
             return (key, body);
@@ -123,7 +147,8 @@ internal sealed class WritingDesk
         }
         return store.Change<object>("generation-received", s => {
             var j = s.Job(id);
-            j.Raw = j.Draft = store.PutText(reply);
+            j.Raw = store.PutText(reply);
+            j.Draft = store.PutText(reply.ReplaceLineEndings("\n"));
             j.Phase = j.ChatReview ? "review" : "draft";
             return new {j.Id, j.Phase};
         });
@@ -152,6 +177,8 @@ internal sealed class WritingDesk
         switch (action)
         {
             case "configure":
+                if (x.TopK is < 1 or > 250 || x.TopP is <= 0 or > 1)
+                    throw new ArgumentException("Check the Top-K and nucleus values.");
                 if (!double.IsFinite(x.Temperature) || x.Temperature is < 0 or > 2 || x.OutputTokens is < 1 or > 1024)
                     throw new ArgumentException("Choose a temperature from 0 to 2 and an output length from 1 to 1024.");
                 if (!string.IsNullOrWhiteSpace(x.Token))
@@ -162,7 +189,12 @@ internal sealed class WritingDesk
                     File.Move(secret + ".new", secret, true);
                 }
                 if (x.Preset != null) store.SetPreset(s,x.Preset);
-                else { s.Temperature = x.Temperature; s.OutputTokens = x.OutputTokens; }
+                else
+                {
+                    s.Temperature = x.Temperature; s.OutputTokens = x.OutputTokens;
+                    if (x.TopK.HasValue) s.TopK = x.TopK;
+                    if (x.TopP.HasValue) s.TopP = x.TopP;
+                }
                 return new {configured = File.Exists(secret)};
             case "save-context":
                 if (x.ContextVersion != s.ContextVersion) throw new WritingConflict("The story context changed in another window. Reopen it before saving.");
@@ -181,10 +213,18 @@ internal sealed class WritingDesk
                 s.CheckVersion(x.Base); store.RestoreImport(s); return new {page = s.Pages[^1].Id};
             case "save":
                 var page = s.Page(x.Page);
-                if (page.Text != x.Hash) throw new WritingConflict("A newer edit is saved for this passage. Your copy is still in the editor.");
+                if (page.Revision != x.Hash || page.Instructions != null && x.Blocks == null)
+                    throw new WritingConflict("A newer edit is saved for this passage. Your copy is still in the editor.");
                 CheckText(x.Text);
+                store.SaveBlocks(page, x.Text, x.Blocks ?? Array.Empty<WritingBlock>());
                 page.Text = store.PutText(x.Text); s.StoryVersion++;
-                return new {hash = page.Text, s.StoryVersion};
+                return new {hash = page.Revision, s.StoryVersion};
+            case "mark":
+                s.CheckVersion(x.Base);
+                if (!x.Offset.HasValue) throw new ArgumentException("Place the cursor in the manuscript.");
+                var marked = s.Page(x.Page);
+                s.Mark = new(marked.Id, x.Base, x.Offset.Value, store.Cursor(marked, x.Offset.Value, x.BlockIndex));
+                return s.Mark;
             case "plan": return NewPlan(s, x);
         }
         var j = s.Job(x.Id);
@@ -207,21 +247,46 @@ internal sealed class WritingDesk
                 CheckText(draft);
                 if (string.IsNullOrWhiteSpace(draft)) throw new ArgumentException("The draft is empty.");
                 j.BeforeKeep = page.Text;
+                j.BeforeInstructions = page.Instructions;
+                j.PreviousKept = s.Jobs.LastOrDefault(other => other.Page == j.Page && other.Phase == "kept" && other.KeptAt == s.StoryVersion)?.Id;
                 string text = draft;
-                if (j.Intent == "continue")
+                if (j.Offset is int at)
+                {
+                    var source = Original(j);
+                    string before = store.Text(source.Text);
+                    text = before.Insert(at, draft);
+                    CheckText(text);
+                    var blocks = store.Blocks(source);
+                    for (int i = j.BlockIndex.Value; i < blocks.Length; i++)
+                        blocks[i] = blocks[i] with { Offset = blocks[i].Offset + draft.Length };
+                    store.SaveBlocks(page, text, blocks);
+                    j.InsertEnd = at + draft.Length;
+                }
+                else if (j.Intent == "continue")
                 {
                     string before = store.Text(page.Text);
                     bool space = before.Length > 0 && !char.IsWhiteSpace(before[^1]) && !char.IsWhiteSpace(draft[0])
                         && !char.IsPunctuation(draft[0]);
                     text = before + (space ? " " : "") + draft;
                 }
-                if (s.Pages[^1] != page && store.Text(j.BeforeKeep).EndsWith('\n') && !text.EndsWith('\n')) text += "\n";
+                if (j.Offset == null && s.Pages[^1] != page && store.Text(j.BeforeKeep).EndsWith('\n') && !text.EndsWith('\n')) text += "\n";
+                if (j.Intent == "revise") store.RemapInstructions(page, text);
                 page.Text = store.PutText(text);
-                j.Phase = "kept"; j.KeptAt = ++s.StoryVersion; break;
+                j.Phase = "kept"; j.KeptAt = ++s.StoryVersion;
+                if (action == "redo" && j.NextUndone != null) s.Job(j.NextUndone).Base = s.StoryVersion;
+                break;
             case "undo-keep":
                 if (j.Phase != "kept") throw new WritingConflict("This draft has not been kept.");
                 s.CheckVersion(j.KeptAt);
-                s.Page(j.Page).Text = j.BeforeKeep; j.Base = ++s.StoryVersion; j.Phase = "draft"; break;
+                s.Page(j.Page).Text = j.BeforeKeep;
+                s.Page(j.Page).Instructions = j.BeforeInstructions;
+                j.NextUndone = s.Jobs.Find(other => other.Page == j.Page && other.Phase == "undone" && other.Base == s.StoryVersion)?.Id;
+                j.Base = ++s.StoryVersion; j.Phase = j.Instant ? "undone" : "draft";
+                if (j.PreviousKept != null) s.Job(j.PreviousKept).KeptAt = s.StoryVersion;
+                break;
+            case "redo":
+                if (j.Phase != "undone") throw new WritingConflict("That insertion has already changed.");
+                j.Phase = "draft"; goto case "keep";
             case "dismiss":
                 if (j.Phase is not ("draft" or "failed" or "planned" or "review")) throw new WritingConflict("This request changed.");
                 // Keep the prior phase so an undismissed chat response still needs review.
@@ -238,16 +303,18 @@ internal sealed class WritingDesk
         switch (action)
         {
             case "snapshot": return store.Read(s => Snapshot(s, x));
+            case "lorebook": return store.Read(s => new {book = store.Text(s.Lorebook)});
             case "context": return store.Read(s => {
                 var p = s.Page(x.Page);
-                string accepted = store.Context(s,p);
-                var entries = WritingContext.Activate(store.Text(s.Lorebook),accepted,x.Direction ?? "",s.Memory,s.AuthorsNote);
+                var (accepted, instructions) = store.Context(s,p,x.Offset,x.BlockIndex);
+                var entries = WritingContext.Activate(store.Text(s.Lorebook),accepted,string.Join("\n",instructions.Append(x.Direction ?? "")),s.Memory,s.AuthorsNote);
                 return new {page = p.Id, s.StoryVersion, s.ContextVersion, accepted, passage = store.Text(p.Text), source = s.Source,
+                    instructions, x.Offset, x.BlockIndex,
                     provenance = store.Text(s.SourceInfo), s.Memory, s.AuthorsNote, s.LoreCount, entries};
             });
             case "response": return store.Read(s => {
                 var j = s.Job(x.Id);
-                return new {j.Id, j.Page, j.Base, j.Phase, j.Direction, j.Lore, j.Evidence, j.Note, j.Error, currentRevision = s.StoryVersion,
+                return new {j.Id, j.Page, j.Base, j.Phase, j.Offset, j.BlockIndex, j.Direction, j.Lore, j.Evidence, j.Note, j.Error, currentRevision = s.StoryVersion,
                     request = store.Text(j.Request), response = store.Text(j.Raw), draft = store.Text(j.Draft)};
             });
             case "export": return store.Read(s => new {text = string.Concat(s.Pages.Select(p => store.Text(p.Text))), s.Title});

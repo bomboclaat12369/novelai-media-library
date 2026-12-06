@@ -39,6 +39,9 @@ def main():
     sub.add_parser("status", help="Show setup and draft IDs without printing prose").add_argument("--page")
     context = sub.add_parser("context", help="Save accepted context and its revision for planning")
     context.add_argument("--page")
+    context.add_argument("--offset", type=int, help="UTF-16 insertion offset in the passage")
+    context.add_argument("--block-index", type=int, help="Number of instruction boxes preceding the cursor")
+    context.add_argument("--marked", action="store_true", help="Use the writer's saved chat position")
     context.add_argument("--direction-file", type=Path, help="Include Lorebook keys mentioned in the planned scene")
     context.add_argument("--out", type=Path, required=True)
     sub.add_parser("plan", help="Queue a private plan JSON without generating").add_argument("file", type=Path)
@@ -55,16 +58,27 @@ def main():
     if args.command == "status":
         s = desk.call("snapshot", page=args.page)
         return {k: s[k] for k in ("configured", "page", "storyVersion", "contextVersion", "loreCount", "incomingPage", "pilotAt")} | {
+            "mark": s.get("mark"),
             "jobs": [{k: j[k] for k in ("id", "phase", "base")} for j in s["jobs"]]}
     if args.command in ("context", "response"):
-        data = desk.call(args.command, **({"page": args.page, "direction": args.direction_file.read_text(encoding="utf-8-sig")
-                         if args.direction_file else ""} if args.command == "context" else {"id": args.id}))
+        if args.command == "response":
+            data = desk.call("response", id=args.id)
+        else:
+            point = {"page": args.page, "offset": args.offset, "blockIndex": args.block_index}
+            if args.marked:
+                point = desk.call("snapshot").get("mark")
+                if not point:
+                    raise ValueError("Mark the cursor for chat in the current manuscript first.")
+            direction = args.direction_file.read_text(encoding="utf-8-sig") if args.direction_file else ""
+            data = desk.call("context", **point, direction=direction)
+            if args.marked and point["base"] != data["storyVersion"]:
+                raise ValueError("The manuscript changed. Mark the cursor again.")
         args.out.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
         return {"file": str(args.out), "revision": data.get("storyVersion", data.get("base"))}
     if args.command == "plan":
         plan = json.loads(args.file.read_text(encoding="utf-8-sig"))
         data = {k: plan[k] for k in ("page", "base", "direction")}
-        data.update({k: plan[k] for k in ("id", "intent", "parent", "lore", "evidence", "contextVersion") if k in plan})
+        data.update({k: plan[k] for k in ("id", "intent", "parent", "lore", "evidence", "contextVersion", "offset", "blockIndex") if k in plan})
         data.setdefault("id", uuid.uuid4().hex)
         return desk.call("plan", **data, chatReview=True)
     if args.command == "generate":
