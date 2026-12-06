@@ -39,7 +39,12 @@ internal sealed class WebsiteSession
 {
     private readonly object gate=new();
     private string owner, phase="offline", note="Open your linked NovelAI story in Edge.";
-    private DateTime seen;
+    private DateTime seen, deadline, lateUntil;
+    private string late;
+    private bool outdated;
+    private readonly TimeSpan deliveryLimit;
+    internal WebsiteSession(TimeSpan? deliveryLimit=null) =>
+        this.deliveryLimit=deliveryLimit??TimeSpan.FromSeconds(115);
     private WebsiteRequest job;
     private TaskCompletionSource<(string,string)> completion;
     private bool cancelled, replaceChanged;
@@ -60,25 +65,44 @@ internal sealed class WebsiteSession
             job=next with {ReplaceChanged=replaceChanged}; replaceChanged=false; cancelled=false;
             completion=new(TaskCreationOptions.RunContinuationsAsynchronously);
             pending=completion.Task;phase="queued";note="Waiting for the linked editor…";
+            deadline=DateTime.UtcNow.AddSeconds(115);
         }
-        try {return await pending.WaitAsync(TimeSpan.FromSeconds(115));}
-        catch(TimeoutException)
+        while(!pending.IsCompleted)
         {
-            lock(gate)if(job?.Id==next.Id)Fail("Website timed out. Inspect the linked story before retrying. No automatic resend.");
-            throw Error("Website timed out. No automatic resend.");
+            TimeSpan left;
+            lock(gate)
+            {
+                if(job?.Id!=next.Id)break;
+                left=deadline-DateTime.UtcNow;
+                if(left<=TimeSpan.Zero)
+                {
+                    if(phase=="sent" && !cancelled)
+                    {
+                        late=job.Id;lateUntil=DateTime.UtcNow.AddMinutes(5);
+                        Fail("Waiting for a late website result. It will arrive as a draft. Resume stops recovery without resending.");
+                    }
+                    else Fail("Website transfer stopped. Check the working copy before resuming. Nothing was resent.");
+                    break;
+                }
+            }
+            try {return await pending.WaitAsync(left>TimeSpan.FromSeconds(1)?TimeSpan.FromSeconds(1):left);}
+            catch(TimeoutException) { }
         }
+        return await pending;
     }
-    internal object Handle(string action,WritingInput x)
+    internal object Handle(string action,WritingInput x,Action<WritingInput> recover=null)
     {
         lock(gate)
         {
+            if(late!=null && DateTime.UtcNow>=lateUntil)
+            {late=null;note="No late receipt. Inspect the linked copy before resuming.";}
             object Status()=>new {online=Online,phase=Online?phase:"offline",active=job!=null,
-                note=Online?note:"Open your linked story and Writing in the same Edge profile."};
+                note=Online?note:outdated?"Reload Writing Link 1.1 at edge://extensions and reopen both tabs.":"Open your linked story and Writing in the same Edge profile."};
             if(action=="web-status")return Status();
             if(action=="web-resume")
             {
                 if(!Online || job!=null)throw Error("Check the website connection first.");
-                replaceChanged=x.Name=="replace";
+                late=null;replaceChanged=x.Name=="replace";
                 phase="ready";note=replaceChanged?"Next Send will back up and replace the changed duplicate.":"Ready. Nothing was resent.";
                 return Status();
             }
@@ -95,10 +119,13 @@ internal sealed class WebsiteSession
             if(!Guid.TryParse(x.Token,out _))throw Error("Reconnect the linked Edge tabs.");
             if(action=="web-connect")
             {
-                if(owner!=x.Token && phase=="queued")Fail("Writing reconnected before transfer. Send again when ready.");
-                if(job!=null)throw Error("A request is pending. Reconnect after it finishes.");
-                replaceChanged=false;
-                owner=x.Token; seen=DateTime.UtcNow; phase="ready"; note="Connected to NovelAI in Edge.";
+                outdated=x.Version!=110;
+                if(outdated)throw Error("Reload Writing Link 1.1 in Edge.");
+                if(owner!=x.Token && job!=null && phase!="sent")
+                    Fail("Writing reconnected before Send. Check the copy and resume.");
+                if(owner!=x.Token)replaceChanged=false;
+                owner=x.Token; seen=DateTime.UtcNow;
+                if(job==null && phase!="paused"){phase="ready";note="Connected to NovelAI in Edge.";}
                 return Status();
             }
             if(owner!=x.Token)throw Error("Reconnect this Writing tab.");
@@ -110,23 +137,34 @@ internal sealed class WebsiteSession
                     phase="claimed";note="Checking the story and insertion point…";
                     return job;
                 }
-                return new {cancel=cancelled?job?.Id:null};
+                return new {collect=job?.Id??late,cancel=cancelled?job?.Id:null};
             }
             if(action=="web-disconnect")
             {
-                Fail("Website disconnected. Inspect the story before sending again.");owner=null;seen=default;
+                if(job!=null && phase!="sent")Fail("Disconnected before Send. Review the working copy.");
+                else if(phase=="ready")phase="offline";
+                owner=null;seen=default;
+                return Status();
+            }
+            if(late!=null && late==x.Id)
+            {
+                if(action=="web-fail"){late=null;note="Website result unavailable. Check the copy before resuming.";return Status();}
+                if(action!="web-result" || !ValidReply(x) || recover==null)throw Error("Invalid late website result.");
+                recover(x);
+                late=null;phase="ready";note="Recovered the verified response for review. Nothing was resent.";
                 return Status();
             }
             if(job==null || job.Id!=x.Id)throw Error("Expired website request.");
             if(action=="web-backup")
             {
                 if(phase!="claimed" || cancelled)throw Error("The transfer was cancelled or expired.");
-                phase="backed-up";return new {ok=true};
+                phase="backed-up";deadline=DateTime.UtcNow.AddMinutes(10);
+                note="Preparing the backed-up working copy…";return new {ok=true};
             }
             if(action=="web-permit")
             {
                 if(phase!="backed-up" || cancelled)throw Error("Missing backup, cancelled or previously sent.");
-                phase="sent";note="Waiting for NovelAI to finish…";return new {ok=true};
+                phase="sent";deadline=DateTime.UtcNow+deliveryLimit;note="Waiting for NovelAI to finish…";return new {ok=true};
             }
             if(action=="web-fail")
             {
@@ -134,12 +172,13 @@ internal sealed class WebsiteSession
                 return Status();
             }
             if(action!="web-result")throw Error("Unknown website operation.");
-            if(phase!="sent" || cancelled || string.IsNullOrWhiteSpace(x.Text) || x.Text.Length>30000 ||
-                string.IsNullOrEmpty(x.Note) || x.Note.Length>200)
+            if(phase!="sent" || cancelled || !ValidReply(x))
             {Fail("No verified completion. Partial text withheld.");return Status();}
             note=x.Note;phase="ready";
             completion.SetResult((x.Text,note));completion=null;job=null;
             return Status();
         }
     }
+    private static bool ValidReply(WritingInput x) => !string.IsNullOrWhiteSpace(x.Text) &&
+        x.Text.Length<=30000 && x.Note is {Length:>0 and <=200} && x.Note.StartsWith("Website · native ",StringComparison.Ordinal);
 }

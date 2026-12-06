@@ -52,7 +52,7 @@ internal sealed partial class BrowserHost
                 UpdateRun current;
                 Task signal;
                 lock (requestLock) { current = update; signal = changed.Task; }
-                string data = current == last ? ": keepalive\n\n"
+                string data = current == last ? "event: suite-pulse\ndata: {}\n\n"
                     : "event: suite-update\ndata: " + JsonSerializer.Serialize(current) + "\n\n";
                 await context.Response.WriteAsync(data, ct);
                 await context.Response.Body.FlushAsync(ct);

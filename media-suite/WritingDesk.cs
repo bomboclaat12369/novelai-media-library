@@ -50,11 +50,14 @@ internal sealed class WritingDesk
     private readonly NovelAIWriting provider;
     private readonly string secret;
     private readonly SemaphoreSlim generation = new(1, 1);
-    private readonly WebsiteSession edge = new();
+    private readonly WebsiteSession edge;
     internal object PrepareWebsite(string folder,Uri address,string url) =>
         WebsiteSetup.Prepare(store,folder,address,url);
-    internal WritingDesk(string profile, NovelAIWriting provider = null)
+    internal object InstalledWebsite(string folder,Uri address) =>
+        WebsiteSetup.Installed(store,folder,address);
+    internal WritingDesk(string profile, NovelAIWriting provider = null, TimeSpan? deliveryLimit=null)
     {
+        edge=new WebsiteSession(deliveryLimit);
         store = new WritingStore(profile);
         secret = Path.Combine(profile, "writing", "novelai.dpapi");
         this.provider = provider ?? new NovelAIWriting();
@@ -359,7 +362,7 @@ internal sealed class WritingDesk
                     throw new WritingConflict("The source or context changed before Send.");
                 return true;
             });
-            return edge.Handle(action,x);
+            return edge.Handle(action,x,RecoverWebsite);
         }
         switch (action)
         {
@@ -391,6 +394,19 @@ internal sealed class WritingDesk
                 finally { generation.Release(); }
             default: return store.Change(action, s => Mutate(action, s, x));
         }
+    }
+    private void RecoverWebsite(WritingInput x)
+    {
+        store.Change("late-website-receipt",s=>{
+            var j=s.Job(x.Id);
+            if(j.WebsiteBackup==null || j.Raw!=null || j.Phase is not ("failed" or "dismissed-failed") ||
+               !s.WebsiteEnabled || s.WebsiteLink!=x.Name)throw new WritingConflict("Late receipt no longer matches.");
+            j.Raw=store.PutText(x.Text);
+            j.Draft=store.PutText(x.Text.ReplaceLineEndings("\n"));
+            j.Note=x.Note+" · recovered";j.Error=null;
+            j.Phase=(j.Phase=="dismissed-failed"?"dismissed-":"")+(j.ChatReview?"review":"draft");
+            return true;
+        });
     }
     internal async Task Handle(HttpContext ctx, string action)
     {

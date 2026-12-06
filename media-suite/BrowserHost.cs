@@ -180,13 +180,14 @@ internal sealed partial class BrowserHost : IDisposable
         if (req.Method != "POST") { res.StatusCode = 405; return; }
         if (req.Headers.Origin != Address.GetLeftPart(UriPartial.Authority) || req.Headers["X-Suite-Request"] != token)
         { res.StatusCode = 403; return; }
-        if(path=="/api/writing/web-setup")
+        if(path is "/api/writing/web-setup" or "/api/writing/web-files")
         {
             try
             {
                 if(req.ContentLength is null or > 2048)throw new ArgumentException("Check the working copy link.");
                 var input=await req.ReadFromJsonAsync<WritingInput>();
-                await res.WriteAsJsonAsync(writing.PrepareWebsite(folder,Address,input?.Text));
+                await res.WriteAsJsonAsync(path=="/api/writing/web-files"
+                    ?writing.InstalledWebsite(folder,Address):writing.PrepareWebsite(folder,Address,input?.Text));
             }
             catch(Exception e)
             {

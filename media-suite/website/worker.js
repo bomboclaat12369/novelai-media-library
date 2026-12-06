@@ -15,10 +15,25 @@ chrome.runtime.onMessage.addListener((m,s,reply)=>{
       if(role==='site')await chrome.storage.local.set({linked:pair.key});
       return {ok:true};
     }
-    const pin=(await session.get(role))[role];
+    const pins=await session.get([role,'delivery','site']);
+    const pinned=pins.delivery?.id===m.id && !!m.id;
+    const pin=role==='site' && pinned?pins.delivery:pins[role];
     if(pin?.doc!==s.documentId || pin.tab!==s.tab.id)throw Error('Writing tab changed. Reopen the linked tabs.');
-    const supported=role==='desk'?['probe','run','stop']:['backup','permit'];
+    const supported=role==='desk'?['probe','run','stop','collect','ack']:['backup','permit','settle','available'];
     if(!supported.includes(m.op))throw Error('Unknown website action.');
+    if(m.op==='settle'){
+      await new Promise(resolve=>setTimeout(resolve,300));
+      return {ok:true};
+    }
+    if(m.op==='run'){
+      if(!pins.site || pinned)throw Error('Request already assigned or editor missing.');
+      await session.set({delivery:{...pins.site,id:m.id}});
+      return chrome.tabs.sendMessage(pins.site.tab,m,{documentId:pins.site.doc});
+    }
+    if(['stop','collect','ack'].includes(m.op)){
+      if(!pinned)throw Error('No matching delivery.');
+      return chrome.tabs.sendMessage(pins.delivery.tab,m,{documentId:pins.delivery.doc});
+    }
     if(m.op==='probe'){
       const state=await session.get(['site','opened']);
       if(!state.site && !state.opened && (await chrome.storage.local.get('linked')).linked===pair.key){

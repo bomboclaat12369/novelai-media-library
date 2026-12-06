@@ -10,11 +10,11 @@ transport = """() => {
   const pending=new Map(), memory={}; let receive;
   window.chrome.storage={local:{get:async()=>memory,set:async data=>Object.assign(memory,data)}};
   window.chrome.runtime={id:'test',onMessage:{addListener:fn=>receive=fn},
-    sendMessage:m=>m.op==='bind'?Promise.resolve({ok:true}):new Promise(resolve=>{
+    sendMessage:m=>['bind','settle'].includes(m.op)?Promise.resolve({ok:true}):new Promise(resolve=>{
       const id=crypto.randomUUID();pending.set(id,resolve);channel.postMessage({id,m});
     })};
   channel.onmessage=({data:{id,m,answer}})=>{
-    if(m)receive(m,{},answer=>channel.postMessage({id,answer}));
+    if(m)receive(m,{},answer=>channel.postMessage({id,answer:m.op==='run'?undefined:answer}));
     else {pending.get(id)?.(answer);pending.delete(id);}
   };
 }"""
@@ -22,14 +22,29 @@ mock = r"""async setup=>{
   let rows=setup.initial||[{text:'Original spare copy',source:'story'}],hooks={},button=document.querySelector('#proof'),base;
   const set=b=>{button.textContent=b.text;button.onclick=b.callback;};
   window.sends=0;window.change=()=>{rows[0].text='Unseen remote change';};
+  let ids=rows.map((_,i)=>i+1),next=rows.length;
+  window.edits=[];
+  function record(type,n){
+    if(!n || n>48)throw Error('Unbounded document edit');
+    edits.push({type,n});
+  }
   window.api={v1:{
     story:{id:async()=>setup.id},permissions:{has:async()=>true},
     hooks:{register:(key,fn)=>hooks[key]=fn},editor:{block:async()=>{}},
-    document:{scan:async()=>rows.map(section=>({section})),sectionIds:async()=>rows.map((_,i)=>i),
-      transaction:async fn=>fn(),removeParagraphs:async()=>rows.splice(1),
-      updateParagraph:async(i,row)=>rows[i]=row,insertParagraphsAfter:async(i,a)=>rows.push(...a)},
+    document:{scan:async()=>rows.map(section=>({section})),sectionIds:async()=>ids.slice(),
+      transaction:async fn=>fn(),removeParagraphs:async batch=>{
+        record('remove',batch.length);
+        for(let id of batch){let pos=ids.indexOf(id);if(pos<0)throw Error();ids.splice(pos,1);rows.splice(pos,1)}
+      },
+      updateParagraphs:async batch=>{
+        record('update',batch.length);
+        for(let change of batch)rows[ids.indexOf(change.sectionId)]=change.section;
+      },insertParagraphsAfter:async(id,a)=>{
+        record('insert',a.length);const at=id?ids.indexOf(id)+1:0;
+        rows.splice(at,0,...a);ids.splice(at,0,...a.map(()=>++next));
+      }},
     ui:{register:async a=>set(a[0]),update:async a=>set(a[0]),modal:{open:async m=>{
-      const d=document.createElement('div');d.role='dialog';d.textContent=m.title;
+      const d=document.createElement('div');d.role='dialog';d.textContent=m.title+m.content[0].text;
       const close=document.createElement('button');close.onclick=()=>d.remove();
       const field=document.createElement('textarea'),stage=document.createElement('button');
       field.value=m.content[1].initialValue;field.oninput=()=>m.content[1].onChange(field.value);
@@ -37,15 +52,15 @@ mock = r"""async setup=>{
       d.append(close,field,stage);document.body.append(d);return {close:async()=>d.remove()};
     }}}
   }};
-  await Function('return (async()=>{'+setup.script+'})()')();
+  await Function('return (async()=>{'+setup.script+'\nwindow.batchCheck=replaceRows;})()')();
   window.rows=()=>rows;
   for(const b of document.querySelectorAll('button[aria-label]'))b.onclick=async()=>{
-    if(b.textContent==='Retry')rows=structuredClone(base);
+    if(b.textContent==='Retry'){rows=structuredClone(base);ids=ids.slice(0,rows.length);}
     base=structuredClone(rows);
     const e={model:'fixture',continuityId:String(++sends)};
     if((await hooks.onContextBuilt(e))?.stopGeneration)return;
-    await new Promise(r=>setTimeout(r,window.hold?3200:160));
-    rows.push({text:'Answer '+sends,source:'story'});
+    await new Promise(r=>setTimeout(r,window.slow?6400:window.hold?3200:160));
+    rows.push({text:'Answer '+sends,source:'story'});ids.push(++next);
     hooks.onResponse({...e,final:true});await hooks.onGenerationEnd(e);
   };
 }"""
@@ -56,6 +71,12 @@ def run(browser, url, root, engine=None):
     setup=desk.call('web-setup',text='https://novelai.net/stories?id='+identity)
     package=Path(setup['folder'])
     pair=(package/'pair.js').read_text(encoding='utf-8')
+    original_version=desk.call('snapshot')['contextVersion']
+    (package/'desk.js').write_text('// stale extension',encoding='utf-8')
+    assert desk.call('web-files')==setup
+    assert desk.call('snapshot')['contextVersion']==original_version
+    assert (package/'pair.js').read_text(encoding='utf-8')==pair
+    assert 'chrome.runtime' in (package/'desk.js').read_text(encoding='utf-8')
     manifest=json.loads((package/'manifest.json').read_text(encoding='utf-8'))
     assert manifest['permissions']==['storage'] and identity in manifest['content_scripts'][1]['include_globs'][0]
     if engine:
@@ -74,11 +95,29 @@ def run(browser, url, root, engine=None):
     ctx.route('**/*',local)
     site=ctx.new_page()
     site.goto(target)
-    site.evaluate(mock,dict(script=setup['script'],id=identity))
+    big=[dict(text='Railway platform '+str(i)+' x'*55,source='instruction' if i%9==0 else 'story') for i in range(8874)]
+    site.evaluate(mock,dict(script=setup['script'],id=identity,initial=big))
+    site.evaluate("""async()=>{
+      const before=structuredClone(rows()),extended=before.slice();
+      extended.splice(18,0,...before.slice(81,328));
+      await batchCheck(before,extended);
+      if(JSON.stringify(rows())!==JSON.stringify(extended) || edits.length!==6)throw Error('Incorrect batch insertion');
+      await batchCheck(extended,extended);
+      if(edits.length!==6)throw Error('Rewrote exact match');
+      await batchCheck(extended,before);
+      if(JSON.stringify(rows())!==JSON.stringify(before) || edits.length!==12)throw Error('Incorrect batch removal');
+      edits.length=0;
+    }""")
     if not engine:
         site.evaluate(transport)
         src=(package/'site.js').read_text(encoding='utf-8').replace("location.origin==='https://novelai.net' && location.pathname==='/stories'", "true")
         site.evaluate("()=>{"+pair+"pair.site=location.href;"+src+"}")
+    if engine:
+        # An older Library-only tab at the exact Suite origin must not monopolize Writing.
+        idle=ctx.new_page()
+        idle.route(url,lambda r:r.fulfill(content_type='text/html',body='<main>Library fixture</main>'))
+        idle.goto(url)
+        expect(idle.locator('main')).to_have_text('Library fixture')
     shell=site.context.new_page()
     shell.goto(url)
     frame=shell.frame_locator('iframe[name="suite-Writing"]')
@@ -95,6 +134,9 @@ def run(browser, url, root, engine=None):
         print('workspace guard',frame.locator("html").evaluate("e=>e.dataset.link?.length"),'site marker',site.locator('#proof').inner_text()[:5])
     assert desk.call('web-status')['online'], ('online timeout',len(ctx.service_workers),desk.call('web-status'))
     if engine: print('Connected through the actual unpacked MV3 extension in a blank Edge profile.',flush=True)
+    if engine:
+        assert not idle.is_closed()
+        print('Older non-Writing tab did not block pairing.',flush=True)
     original=editor.input_value()
     split=original.index(" Mara opened")
     editor.focus()
@@ -102,6 +144,9 @@ def run(browser, url, root, engine=None):
     editor.press('Control+Shift+Enter')
     expect(editor).to_have_value(original[:split]+'\nAnswer 1'+original[split:],timeout=14000)
     assert site.evaluate('rows()[0].text')==original[:split]
+    assert site.evaluate("edits.filter(e=>e.type==='remove').reduce((sum,e)=>sum+e.n,0)")==len(big)-1
+    assert site.evaluate("Math.max(...edits.map(e=>e.n))")<=48
+    print('Verified 8,874-section replacement in bounded operations.',flush=True)
     frame.locator('#retry').click()
     expect(editor).to_have_value(original[:split]+'\nAnswer 2'+original[split:],timeout=14000)
     frame.locator('#undo').click()
@@ -181,6 +226,31 @@ def run(browser, url, root, engine=None):
         assert saved and saved[0]['text']==original.split('\n')[0]
         desk.call("deliver",id=job,note="Checked the cursor.")
         expect(frame.locator('[data-job="'+job+'"] textarea')).to_have_value(result['response'])
+        # Delay a real native Retry beyond the test host's delivery window.
+        # The result must be collected once as a review, never auto-inserted.
+        before=site.evaluate('sends')
+        site.evaluate('window.slow=true')
+        retry=uuid.uuid4().hex
+        snap=desk.call('snapshot')
+        desk.call("plan",id=retry,base=snap["storyVersion"],page=snap["page"],contextVersion=snap["contextVersion"],
+                  direction="Keep the station quiet.",offset=split,blockIndex=0,chatReview=True,parent=job)
+        task=pool.submit(desk.call,"generate",id=retry)
+        site.wait_for_function('before=>window.sends>before',arg=before,timeout=12000)
+        if engine:
+            # Kill the desk document after the native click. Reconnect by ID only.
+            shell.reload()
+            expect(editor.first).to_be_visible()
+            assert editor.evaluate_all("fields=>fields.map(f=>f.value).join('')")==original
+        assert complete(task)['phase']=='failed'
+        for _ in range(160):
+            recovered=desk.call('response',id=retry)
+            if recovered['phase']=='review':break
+            shell.wait_for_timeout(100)
+        assert recovered['phase']=='review' and 'native Retry' in recovered['note'] and 'recovered' in recovered['note'], (recovered['phase'],desk.call('web-status'))
+        assert recovered['response']=='\nAnswer '+str(before+1) and site.evaluate('sends')==before+1
+        assert desk.call('snapshot')['text']==original and desk.call('web-status')['phase']=='ready'
+        site.evaluate('window.slow=false')
+        print('Recovered late Retry with no second click, insertion or lost review boundary.',flush=True)
         site.evaluate('window.hold=true')
         before=site.evaluate('sends')
         job,task=submit()

@@ -28,7 +28,7 @@ class Desk:
     def call(self, action, **data):
         req = Request(self.origin + "/api/writing/" + action, json.dumps(data, ensure_ascii=False).encode(),
                       headers={"Origin": self.origin, "X-Suite-Request": self.token, "Content-Type": "application/json"})
-        with self.http.open(req, timeout=145) as response:
+        with self.http.open(req, timeout=870 if action == 'generate' else 145) as response:
             return json.load(response)
 
 

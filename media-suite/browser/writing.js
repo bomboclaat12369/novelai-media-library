@@ -287,9 +287,16 @@ function render(next) {
   }
   const prior = state; state = next; wanted = next.page; localStorage.setItem('writing-last-passage', wanted);
   document.documentElement.dataset.link=next.websiteEnabled?next.link:'';
+  if (prior?.link!==next.link || prior?.websiteEnabled!==next.websiteEnabled)
+    window.parent.document.dispatchEvent(new Event('suite-pulse'));
   el('web-mode').value=next.websiteEnabled?'website':'api';
   el('web-open').hidden=!next.websiteStory;
   if(next.websiteStory)el('web-open').href=next.websiteStory;
+  if(next.link && prior?.link!==next.link) {
+    api('web-files').then(info=>{
+      if(state?.link===next.link)showWebsiteFiles(info);
+    }).catch(()=>warn('Could not update the private Edge files. Check the link in Advanced.'));
+  }
   el('web-status').textContent=next.websiteEnabled?'Checking the linked copy…':'Using the NovelAI API.';
   el('api-token').closest('fieldset').hidden=next.websiteEnabled;
   el('manuscript').hidden = false; el('title').textContent = next.title;
@@ -429,6 +436,9 @@ async function openPanel(id) {
 }
 function openSettings() { return openPanel('advanced-dialog'); }
 let storyScript='';
+function showWebsiteFiles(info){
+  storyScript=info.script;el('web-folder').value=info.folder;el('web-install').hidden=false;
+}
 async function webStatus(){
   if(!state?.websiteEnabled || !el('advanced-dialog').open)return;
   try{
@@ -452,7 +462,7 @@ el('web-mode').onchange=async()=>{
 click(el('web-prepare'),async()=>{
   if(!el('web-confirm').checked)throw Error('Confirm that this is a replaceable duplicate first.');
   const info=await api('web-setup',{text:el('web-url').value.trim()});
-  storyScript=info.script;el('web-folder').value=info.folder;el('web-install').hidden=false;
+  showWebsiteFiles(info);
   el('web-confirm').checked=false;await refresh(true);
 });
 click(el('web-copy'),async()=>{await navigator.clipboard.writeText(storyScript);el('web-copy').textContent='Copied · copy again';});

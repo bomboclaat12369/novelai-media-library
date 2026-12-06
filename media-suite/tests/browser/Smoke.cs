@@ -23,7 +23,8 @@ if(args[0]=="--website-host")
         return true;
     });
     var pref=new Preferences {LastSection="Writing"};
-    using var app=new BrowserHost(pref,cursorProfile,new Services(pref,rootPath),new WritingDesk(cursorProfile,WritingChecks.Provider()));
+    // A short delivery window makes late receipts reproducible without waiting two minutes.
+    using var app=new BrowserHost(pref,cursorProfile,new Services(pref,rootPath),new WritingDesk(cursorProfile,WritingChecks.Provider(),TimeSpan.FromSeconds(4)));
     await app.StartAsync();Console.WriteLine(app.Address.AbsoluteUri);await Task.Delay(TimeSpan.FromHours(3));return;
 }
 

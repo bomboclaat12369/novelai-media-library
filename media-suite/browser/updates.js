@@ -6,6 +6,7 @@ let updateTimer, reconnectTimer, tabPreparation, requested = false, lastRun;
 
 function connectPresence() {
   presence = new EventSource('/api/presence?tab=' + tabId);
+  presence.addEventListener('suite-pulse', () => document.dispatchEvent(new Event('suite-pulse')));
   presence.addEventListener('suite-update', event => handleUpdate(JSON.parse(event.data)));
   presence.onerror = () => { if (tabPreparation?.plan.launcher) watchLauncher(); };
 }

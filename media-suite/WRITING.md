@@ -22,6 +22,10 @@ Drafts appear beneath their source passage. **Keep** appends a continuation or a
 
 ## Website connection in Edge
 
+**Upgrading from 1.8.0** — Open Writing once to refresh the existing extension folder. Reload **Media Suite · Writing Link** at `edge://extensions`, then refresh Writing. In Advanced, expand **Link a dedicated working copy** and use **Copy story script** to update the existing story-only script in the duplicate to 1.1. Open a fresh tab with **Open linked working copy**. Keep the same link and folder. No new duplicate or pairing is needed.
+
+Writing Link 1.1 keeps matching paragraphs and applies changes in batches of at most 48. It checks the staged prose and instructions before allowing Send. Keep the linked tab open during transfer and delivery. A reconnected Writing tab can collect a pending response without another Send. After a delivery timeout the Suite waits up to five more minutes for a verified result in that session. A late result goes to a draft or chat review, even for cursor insertion. **Resume** ends that wait. Closing the website document or restarting the desktop host can prevent recovery.
+
 Use **Writing settings → Advanced → Link a dedicated working copy**. The API stays available until you enable the website connection. The two paths are independent. A failed website request never switches to the API.
 
 1. In NovelAI, duplicate the story so the new copy has its own story ID. Check its model, preset, Memory, Author’s Note and Lorebook. Use an unmistakable title for the duplicate. Every website Send backs up its prior text and instruction positions locally and replaces its editor contents. Never link the original.
