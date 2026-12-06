@@ -20,6 +20,22 @@ A disposable comparison matched every token and generation setting of an inline 
 
 Drafts appear beneath their source passage. **Keep** appends a continuation or applies a proposed replacement. **Undo Keep** is available until another story edit. **Set aside** and **Restore** preserve alternatives. A draft based on older accepted text or context remains editable and can be retried. Write a new direction in the box below the drafts before choosing **Retry or revise**.
 
+## Website connection in Edge
+
+Use **Writing settings → Advanced → Link a dedicated working copy**. The API stays available until you enable the website connection. The two paths are independent. A failed website request never switches to the API.
+
+1. In NovelAI, duplicate the story so the new copy has its own story ID. Check its model, preset, Memory, Author’s Note and Lorebook. Use an unmistakable title for the duplicate. Every website Send backs up its prior text and instruction positions locally and replaces its editor contents. Never link the original.
+2. Paste the duplicate’s direct link ending in `/stories?id=<story-id>` into Advanced. Confirm that the copy can be replaced and choose **Prepare Edge link**. Copy the extension directory shown there.
+3. In your normal Edge profile, open `edge://extensions`, enable Developer mode and use **Load unpacked** with that directory. The extension is generated locally for this Suite address and the selected story link.
+4. Choose **Copy story script** in Advanced. In the duplicate, use **Advanced → Edit User Scripts**. Create a script scoped to this story, paste, save and enable it. Open **Open linked working copy** from the Suite in a fresh tab and click **Suite … Allow**. The script requests permission to modify that document. Reload the Suite once after installing the extension.
+5. Confirm that Advanced shows the connection. Leave the linked tab open in the background. Subsequent browser sessions remember the pairing and can reopen that tab automatically. If you deliberately close it, use **Open linked working copy**. A sign-in prompt must be completed in Edge.
+
+The Suite sends recent whole passages through the selected point, including all Instruct Blocks within that context. The text after the cursor stays local. NovelAI stores line breaks within one instruction as spaces. The Suite keeps the original multiline block. The website copy controls generation settings and lore. Changes to the Suite’s local API settings do not update the website.
+
+Use **Ctrl+Shift+Enter** for an immediate insertion, **Alt+R** to retry the latest insertion in that website session, or **Ctrl+Enter** for a separate draft. Retry after a lost website session requires a new continuation. The Suite verifies the complete response before inserting it. Use **Advanced → Cancel generation** to withhold partial results. Cancellation cannot retract a request already processed by NovelAI. If a conflict pauses the connection, check the working copy, save any changes you want there, then choose **Resume**. Only check the replacement option if the next Send may replace changed website text. Resume never sends by itself.
+
+When changing the linked story or local Suite address, prepare the link again, reload the extension and install the matching story script in the new duplicate. To stop using the link, select **NovelAI API**, disable the story script and remove the extension. The link folder, backup records and story data are private local files.
+
 ## Chat workflow
 
 The installed launcher hosts the editor and its authenticated loopback API. Open the Suite once. The shipped `story-bridge.py` uses Python’s standard library. It reads the local launcher port and obtains a Suite session token. The NovelAI credential stays inside the Windows host.
@@ -30,7 +46,7 @@ From the source checkout, use `python media-suite/story-bridge.py`. On an update
 
 1. Run `story-bridge.py status` through Python to see the current passage ID, revision and account setup. Save `context --out <private-context.json>`. An optional `--direction-file <private-direction.txt>` includes Lorebook activations for the proposed scene. Check the accepted text and the relevant private evidence before planning.
 2. Write a private JSON plan with `page`, `base` (the returned `storyVersion`), `contextVersion`, `direction`, optional `lore` and local `evidence` references. Use `intent` of `continue` or `revise`. For a revision of an existing draft, set `parent` to its ID. Provide the same 32-character hex UUID as `id` when resubmitting an identical plan. Run `plan <private-plan.json>` to stage it.
-3. On Walker’s explicit generation request, run `generate <id>` once, or use **Generate plan** in the Suite. Run `response <id> --out <private-response.json>` to review the original response, exact request, current revision and draft against the accepted evidence. Record continuity issues or request a revision before delivery.
+3. On Walker’s explicit generation request, run `generate <id>` once, or use **Generate plan** in the Suite. In website mode use a continuation with an optional direction and no separate lore override. The duplicate supplies lore. Run `response <id> --out <private-response.json>` to review the original response, request, current revision and draft against the accepted evidence. Website requests record the rows staged for NovelAI. Record continuity issues or request a revision before delivery.
 4. Run `deliver <id> --note-file <private-review.txt>`. Add `--text-file <private-edited-draft.txt>` to deliver an edited version while retaining the original output. The open editor picks up the draft automatically. Walker decides when to keep it.
 
 ## Private storage

@@ -127,3 +127,7 @@ footer { justify-content:flex-end; margin-top:1rem }
 #lore-results { max-height:45vh; overflow:auto }
 #lore-results summary { cursor:pointer; padding:.5rem; background:var(--paper); margin-bottom:3px }
 #lore-results p { white-space:pre-wrap; overflow-wrap:anywhere; padding:.4rem }
+#web-options summary,#web-open{cursor:pointer;color:var(--accent)}
+#web-options details,#web-open{margin-top:.8rem}
+#web-options input[type=checkbox]{display:inline;width:auto}
+#web-status{overflow-wrap:anywhere}

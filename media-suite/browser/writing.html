@@ -82,6 +82,28 @@
       <footer><button class="primary" id="save-settings">Save settings</button></footer>
     </dialog>
     <dialog id="advanced-dialog" aria-label="Advanced">
+      <fieldset id="web-options"><legend>Generation connection</legend>
+        <select id="web-mode" aria-label="Generation connection"><option value="api">NovelAI API</option><option value="website">NovelAI website · Edge</option></select>
+        <p id="web-status" role="status"></p>
+        <button id="web-cancel" hidden>Cancel generation</button>
+        <button id="web-resume" hidden>Resume</button>
+        <label id="web-replace-label" hidden><input id="web-replace" type="checkbox"> Back up and replace changed website text on the next Send.</label>
+        <details id="web-setup"><summary>Link a dedicated working copy</summary>
+          <p>Duplicate your story on NovelAI first. Its Memory, Author’s Note, Lorebook and preset control website generation. Each Send replaces the duplicate’s text with the recent story through your cursor. Keep the original separate.</p>
+          <label>Duplicate story link<input id="web-url" type="url" placeholder="https://novelai.net/stories?id=…" autocomplete="off"></label>
+          <label><input id="web-confirm" type="checkbox"> This copy can be replaced.</label>
+          <button id="web-prepare">Prepare Edge link</button>
+          <div id="web-install" hidden>
+            <p>1. At edge://extensions enable Developer mode, choose Load unpacked and select this folder. Reload the extension if already installed.</p>
+            <input id="web-folder" aria-label="Extension folder" readonly>
+            <p>2. In the duplicate, open Advanced → Edit User Scripts. Create a story script, paste this code, save and enable it.</p>
+            <button id="web-copy">Copy story script</button>
+            <p>3. Open the linked copy below. Click its Suite Allow button and grant document editing. Refresh this Suite tab once.</p>
+          </div>
+        </details>
+        <a id="web-open" target="_blank" rel="noopener noreferrer" hidden>Open linked working copy ↗</a>
+        <p class="dialog-error" role="alert"></p>
+      </fieldset>
       <fieldset><legend>Xialong</legend>
         <label for="api-token">Persistent API token</label><input id="api-token" type="password" autocomplete="off" spellcheck="false">
         <button id="pilot">Test Xialong</button>

@@ -58,7 +58,8 @@ def main():
     if args.command == "status":
         s = desk.call("snapshot", page=args.page)
         return {k: s[k] for k in ("configured", "page", "storyVersion", "contextVersion", "loreCount", "incomingPage", "pilotAt")} | {
-            "mark": s.get("mark"),
+            "mark": s.get("mark"), "connection": "website" if s.get("websiteEnabled") else "api",
+            "website": desk.call("web-status") if s.get("websiteEnabled") else None,
             "jobs": [{k: j[k] for k in ("id", "phase", "base")} for j in s["jobs"]]}
     if args.command in ("context", "response"):
         if args.command == "response":

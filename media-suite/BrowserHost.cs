@@ -180,6 +180,21 @@ internal sealed partial class BrowserHost : IDisposable
         if (req.Method != "POST") { res.StatusCode = 405; return; }
         if (req.Headers.Origin != Address.GetLeftPart(UriPartial.Authority) || req.Headers["X-Suite-Request"] != token)
         { res.StatusCode = 403; return; }
+        if(path=="/api/writing/web-setup")
+        {
+            try
+            {
+                if(req.ContentLength is null or > 2048)throw new ArgumentException("Check the working copy link.");
+                var input=await req.ReadFromJsonAsync<WritingInput>();
+                await res.WriteAsJsonAsync(writing.PrepareWebsite(folder,Address,input?.Text));
+            }
+            catch(Exception e)
+            {
+                res.StatusCode=400;
+                await res.WriteAsJsonAsync(new {error=e is ArgumentException or WritingConflict ? e.Message : "Could not prepare the private Edge files."});
+            }
+            return;
+        }
         if (path.StartsWith("/api/writing/", StringComparison.Ordinal))
         {
             await writing.Handle(context, path["/api/writing/".Length..]);

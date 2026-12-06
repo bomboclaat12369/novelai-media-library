@@ -286,6 +286,12 @@ function render(next) {
     cards.clear(); el('drafts').replaceChildren(); el('story-editor').replaceChildren();
   }
   const prior = state; state = next; wanted = next.page; localStorage.setItem('writing-last-passage', wanted);
+  document.documentElement.dataset.link=next.websiteEnabled?next.link:'';
+  el('web-mode').value=next.websiteEnabled?'website':'api';
+  el('web-open').hidden=!next.websiteStory;
+  if(next.websiteStory)el('web-open').href=next.websiteStory;
+  el('web-status').textContent=next.websiteEnabled?'Checking the linked copy…':'Using the NovelAI API.';
+  el('api-token').closest('fieldset').hidden=next.websiteEnabled;
   el('manuscript').hidden = false; el('title').textContent = next.title;
   if (switched || prior.hash !== next.hash) showPassage(next.text);
   const entry = editor('page-' + next.page, 'save', next.page, next.hash, JSON.stringify({text:next.text, blocks:next.blocks}));
@@ -410,7 +416,9 @@ async function openPanel(id) {
     el('preset-file').value = ''; el('preset-name').textContent = state.presetName;
     el('preset-summary').textContent = 'Min-P ' + (state.minP ?? 'off') + ' · Presence ' + state.presencePenalty + ' · Frequency ' + state.frequencyPenalty;
   } else {
-    el('api-token').value = ''; el('api-token').placeholder = state.configured ? 'Token saved · enter a replacement here' : 'Paste your NovelAI token';
+    el('api-token').value = ''; el('api-token').placeholder = state.tokenSaved ? 'Token saved · enter a replacement here' : 'Paste your NovelAI token';
+    if(state.websiteStory)el('web-url').value=state.websiteStory;
+    void webStatus();
     el('pilot-result').textContent = state.pilotAt ? 'Last connection test succeeded ' + new Date(state.pilotAt).toLocaleString() :
       'Generate one short railway-station sample to check your connection.';
   }
@@ -420,6 +428,39 @@ async function openPanel(id) {
   el(id).show(); el(id).scrollTop = 0;
 }
 function openSettings() { return openPanel('advanced-dialog'); }
+let storyScript='';
+async function webStatus(){
+  if(!state?.websiteEnabled || !el('advanced-dialog').open)return;
+  try{
+    const s=await api('web-status');
+    el('web-status').textContent=s.note;
+    el('web-cancel').hidden=!s.active;
+    el('web-resume').hidden=el('web-replace-label').hidden=s.phase!=='paused';
+  }catch{el('web-status').textContent='Website disconnected. Check the linked copy.';}
+}
+setInterval(webStatus,1800);
+el('web-mode').onchange=async()=>{
+  const name=el('web-mode').value;
+  if(name==='website' && !state.websiteStory){
+    el('web-setup').open=true;el('web-url').focus();
+    el('web-status').textContent='Prepare a dedicated working copy to switch from the API.';
+    el('web-mode').value='api';return;
+  }
+  try{await api('web-mode',{name});await refresh(true);await webStatus();}
+  catch(e){warn(e.message);el('web-mode').value=state.websiteEnabled?'website':'api';}
+};
+click(el('web-prepare'),async()=>{
+  if(!el('web-confirm').checked)throw Error('Confirm that this is a replaceable duplicate first.');
+  const info=await api('web-setup',{text:el('web-url').value.trim()});
+  storyScript=info.script;el('web-folder').value=info.folder;el('web-install').hidden=false;
+  el('web-confirm').checked=false;await refresh(true);
+});
+click(el('web-copy'),async()=>{await navigator.clipboard.writeText(storyScript);el('web-copy').textContent='Copied · copy again';});
+click(el('web-cancel'),async()=>{await api('web-cancel');await webStatus();});
+click(el('web-resume'),async()=>{
+  await api('web-resume',{name:el('web-replace').checked?'replace':'reviewed'});
+  el('web-replace').checked=false;await webStatus();
+});
 for (const button of document.querySelectorAll('[data-panel]')) click(button, () => openPanel(button.dataset.panel));
 for (const id of ['collapse','save-context','save-settings','save-token']) click(el(id),closePanel);
 click(el('settings'), openSettings);
@@ -488,4 +529,5 @@ async function poll() {
   try { await refresh(); } catch (e) { warn(e.message); }
   setTimeout(poll, document.hidden ? 4500 : 1400);
 }
+
 poll();

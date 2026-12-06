@@ -11,6 +11,22 @@ using System.Threading.Tasks;
 using NovelAI.MediaSuite;
 
 if (args[0] == "--writing-checks") { await WritingChecks.Run(); return; }
+if(args[0]=="--website-host")
+{
+    var rootPath=Path.GetFullPath(args[1]);
+    if(!Directory.Exists(rootPath) || Directory.GetFileSystemEntries(rootPath).Length!=0)throw new Exception("Empty fixture folder required.");
+    var cursorProfile=Path.Combine(rootPath,"Website");
+    var testStore=new WritingStore(cursorProfile);
+    testStore.Change("synthetic-cursor",s=>{
+        s.Title="Railway · cursor check";
+        s.Pages[0].Text=testStore.PutText("The night train stopped at platform four. Mara opened the envelope.\nThe clock above the ticket office struck twelve.");
+        return true;
+    });
+    var pref=new Preferences {LastSection="Writing"};
+    using var app=new BrowserHost(pref,cursorProfile,new Services(pref,rootPath),new WritingDesk(cursorProfile,WritingChecks.Provider()));
+    await app.StartAsync();Console.WriteLine(app.Address.AbsoluteUri);await Task.Delay(TimeSpan.FromHours(3));return;
+}
+
 if (args[0] == "--verify-writing-seed") { await WritingChecks.VerifySeed(args[1],args[2]); return; }
 if (args[0] == "--writing-host")
 {

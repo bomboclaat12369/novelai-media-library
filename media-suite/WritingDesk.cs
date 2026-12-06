@@ -9,6 +9,8 @@ using System.Threading.Tasks;
 
 namespace NovelAI.MediaSuite;
 
+
+
 internal sealed class WritingInput
 {
     public string Page { get; set; }
@@ -48,6 +50,9 @@ internal sealed class WritingDesk
     private readonly NovelAIWriting provider;
     private readonly string secret;
     private readonly SemaphoreSlim generation = new(1, 1);
+    private readonly WebsiteSession edge = new();
+    internal object PrepareWebsite(string folder,Uri address,string url) =>
+        WebsiteSetup.Prepare(store,folder,address,url);
     internal WritingDesk(string profile, NovelAIWriting provider = null)
     {
         store = new WritingStore(profile);
@@ -65,7 +70,8 @@ internal sealed class WritingDesk
             && s.Pages.Any(p => p.Id == j.Page));
         return new {s.Version, s.StoryVersion, s.Title, page = page.Id, hash = page.Revision, text = store.Text(page.Text),
             blocks = store.Blocks(page), mark = s.Mark?.Base == s.StoryVersion ? s.Mark : null,
-            pages = s.Pages.Select(p => p.Id), jobs, incomingPage = active?.Page, configured = File.Exists(secret),
+            pages = s.Pages.Select(p => p.Id), jobs, incomingPage = active?.Page, configured = s.WebsiteEnabled || File.Exists(secret),
+            websiteEnabled=s.WebsiteEnabled, tokenSaved=File.Exists(secret), link=s.WebsiteLink, websiteStory=s.WebsiteStory,
             s.Temperature, s.OutputTokens, s.PresetName, s.TopK, s.TopP, s.MinP, s.PresencePenalty, s.FrequencyPenalty,
             s.ContextVersion, s.LoreCount, s.PilotAt, canRestore = s.ImportParent != null};
     }
@@ -120,14 +126,28 @@ internal sealed class WritingDesk
         new() {Id = job.Page, Text = job.SourceText, Instructions = job.SourceInstructions};
     private async Task<object> Generate(string id)
     {
+        WebsiteRequest native=null;
         var send = store.Change("generation-requested", s => {
             var j = s.Job(id);
             if (j.Phase != "planned") throw new WritingConflict("This request has already been used. Choose Retry for a new generation.");
             s.CheckVersion(j.Base);
             if (s.Jobs.Any(other => other.Phase == "generating")) throw new WritingConflict("A generation is already running.");
             if (j.ContextVersion != s.ContextVersion) throw new WritingConflict("Story context changed. Retry from the current Memory and Lorebook.");
-            var key = Credential();
             var page = j.SourceText == null ? s.Page(j.Page) : Original(j);
+            if(s.WebsiteEnabled)
+            {
+                if(j.Intent!="continue" || j.Lore.Length!=0)
+                    throw new ArgumentException("Website mode uses the linked story’s lore. Use a continuation or an inline direction.");
+                var parent=j.Parent==null ? null : s.Job(j.Parent);
+                string retry=parent?.Raw!=null && parent.Direction==j.Direction && parent.Offset==j.Offset &&
+                    parent.BlockIndex==j.BlockIndex && parent.SourceText==j.SourceText &&
+                    parent.SourceInstructions==j.SourceInstructions ? j.Parent : null;
+                native=WebsiteRequest.Create(store,s,j,page,retry);
+                j.Request=store.PutText(JsonSerializer.Serialize(new {path="website",native.Rows,native.RetryOf},WritingStore.Json));
+                j.Phase="generating";
+                return (key:"website",body:"");
+            }
+            var key = Credential();
             string prior = j.Parent == null || j.Direction.Length == 0 || j.Instant ||
                 (!j.ChatReview && j.Direction == s.Job(j.Parent).Direction) ? "" : store.Text(s.Job(j.Parent).Draft);
             var excerpt = store.Context(s, page, j.Offset, j.BlockIndex);
@@ -138,8 +158,12 @@ internal sealed class WritingDesk
             j.Phase = "generating";
             return (key, body);
         });
-        string reply;
-        try { reply = await provider.Generate(send.key, send.body); }
+        string reply, receipt = null;
+        try
+        {
+            if(native!=null) (reply,receipt)=await edge.Send(native);
+            else reply = await provider.Generate(send.key, send.body);
+        }
         catch (Exception error)
         {
             var message = error is InvalidOperationException ? error.Message : "The NovelAI request failed. Retry when ready.";
@@ -150,6 +174,7 @@ internal sealed class WritingDesk
         return store.Change<object>("generation-received", s => {
             var j = s.Job(id);
             j.Raw = store.PutText(reply);
+            if (receipt != null) j.Note = receipt;
             j.Draft = store.PutText(reply.ReplaceLineEndings("\n"));
             j.Phase = j.ChatReview ? "review" : "draft";
             return new {j.Id, j.Phase};
@@ -179,6 +204,13 @@ internal sealed class WritingDesk
     {
         switch (action)
         {
+            case "web-mode":
+                if(s.Jobs.Any(job=>job.Phase=="generating"))throw new WritingConflict("Wait for the current generation to finish.");
+                if(x.Name is not ("website" or "api"))throw new ArgumentException("Choose a generation connection.");
+                if(x.Name=="website" && s.WebsiteStory==null)throw new ArgumentException("Prepare the dedicated working copy first.");
+                s.WebsiteEnabled=x.Name=="website";
+                s.ContextVersion++;
+                return new {s.WebsiteEnabled,s.WebsiteLink};
             case "configure":
                 if (x.TopK is < 1 or > 250 || x.TopP is <= 0 or > 1)
                     throw new ArgumentException("Check the Top-K and nucleus values.");
@@ -303,6 +335,32 @@ internal sealed class WritingDesk
     }
     internal async Task<object> Execute(string action, WritingInput x)
     {
+        if(action.StartsWith("web-",StringComparison.Ordinal) && action!="web-mode")
+        {
+            if(action is not ("web-status" or "web-cancel" or "web-resume") &&
+                !store.Read(s=>s.WebsiteEnabled && s.WebsiteLink!=null && x.Name==s.WebsiteLink))
+                throw new WritingConflict("Website link is inactive. Check Advanced.");
+            if(action=="web-backup")
+            {
+                if(string.IsNullOrEmpty(x.Text) || x.Text.Length>WritingStore.MaxTextBytes)throw new ArgumentException("Check working copy size.");
+                using var d=JsonDocument.Parse(x.Text);
+                if(d.RootElement.ValueKind!=JsonValueKind.Array)throw new ArgumentException("Invalid working copy.");
+                store.Change("website-backup",s=>{
+                    var j=s.Job(x.Id);
+                    if(j.Phase!="generating" || j.WebsiteBackup!=null)throw new WritingConflict("The request is no longer active.");
+                    s.CheckVersion(j.Base);
+                    if(j.ContextVersion!=s.ContextVersion)throw new WritingConflict("Context changed before transfer.");
+                    j.WebsiteBackup=store.PutText(x.Text);return new {ok=true};
+                });
+            }
+            if(action=="web-permit")store.Read(s=>{
+                var j=s.Job(x.Id);s.CheckVersion(j.Base);
+                if(j.WebsiteBackup==null || j.Phase!="generating" || j.ContextVersion!=s.ContextVersion)
+                    throw new WritingConflict("The source or context changed before Send.");
+                return true;
+            });
+            return edge.Handle(action,x);
+        }
         switch (action)
         {
             case "snapshot": return store.Read(s => Snapshot(s, x));
@@ -337,7 +395,7 @@ internal sealed class WritingDesk
     internal async Task Handle(HttpContext ctx, string action)
     {
         var req = ctx.Request;
-        if (!req.HasJsonContentType() || req.ContentLength == null || req.ContentLength > (action == "import" ? 32L << 20 : 2L << 20))
+        if (!req.HasJsonContentType() || req.ContentLength == null || req.ContentLength > (action is "import" or "web-backup" ? 32L << 20 : 2L << 20))
         { ctx.Response.StatusCode = 413; return; }
         try
         {

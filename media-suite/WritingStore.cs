@@ -34,6 +34,7 @@ internal sealed class WritingJob
     public string Parent { get; set; }
     public string Phase { get; set; } = "planned";
     public string Request { get; set; }
+    public string WebsiteBackup { get; set; }
     public string Messages { get; set; }
     public string WindowPage { get; set; }
     public int WindowOffset { get; set; }
@@ -86,6 +87,9 @@ internal sealed class WritingState
     public double FrequencyPenalty { get; set; }
     public DateTimeOffset? PilotAt { get; set; }
     public string PilotResult { get; set; }
+    public bool WebsiteEnabled { get; set; }
+    public string WebsiteLink { get; set; }
+    public string WebsiteStory { get; set; }
 
     public WritingPage Page(string id) => string.IsNullOrEmpty(id) ? Pages[^1] :
         Pages.Find(p => p.Id == id) ?? throw new WritingConflict("This passage belongs to an earlier import. Reopen the current story.");
