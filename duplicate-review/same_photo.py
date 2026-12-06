@@ -11,9 +11,41 @@ from PIL import Image, ImageOps
 VERSION = "same-photo-1"
 
 
+def single_jpeg_with_stale_index(image):
+    """Some exported JPEGs still advertise a second picture that was stripped."""
+    if image.format != 'MPO' or image.n_frames != 2:
+        return False
+    entries = image.mpinfo.get(45058, ())
+    if len(entries) != 2 or entries[0].get('DataOffset') != 0:
+        return False
+    fp = image.fp
+    pos = fp.tell()
+    try:
+        size = fp.seek(0, 2)
+        if entries[0].get('Size', 0) < size:
+            return False
+        # Require one JPEG start and a complete end marker. Reject even an
+        # unindexed second picture. Keep reads bounded and restore Pillow's cursor.
+        fp.seek(0)
+        if fp.read(2) != b'\xff\xd8':
+            return False
+        tail = b''
+        while chunk := fp.read(65536):
+            if b'\xff\xd8' in tail + chunk:
+                return False
+            tail = (tail + chunk)[-2:]
+        return tail == b'\xff\xd9'
+    finally:
+        fp.seek(pos)
+
+
+def is_still(image):
+    return getattr(image, 'n_frames', 1) == 1 or single_jpeg_with_stale_index(image)
+
+
 def prepare(path):
     with Image.open(path) as original:
-        if getattr(original, 'n_frames', 1) != 1:
+        if not is_still(original):
             raise ValueError('Animated or multi-page image')
         profile = (original.info.get('icc_profile', b''),
                    repr([original.info.get(k) for k in ('gamma', 'srgb', 'chromaticity')]))

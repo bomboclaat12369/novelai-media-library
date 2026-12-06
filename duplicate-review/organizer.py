@@ -7,6 +7,8 @@ from pathlib import Path
 from urllib.parse import urlencode
 from types import SimpleNamespace
 import numpy as np
+from PIL import Image
+import same_photo
 import tracking
 import download_posts
 import organizer_auto_sets
@@ -18,6 +20,15 @@ import source_navigation
 from match_history import MatchHistory
 from bulk.sources import natural, original_name, original_order_key, original_sequence
 from engine import load_image, sha256, stat_key, linked
+
+
+@lru_cache(maxsize=4096)
+def recovered_jpeg(path,stamp,digest):
+    # Check only absent Library references, once per file version.
+    with Image.open(path) as image:
+        if not same_photo.single_jpeg_with_stale_index(image):return False
+        image.load()
+    return sha256(path)==digest and stat_key(path)==stamp
 
 
 @lru_cache(maxsize=1)
@@ -114,6 +125,7 @@ class Organizer:
         self.likely_reviews.clear()
         self.download_review_index = None
         self.bound=key;self.catalog=dict(cat);self.posts={};self.order_cache={}
+        self.recovered_refs=set()
         download_posts.current_library_paths(self.catalog,self.engine,intake.parent)
         download_posts.attach(self.catalog, intake, self.intake_stamps)
         download_posts.attach_versions(self.catalog, self.engine, intake.parent)
@@ -472,7 +484,8 @@ class Organizer:
 
     def summary(self, *, placement=None):
         with self.lock,self.bulk.lock:
-            self.bind(check_downloads=True);self.refresh_library_placement(force=True, snapshot=placement);state=self.state();state.pop('save_receipts',None);state['selection']=[i for i in state.get('selection',[]) if i in self.catalog and i not in self.discarded];sets=self.sets();assigned={i for g in sets.values() for i in g['members']}
+            self.bind(check_downloads=True);self.refresh_library_placement(force=True, snapshot=placement,recover=True)
+            state=self.state();state.pop('save_receipts',None);state['selection']=[i for i in state.get('selection',[]) if i in self.catalog and i not in self.discarded];sets=self.sets();assigned={i for g in sets.values() for i in g['members']}
             reference=state.get('suggestion_reference')
             if reference not in self.catalog or reference in self.discarded or self.catalog[reference].get('quarantine_only'):state['suggestion_reference']='';reference=None
             with self.db() as db:statuses=dict(db.execute('SELECT id,status FROM posts WHERE scope=?',(self.scope,)))
@@ -540,7 +553,33 @@ class Organizer:
         if len(self.order_cache)>100:self.order_cache.pop(next(iter(self.order_cache)))
         return result
 
-    def refresh_library_placement(self,force=False,*,snapshot=None,include_rapid=False,include_set_names=False):
+    def recover_library_jpegs(self,owner,catalog):
+        # Legacy scans omitted some stills. Restore only verified references in
+        # memory, leaving saved inventories, drafts and decisions intact.
+        groups=self.bulk.current.get('library_sets',{})
+        if not groups:return
+        for key in self.recovered_refs:self.catalog.pop(key,None)
+        self.recovered_refs.clear()
+        known={item.get('sha') for item in self.catalog.values()}
+        for row in catalog['files']:
+            digest=row.get('sha')
+            if not digest or digest in known or digest in self.catalog or row.get('character_id')!=owner:continue
+            memberships=[sid for sid in row.get('set_ids',[]) if sid in groups]
+            if not memberships or not row.get('path') or not row.get('id'):continue
+            path=Path(row['path'])
+            if path.suffix.lower() not in ('.jpeg','.jpg','.jpe'):continue
+            try:
+                if linked(path) or not path.is_file():continue
+                stamp=stat_key(path)
+                if not recovered_jpeg(path,stamp,digest):continue
+            except (OSError,ValueError,SyntaxError,Image.DecompressionBombError):
+                continue
+            source={'key':'library:'+row['id'],'kind':'library','label':'Media library','path':str(path),'quarantine':False}
+            self.catalog[digest]={'id':digest,'path':str(path),'stamp':stamp,'sha':digest,'sources':{source['key']:source},
+                                  'origins':[source],'copies':[],'reference':True,'existing_sets':memberships}
+            self.recovered_refs.add(digest)
+
+    def refresh_library_placement(self,force=False,*,snapshot=None,include_rapid=False,include_set_names=False,recover=False):
         # Live metadata also covers inventories saved before placement badges existed.
         # Cache across the many image() calls in one page/suggestions response.
         config=(self.bulk.current or {}).get('config',{})
@@ -601,6 +640,8 @@ class Organizer:
                           held_set_hashes=held_sets,set_names=set_names,digests_by_id=digests_by_id,
                           library_id=catalog.get('library_id'),instance=instance)
             if 'set_dates' in catalog:result['set_dates']=catalog['set_dates']
+            if recover and expected and config.get('character_id')==owner:
+                self.recover_library_jpegs(owner,catalog)
             name_version=(owner,catalog.get('library_id'),catalog.get('revision'))
             if prior.get('reserved_name_version')==name_version and name_version[2] is not None:
                 result.update(reserved_set_names=prior['reserved_set_names'],reserved_name_version=name_version)

@@ -1,8 +1,9 @@
 {
   "schema": 1,
-  "id": "library-compact-navigation-2.9.57",
+  "id": "workbench-recover-single-jpeg-2.0.103",
   "components": [
-    "standalone"
+    "workbench"
   ],
-  "publish": true
+  "publish": true,
+  "workbench_notes": "Workbench now recognizes single JPEG photos with a stale second-frame index. Opening a saved collection restores verified missing Library Set photos without a rescan. Genuine multi-image files remain excluded."
 }

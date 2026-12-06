@@ -26,7 +26,7 @@ import crop_match
 import same_photo
 from search_index import SearchIndexes
 
-VERSION = '2.0.102'
+VERSION = '2.0.103'
 ALGORITHM = 1
 QUARANTINE = '_Duplicate_Review_Quarantine'
 EXTENSIONS = {'.jpg', '.jpeg', '.jpe', '.jfif', '.png', '.webp', '.bmp', '.tif', '.tiff', '.avif', '.gif'}
@@ -71,7 +71,7 @@ def sha256(path, cancel=None):
 
 def load_image(path, size=1800):
     with Image.open(path) as original:
-        if getattr(original, 'n_frames', 1) > 1:
+        if not same_photo.is_still(original):
             raise ValueError('Animated or multi-page image: skipped')
         w, h = original.size
         orientation = original.getexif().get(274, 1)
@@ -90,7 +90,7 @@ def load_image(path, size=1800):
 def pixel_digest(path):
     """Full-resolution decoded pixels, never a thumbnail or similarity score."""
     with Image.open(path) as original:
-        if getattr(original, 'n_frames', 1) > 1:
+        if not same_photo.is_still(original):
             raise ValueError('Animated or multi-page image: skipped')
         image = ImageOps.exif_transpose(original)
         if image.mode in ('1', 'L', 'LA', 'P', 'RGB', 'RGBA'):
