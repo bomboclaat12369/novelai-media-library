@@ -551,6 +551,8 @@ def make_server(engine, port=0, token=None):
                     result=video_matches.start(organizer,body,runtime_helpers)
                 elif path == '/api/organizer/video-results':
                     result=video_matches.status(organizer,body)
+                elif path == '/api/organizer/video-more':
+                    result=video_matches.expand(organizer,body)
                 elif path == '/api/organizer/approve-video':
                     result=video_matches.prepare_approval(organizer,body,runtime_helpers)
                 elif path in ('/api/organizer/video-step','/api/organizer/video-frame'):

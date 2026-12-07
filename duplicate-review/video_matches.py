@@ -11,6 +11,7 @@ import subprocess
 import threading
 import time
 import uuid
+import zlib
 from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,9 +19,11 @@ from types import SimpleNamespace
 import numpy as np
 
 import tracking
+import video_outfits
 from engine import linked, sha256, stat_key
 
-RECIPE = 'video-set-v2'
+SAMPLE_RECIPE = 'video-set-v2'
+RECIPE = 'video-set-outfit-v3'
 MIN_SCORE = .62
 MAX_SAMPLES = 24
 
@@ -98,14 +101,33 @@ def center(matrix, mean):
     return ((x/np.maximum(norms,1e-8))*np.sqrt(np.array([.7,.2,.1],np.float32))[None,:,None]).reshape(len(matrix),-1)
 
 
-def rank(groups, ids, matrix, frames, index=None, post_ids=()):
-    """Find consistent shoot matches and preserve isolated strong moments."""
+def focused_scores(frames, matrix, index, focused=None):
     videos = np.stack([v for _,v in frames])
     if index is None:
-        scores = videos @ matrix.T
+        queries, gallery = videos, matrix
     else:
-        mean, centered = index
-        scores = center(videos,mean) @ centered.T
+        mean, gallery = index
+        queries = center(videos,mean)
+
+    def unit(x):
+        return x/np.maximum(np.linalg.norm(x,axis=1,keepdims=True),1e-8)
+
+    photos = unit(gallery[:,:768])
+    outfit = unit(queries[:,:768]) @ photos.T
+    context = unit(queries[:,768:1536]) @ unit(gallery[:,768:1536]).T
+    detail = outfit
+    if focused is not None:
+        # The stored full-frame features are weighted before centering.
+        crop = np.stack(focused)*np.sqrt(np.float32(.45))
+        if index is not None:
+            crop -= mean[:768]
+        detail = unit(crop) @ photos.T
+    return outfit,detail,.67*outfit+.28*detail+.05*context
+
+
+def rank(groups, ids, matrix, frames, index=None, post_ids=(), remaining=None, *, focused=None, colors=()):
+    """Prioritize clothing across the clip and rescue brief outfit changes."""
+    outfit,detail,scores = focused_scores(frames,matrix,index,focused)
     lookup = {key: n for n, key in enumerate(ids)}
     rows = []
     for group in groups:
@@ -113,38 +135,98 @@ def rank(groups, ids, matrix, frames, index=None, post_ids=()):
         if not cols:
             continue
         block = scores[:,cols]
+        clothes = outfit[:,cols]
         best = block.max(axis=1)
         peak = int(best.argmax())
         same_post = [i for i in group['members'] if i in post_ids and i in lookup]
         visual = best[peak] >= (.12 if index is not None else MIN_SCORE)
-        if not same_post and not visual:
+        score = .90*block.mean(axis=0).max() + .10*best[peak]
+        bonus,clue = video_outfits.color_adjustment(group,colors)
+        row = dict(target=group['id'], name=group['name'], score=round(float(score)+bonus,4),
+                   color_clue=clue,
+                   under_review=bool(group.get('under_review')), visual=bool(visual),
+                   source_photos=same_post[:3], library_id=group.get('library_id'))
+        rows.append((row,cols,float(clothes.mean(axis=0).max()),clothes.max(axis=1),best,detail[:,cols].max(axis=1)))
+    if not rows:
+        return []
+    rows.sort(key=lambda r:-r[0]['score'])
+    # Independent lists, no common top-N cut afterwards. A brief outfit
+    # change can win a frame even if it loses every whole-clip comparison.
+    lead = set(range(min(12,len(rows))))
+    clothing = set(sorted(range(len(rows)),key=lambda k:-rows[k][2])[:20])
+    color_hits = {k for k,r in enumerate(rows) if 'match' in r[0]['color_clue']}
+    color_hits = set(sorted(color_hits)[:8])
+    moments = {}
+    for column in (3,4,5):
+        peaks = np.stack([row[column] for row in rows])
+        winners = np.argsort(-peaks,axis=0,kind='stable')[:3]
+        for n in range(len(frames)):
+            for k in winners[:,n]:
+                if peaks[k,n] > .035:
+                    moments.setdefault(k,[]).append(n)
+
+    selected = []
+    for k,(row,cols,_,strength,best,closeup) in enumerate(rows):
+        suggested = bool(row['source_photos'] or k in moments or k in color_hits or
+                         ((k in lead or k in clothing) and strength.max()>.035))
+        if not suggested and remaining is None:
             continue
-        order = sorted(range(len(frames)), key=lambda n: -float(best[n]))
+        block = scores[:,cols]
+        peak = int(best.argmax())
+        order = list(np.argsort(-best,kind='stable'))
+        if k in moments:
+            # Always show the moment that brought this Set into the list.
+            order.insert(0,max(moments[k],key=lambda n:best[n]))
         evidence = []
         for n in order:
             seconds = frames[n][0]
             if (best[n] < max(.06,best[peak]-.18) and evidence) or any(abs(seconds-e['seconds']) < .5 for e in evidence):
                 continue
-            hits = [ids[cols[k]] for k in np.argsort(-block[n])[:3] if block[n,k] >= best[n]-.16]
-            evidence.append(dict(seconds=seconds, photos=hits, similarity=round(float(best[n]), 4)))
-            if len(evidence) == 4:
+            hits = [ids[cols[j]] for j in np.argsort(-block[n])[:3] if block[n,j] >= best[n]-.16]
+            evidence.append(dict(seconds=seconds, photos=hits, similarity=round(float(best[n]),4)))
+            if len(evidence)==4:
                 break
-        score = .90*block.mean(axis=0).max() + .10*best[peak]
-        rows.append(dict(target=group['id'], name=group['name'], score=round(float(score), 4),
-                         evidence=evidence, under_review=bool(group.get('under_review')),
-                         visual=bool(visual), source_photos=same_post[:3], library_id=group.get('library_id')))
-    rows.sort(key=lambda r: (not r['visual'], -r['score']))
-    # Keep the top visual matches even when a mixed post suggests another Set.
-    selected = rows[:3]
-    if rows:
-        peak = max(rows,key=lambda r:r['evidence'][0]['similarity'])
-        if peak not in selected and peak['evidence'][0]['similarity'] >= .25:
-            selected.append(peak)
-    for row in rows:
-        if row['source_photos'] and row not in selected:
+        row['evidence'] = evidence
+        row['reason'] = ('Shared post' if row['source_photos'] else
+                         'Outfit across the clip' if k in lead and k in clothing else
+                         'Outfit at this moment' if k in moments else
+                         'Possible outfit' if k in clothing else 'Visual similarity')
+        if not suggested:
+            remaining.append(row)
+        else:
             selected.append(row)
-            break
+    # Keep a source clue and the best outfit-only candidate on the first page.
+    best_outfit = max(rows,key=lambda r:r[2])[0]
+    for priority in (best_outfit,next((r for r in selected if r['source_photos']),None)):
+        if priority in selected[4:]:
+            selected.remove(priority)
+            selected.insert(3,priority)
     return selected
+
+
+def compare(groups, ids, matrix, frames, index, post_ids=(), *, manual=False, focused=None, colors=()):
+    remaining = []
+    choices = rank(groups, ids, matrix, frames, index, post_ids, remaining,focused=focused,colors=colors)
+    if manual:
+        for group in choices+remaining:
+            group['manual'] = True
+    # Only send the wider list for the video being inspected.
+    more = zlib.compress(json.dumps(remaining,separators=(',',':')).encode(),1) if remaining else None
+    return choices, more
+
+
+def alternatives(result, manual):
+    packed = result.get('manual_more' if manual else 'more')
+    return json.loads(zlib.decompress(packed)) if packed else []
+
+
+def expand(org, body):
+    with org.lock:
+        scan = current(org,body)
+        result = scan['results'].get(body.get('id'))
+        if not result or body.get('token')!=scan['token']:
+            raise ValueError('Reopen video matching.')
+        return {'choices':alternatives(result,body.get('manual') is True)}
 
 
 def new_encoder(org, base, model_root):
@@ -174,7 +256,7 @@ def embedding(encoder, source):
 
 
 def cache_key(path, stamp, recipe):
-    return hashlib.sha256(json.dumps([RECIPE, recipe, str(path), stamp]).encode()).hexdigest()
+    return hashlib.sha256(json.dumps([SAMPLE_RECIPE, recipe, str(path), stamp]).encode()).hexdigest()
 
 
 def scan_clip(org, db, tool, path, stamp, encode):
@@ -206,6 +288,89 @@ def scan_clip(org, db, tool, path, stamp, encode):
     return key, frames, False
 
 
+def available_singles(org, groups, library_only):
+    placed = {i for g in groups.values() for i in g['members']}
+    placement = org.library_placement or {}
+    blocked = set(placement.get('held_hashes',())) | set(placement.get('set_ids_by_sha',{}))
+    queued = {r['id'] for r in org.individual_imports()
+              if r.get('options',{}).get('destination') in ('review','purgatory')}
+    main = placement.get('main') or {}
+    return [i for i,r in org.catalog.items() if i not in placed and i not in queued
+            and i not in org.discarded and not r.get('existing_sets') and not r.get('quarantine_only')
+            and r.get('media_type','image')=='image' and not org.hashes(i).intersection(blocked)
+            and (not library_only or main.get(r['sha']))]
+
+
+def photo_index(ids, known):
+    if not ids:
+        return None
+    matrix = np.stack([known[i] for i in ids])
+    mean = matrix.mean(axis=0)
+    return matrix, (mean,center(matrix,mean)) if len(ids)>=12 else None
+
+
+def individual_choices(ids, data, frames, focused, post_ids, manual, details=None, colors=()):
+    if not ids:
+        return []
+    outfit, detail, scores = focused_scores(frames,*data,focused)
+    clues = {}
+    signals = [outfit,detail]
+    if details:
+        crops, hues = details
+        mean = crops.mean(axis=0) if len(ids)>=12 else 0.
+        def unit(x):
+            return x/np.maximum(np.linalg.norm(x,axis=1,keepdims=True),1e-8)
+        close = unit(np.stack(focused)-mean) @ unit(crops-mean).T
+        scores = .7*scores+.3*close
+        signals.append(close)
+        for j,palette in enumerate(hues):
+            bonus,clue = video_outfits.color_adjustment({'name':'','colors':palette},colors)
+            scores[:,j] += bonus*.7
+            clues[j]=clue
+    scores_overall = .6*scores.mean(axis=0)+.4*scores.max(axis=0)
+    keep = set(np.argsort(-scores_overall)[:24])
+    for signal in signals:
+        keep.update(np.argsort(-signal,axis=1)[:,:2].ravel())
+    keep.update(j for j,i in enumerate(ids) if i in post_ids)
+    choices = []
+    for j in sorted(keep,key=lambda j:(-float(scores_overall[j]),j)):
+        ident = ids[j]
+        if scores[:,j].max()<=.035 and ident not in post_ids:
+            continue
+        evidence=[]
+        for n in np.argsort(-scores[:,j]):
+            t=frames[n][0]
+            if all(abs(t-e['seconds'])>=.5 for e in evidence):
+                evidence.append(dict(seconds=t,photos=[ident],similarity=round(float(scores[n,j]),4)))
+            if len(evidence)==4:
+                break
+        choices.append(dict(target='photo:'+ident,photo=ident,manual=manual,name='Individual photo',
+                            evidence=evidence,source_photos=[ident] if ident in post_ids else [],
+                            reason='Shared post' if ident in post_ids else 'Outfit similarity',
+                            color_clue=clues.get(j,''),visual=True,under_review=False))
+    return choices
+
+
+def outfit_details(db, key, frames, encoder, detector, org, picked=None):
+    votes,features=[],[]
+    for t,_ in frames:
+        check(org)
+        tag = key+('-pose' if detector.worker else '-center')+'-v1'
+        row = db.execute('SELECT colors,vector FROM clothing WHERE clip=? AND seconds=?',(tag,t)).fetchone()
+        if row:
+            colors,detail = json.loads(row[0]),np.frombuffer(row[1],dtype=np.float32)
+        else:
+            jpeg = picked if picked is not None else db.execute(
+                'SELECT image FROM samples WHERE clip=? AND seconds=?',(key,t)).fetchone()[0]
+            colors,crop = detector.analyze(jpeg)
+            detail = encoder(crop)
+            with db:
+                db.execute('INSERT OR REPLACE INTO clothing VALUES (?,?,?,?)',(tag,t,json.dumps(colors),detail.tobytes()))
+        votes.append(colors)
+        features.append(detail)
+    return features,video_outfits.summarize(votes)
+
+
 def start(org, body, helpers):
     with org.lock, org.bulk.lock:
         org.bind()
@@ -230,18 +395,37 @@ def start(org, body, helpers):
                 src = source_of(str(path),move=org.engine.source_move)
                 item = {'sources':{src['key']:src}}
             sources[i] = post_keys(dict(item,path=str(path)))
-        groups = [dict(g, members=photos(org,g)) for g in org.sets().values()]
+        library_only = body.get('library_only') is True
+        if library_only and not all(i in getattr(org,'library_videos',{}) for i in clips):
+            raise ValueError('Refresh the Library video list.')
+        org.refresh_library_placement(force=True,include_rapid=True,include_set_names=True)
+        placement = org.library_placement or {}
+        if library_only and placement.get('main') is None:
+            raise ValueError('Reconnect Media Library to check this collection.')
+        all_groups = org.sets()
+        live = placement.get('set_ids_by_sha',{})
+        groups = [dict(g, members=[i for i in photos(org,g) if not library_only or
+                       g.get('library_id') in live.get(org.catalog[i]['sha'],())])
+                  for g in all_groups.values() if not g.get('in_purgatory') and not g.get('library_review_id')
+                  and (not library_only or g.get('library_id'))]
+        singles = available_singles(org,all_groups,library_only)
         items = {i: org.catalog[i] for g in groups for i in g['members']}
+        items.update({i:org.catalog[i] for i in singles})
         if not items:
-            raise ValueError('This collection needs a Set with at least one available photo.')
+            raise ValueError('No eligible photos. Refresh this collection’s inventory first.')
         known = {i: org.vector_by_id[i] for i in items if i in org.vector_by_id}
         model_root = Path(org.bulk.current.get('model_root') or org.engine.state_dir/'bulk-models')
+        outside = 0
+        if library_only:
+            eligible = {sha for sha,main in placement['main'].items() if main or sha in live}
+            eligible.difference_update(placement.get('held_hashes',()))
+            outside = len(eligible-{r['sha'] for r in org.catalog.values()})
         scan = dict(token=uuid.uuid4().hex, scope=org.scope, job=org.bound[0], results={}, clips=clips,
                     phase='Preparing Set photos', running=True, total=len(clips), reused=0,
-                    photos=len(items), missing=0, samples=0)
+                    photos=len(items), missing=outside, samples=0, library_only=library_only)
         # A hand-picked comparison must not throw away a completed batch.
         prior = getattr(org,'video_scan',None)
-        if len(clips)==1 and prior and prior['scope']==org.scope and prior['job']==org.bound[0]:
+        if len(clips)==1 and prior and prior.get('library_only')==library_only and prior['scope']==org.scope and prior['job']==org.bound[0]:
             for key,row in prior['results'].items():
                 if key not in clips and prior['clips'][key]==org.video_files.get(key):
                     scan['results'][key] = row
@@ -252,12 +436,12 @@ def start(org, body, helpers):
         org.video_scan = scan
         org.cancel.clear()
         org.job = dict(phase=scan['phase'], running=True, done=0, total=len(clips), issues=[], eta_seconds=None)
-        org.thread = threading.Thread(target=run, args=(org,scan,helpers,model_root,groups,items,known,sources), daemon=True)
+        org.thread = threading.Thread(target=run, args=(org,scan,helpers,model_root,groups,items,known,sources,singles), daemon=True)
         org.thread.start()
         return status(org,body)
 
 
-def run(org, scan, helpers, model_root, groups, items, known, sources):
+def run(org, scan, helpers, model_root, groups, items, known, sources, singles):
     def update(phase, **fields):
         with org.lock:
             scan.update(phase=phase, **fields)
@@ -270,13 +454,31 @@ def run(org, scan, helpers, model_root, groups, items, known, sources):
             encoder = new_encoder(org, org.model(), model_root)
         return embedding(encoder,source)
 
+    def crop_feature(source):
+        nonlocal encoder
+        if encoder is None:
+            encoder = new_encoder(org,org.model(),model_root)
+        return encoder._encode(source)
+
+    detector = None
     todo = []
     try:
         tool = helpers()['local_video_tool'](org.engine.state_dir/'video-tools')
+        # Cached vectors alone do not mean a photo is still available to inspect.
+        for ident in list(known):
+            check(org)
+            item = items[ident]
+            path = Path(item['path'])
+            try:
+                if not linked(path) and stat_key(path)==item['stamp']:
+                    continue
+            except OSError:
+                pass
+            del known[ident]
         todo = [i for i in items if i not in known]
         for index, ident in enumerate(todo):
             check(org)
-            update(f'Analyzing Set photos · {index+1} of {len(todo)}')
+            update(f'Analyzing photos · {index+1} of {len(todo)}')
             item = items[ident]
             try:
                 path = Path(item['path'])
@@ -296,17 +498,37 @@ def run(org, scan, helpers, model_root, groups, items, known, sources):
                     raise
                 update(scan['phase'], missing=scan['missing']+1)
         if not known:
-            raise ValueError('No Set photos could be analyzed. Check the saved inventory.')
-        ids = list(known)
-        matrix = np.stack(list(known.values()))
-        mean = matrix.mean(axis=0)
-        index_data = (mean,center(matrix,mean)) if len(ids)>=12 else None
+            raise ValueError('No photos could be analyzed. Refresh the saved inventory.')
+        singles = [i for i in singles if i in known]
+        single_index = photo_index(singles,known)
+        ids = list(dict.fromkeys(i for g in groups for i in g['members'] if i in known))
+        checked = sum(any(i in known for i in group['members']) for group in groups)
+        matrix,index_data = photo_index(ids,known) or (None,None)
         by_post = {}
-        for i in ids:
+        for i in known:
             for post in post_keys(items[i]):
                 by_post.setdefault(post,set()).add(i)
+        detector = video_outfits.Clothing(helpers())
         with closing(sqlite3.connect(org.engine.state_dir/'video-samples.sqlite3')) as db:
+            db.execute('CREATE TABLE IF NOT EXISTS clothing(clip TEXT,seconds REAL,colors TEXT,vector BLOB,PRIMARY KEY(clip,seconds))')
             db.execute('CREATE TABLE IF NOT EXISTS samples(clip TEXT,seconds REAL,vector BLOB,image BLOB,PRIMARY KEY(clip,seconds))')
+            details = None
+            if singles and scan['library_only']:
+                crops,hues=[],[]
+                for j,i in enumerate(singles):
+                    check(org)
+                    update(f'Checking individual outfits · {j+1} of {len(singles)}')
+                    try:
+                        vectors,votes=outfit_details(db,'photo-'+org.recipe+items[i]['sha'],[(0,None)],
+                                                   crop_feature,detector,org,picked=Path(items[i]['path']))
+                        crops.append(vectors[0])
+                        hues.append([color for color,strength in votes if strength>=.55])
+                    except InterruptedError:
+                        raise
+                    except (ValueError,OSError):
+                        crops.append(known[i][:768]/np.sqrt(np.float32(.45)))
+                        hues.append([])
+                details=(np.stack(crops),hues)
             for index, (ident,path) in enumerate(scan['clips'].items()):
                 if ident in scan['results']:
                     continue
@@ -318,8 +540,12 @@ def run(org, scan, helpers, model_root, groups, items, known, sources):
                     stamp = stat_key(path)
                     key, frames, reused = scan_clip(org,db,tool,path,stamp,encode)
                     post_ids = {i for post in sources[ident] for i in by_post.get(post,()) if len(by_post.get(post,()))<=40}
-                    choices = rank(groups,ids,matrix,frames,index_data,post_ids)
-                    result = dict(id=ident, stamp=stamp, key=key, choices=choices, sampled=len(frames))
+                    focused,colors = outfit_details(db,key,frames,crop_feature,detector,org)
+                    choices, more = compare(groups,ids,matrix,frames,index_data,post_ids,focused=focused,colors=colors) if ids else ([],None)
+                    choices.extend(individual_choices(singles,single_index,frames,focused,post_ids,False,details,colors))
+                    result = dict(id=ident, stamp=stamp, key=key, choices=choices, sampled=len(frames),
+                                  singles=len(singles),colors=colors,
+                                  checked=checked, skipped=len(groups)-checked, missing=scan['missing'], more=more)
                     if scan['at'] is not None:
                         check(org)
                         try:
@@ -330,9 +556,11 @@ def run(org, scan, helpers, model_root, groups, items, known, sources):
                                 _,vector = encode(io.BytesIO(picked['image']))
                             if stat_key(path)!=stamp:
                                 raise ValueError('The video changed. Scan again.')
-                            extra = rank(groups,ids,matrix,[(t,vector)],index_data)
-                            for group in extra:
-                                group['manual'] = True
+                            one=[(t,vector)]
+                            detail,palette = outfit_details(db,key+'-manual',one,crop_feature,detector,org,picked['image'])
+                            extra,result['manual_more'] = compare(groups,ids,matrix,one,index_data,manual=True,focused=detail,colors=palette) if ids else ([],None)
+                            extra.extend(individual_choices(singles,single_index,one,detail,(),True,details,palette))
+                            result['manual_colors']=palette
                             result.update(picked=t,choices=extra+choices,manual_key=key+'-manual')
                             with db:
                                 db.execute('DELETE FROM samples WHERE clip=?',(result['manual_key'],))
@@ -356,6 +584,8 @@ def run(org, scan, helpers, model_root, groups, items, known, sources):
     except Exception as exc:
         update('Scan stopped · '+str(exc))
     finally:
+        if detector:
+            detector.close()
         with org.lock, org.bulk.lock:
             scan['running'] = org.job['running'] = False
             org.job['done'] = len(scan['results'])
@@ -379,8 +609,8 @@ def status(org,body):
         scan = current(org,body)
         start_at = max(0,int(body.get('offset',0)))
         rows = list(scan['results'].values())
-        return {k:scan[k] for k in ('token','total','running','phase','reused','photos','missing','samples')} | {
-            'done':len(rows),'rows':[{k:v for k,v in r.items() if k not in ('stamp','key','manual_key')} for r in rows[start_at:start_at+100]]}
+        return {k:scan[k] for k in ('token','total','running','phase','reused','photos','missing','samples','library_only')} | {
+            'done':len(rows),'rows':[{k:v for k,v in r.items() if k not in ('stamp','key','manual_key','more','manual_more')} for r in rows[start_at:start_at+16]]}
 
 
 def evidence(org, body):
@@ -393,6 +623,8 @@ def evidence(org, body):
         raise ValueError('Video changed. Scan it again.')
     manual = body.get('manual') in (True,'1')
     choice = next((g for g in result['choices'] if g['target']==body.get('target') and bool(g.get('manual'))==manual),None)
+    if not choice:
+        choice = next((g for g in alternatives(result,manual) if g['target']==body.get('target')),None)
     sample = next((e for e in choice['evidence'] if e['seconds']==float(body.get('seconds',-1))),None) if choice else None
     if not sample or body.get('token') != scan['token']:
         raise ValueError('Choose a suggested timestamp.')
@@ -443,23 +675,15 @@ def add_library(org, rows, assigned, references):
         org.library_videos = library_videos(org)
     except (OSError, ValueError, KeyError, TypeError):
         return 'Could not check Library videos. Source videos are still available.'
-    known = {}
-    for row in rows:
-        path = str(org.video_files[row['id']])
-        record = references.get(path) or org.intake_videos.get(path)
-        try:
-            if record and record.get('sha') and record.get('stamp') == stat_key(Path(path)):
-                known[record['sha']] = row
-        except OSError:
-            continue
+    # Library originals must stay selectable even when a download has the same hash.
+    known = {entry['digest'] for entry in org.library_videos.values()}
+    rows[:] = [row for row in rows if
+               (references.get(str(org.video_files[row['id']])) or
+                org.intake_videos.get(str(org.video_files[row['id']]),{})).get('sha') not in known]
     for key, entry in org.library_videos.items():
         path = entry['path']
-        if entry['digest'] in known:
-            row = known[entry['digest']]
-            row['assigned'] |= entry['assigned']
-            continue
         if path in org.video_files.values():
-            continue
+            rows[:] = [row for row in rows if org.video_files[row['id']]!=path]
         org.video_files[key] = path
         record = references.get(str(path),{})
         rows.append(dict(id=key, name=entry['name'], source='Media Library', library=True,
@@ -496,20 +720,43 @@ def prepare_approval(org, body, helpers):
     with org.lock, org.bulk.lock:
         org.check_collection_idle(body)
         evidence(org,body)
+        if choice.get('photo'):
+            org.refresh_library_placement(force=True,include_rapid=True,include_set_names=True)
+            if org.bulk.current.get('config',{}).get('library_instance') and (org.library_placement or {}).get('main') is None:
+                raise ValueError('Reconnect the Library to verify the photos before saving.')
         return org.mutate('approve-video',body,video_record=record)
 
 
 def approve(org,db,state,body,record):
     if not record:
         raise ValueError('Review the suggested video first.')
-    _, choice, frame, path = evidence(org,body)
+    result, choice, frame, path = evidence(org,body)
     groups = org.sets(include_discarded=True)
     target = choice['target']
     group = groups.get(target)
-    if (not group or group['name'] != choice['name'] or group.get('library_id')!=choice['library_id']
+    picked = frame['photos']
+    if choice.get('photo'):
+        import organizer_likely_sets as names
+        from organizer import title_case_label,set_name_colors
+        picked = body.get('photos')
+        offered = {g['photo'] for g in result['choices'] if g.get('photo')}
+        if (not isinstance(picked,list) or not all(isinstance(i,str) for i in picked)
+                or choice['photo'] not in picked or len(set(picked))!=len(picked)
+                or not set(picked)<=offered):
+            raise ValueError('Check the individual photos for this new Set.')
+        if not set(picked)<=set(available_singles(org,groups,org.video_scan['library_only'])):
+            raise ValueError('A selected photo is no longer available. Scan this video again.')
+        reserved=names.occupied_names(org,groups)
+        name=title_case_label(str(body.get('name') or '').strip()[:250]) or names.new_name(reserved)
+        if name.casefold() in reserved:
+            name=names.numbered_name(name,reserved)
+        target=uuid.uuid4().hex
+        group=dict(id=target,name=name,members=list(picked),colors=set_name_colors(name),favorite=False,
+                   categories=[],library_id=None,created=time.time())
+    elif (not group or group['name'] != choice['name'] or group.get('library_id')!=choice['library_id']
             or not set(frame['photos']).issubset(photos(org,group))):
         raise ValueError('The matching Set changed. Run the scan again.')
-    for ident in frame['photos']:
+    for ident in picked:
         photo = org.catalog[ident]
         if stat_key(Path(photo['path'])) != photo['stamp']:
             raise ValueError('A matching photo changed. Refresh the inventory.')
@@ -536,7 +783,7 @@ def approve(org,db,state,body,record):
     tracking.journal().event(db,'decision.video_set_match',org.scope,dict(
         video_sha=record['sha'], target=target, library_id=group.get('library_id'), recipe=RECIPE,
         model=org.recipe, reference_seconds=record['frame_seconds'], evidence=frame,manual_timestamp=bool(choice.get('manual')),
-        source_photos=choice['source_photos'], matched_hashes=[org.catalog[i]['sha'] for i in frame['photos']]))
+        source_photos=choice['source_photos'], matched_hashes=[org.catalog[i]['sha'] for i in picked]))
 
 
 def undo(org,db,action):

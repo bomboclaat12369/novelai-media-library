@@ -23,6 +23,11 @@ async function openVideoQueue(){
  .video-match .vm-visual>img,.video-match video{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
  .video-match .vm-row{display:flex;gap:7px;align-items:center;flex-wrap:wrap}
  .video-match .vm-muted{color:#acb9c9;font-size:13px;overflow-wrap:anywhere}
+ .video-match .vm-results{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:5px}
+ .video-match .vm-results button{min-width:0;padding:3px;display:grid;gap:4px}
+ .video-match .vm-results img{width:100%;height:clamp(60px,10vh,132px);object-fit:contain;background:#090d12}
+ .video-match .vm-results span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12px}
+ .video-match .vm-muted.vm-error{color:#ffba94}
  .video-match .vm-title{font-size:16px;font-weight:650;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
  .video-match .vm-thumbs{display:flex;gap:7px;min-height:0}
  .video-match .vm-thumbs button{display:grid;justify-items:center;padding:4px;gap:4px;flex:1;max-width:145px;min-width:0}
@@ -42,9 +47,13 @@ async function openVideoQueue(){
  const times=el('div',undefined,'vm-thumbs'),details=el('div',undefined,'vm-row'),manual=el('div',undefined,'vm-row');
  const marker=el('strong',undefined,'vm-time'),meter=el('progress'),count=el('strong');
  const found=new Map();
+ const scope=el('select');scope.setAttribute('aria-label','Matching source');
+ scope.append(new Option('Media Library only','library'),new Option('Library + Workbench','both'));
+ const libraryOnly=()=>scope.value==='library';
+ const inScope=i=>!libraryOnly()||i.library;
  let items=[],chosen=null,choice=null,frame=null,scan=null,timer,working=false,epoch=0;
  const fmt=t=>Math.floor(t/60)+':'+(t%60).toFixed(2).padStart(5,'0');
- const visible=()=>items.filter(i=>(all.checked||!i.assigned)&&(!only.checked||found.get(i.id)?.choices.length));
+ const visible=()=>items.filter(i=>inScope(i)&&(all.checked||!i.assigned)&&(!only.checked||found.get(i.id)?.choices.length));
  const itemBody=()=>({...context,id:chosen.id});
  const suggest=()=>({...itemBody(),token:scan.token,target:choice.target,seconds:frame.seconds,manual:!!choice.manual});
  const say=(s,error=false)=>{notice.textContent=s;notice.className=error?'vm-fill vm-error':'vm-fill vm-muted'};
@@ -53,7 +62,7 @@ async function openVideoQueue(){
   working=true;controls();
   try{await fn()}catch(e){say(e.message,true)}finally{working=false;controls()}
  }
- const run=button('Scan unassigned videos',()=>perform(()=>start(items.filter(x=>!x.assigned))),'primary');
+ const run=button('Scan unassigned videos',()=>perform(()=>start(items.filter(x=>inScope(x)&&!x.assigned))),'primary');
  const one=button('Scan this video',()=>perform(()=>start([chosen])));
  const pause=button('Pause scan',()=>perform(async()=>{await api('pause',{});say('Pausing after the current frame…')}));
  const close=button('Close',()=>dialog.close());
@@ -65,9 +74,10 @@ async function openVideoQueue(){
  const hold=button('Add and hold for review',()=>perform(()=>save(true)));
  function controls(){
   const running=!!scan?.running;
-  run.disabled=working||!items.some(i=>!i.assigned);run.hidden=running;pause.hidden=!running;pause.disabled=working;
+  scope.disabled=working||running;
+  run.disabled=working||!items.some(i=>inScope(i)&&!i.assigned);run.hidden=running;pause.hidden=!running;pause.disabled=working;
   one.disabled=working||running||!chosen;next.disabled=working||visible().length<2;
-  approve.disabled=hold.disabled=working||running||!frame||!!chosen?.assigned;
+  approve.disabled=hold.disabled=working||running||!frame||!!chosen?.assigned||!!(choice?.photo&&!selection().size);
   hold.hidden=!!choice?.under_review;undo.hidden=!data.state.undo?.video_match;undo.disabled=working||running;
   for(const b of manual.children)b.disabled=working||running||!chosen;
   all.disabled=only.disabled=working;
@@ -91,6 +101,7 @@ async function openVideoQueue(){
   const rows=visible();select(rows[(rows.indexOf(chosen)+1)%rows.length]);
  }
  function select(item){
+  browseAll=false;
   chosen=item||null;video.pause();video.removeAttribute('src');video.onloadedmetadata=null;
   if(item){
    video.src='/api/organizer/video-file?'+new URLSearchParams({id:item.id,token:TOKEN});
@@ -119,42 +130,104 @@ async function openVideoQueue(){
   showPlayer();if(frame)video.currentTime=frame.seconds;
   video.play().catch(()=>say('This browser cannot play this format. You can still inspect its matched frames.',true));
  });
+ const checked=new Map(),draftNames=new Map();
+ const selection=()=>{
+  if(!checked.has(chosen.id))checked.set(chosen.id,new Set());
+  return checked.get(chosen.id);
+ };
+ let browseAll=false;
+ function moreSets(result,manualMode){
+  return perform(async()=>{
+   const key=manualMode?'moreManual':'more';
+   if(!result[key])result[key]=(await api('video-more',{...itemBody(),token:scan.token,manual:manualMode})).choices;
+   browseAll=true;
+   renderMatches(result[key][0]||result.choices.find(g=>!g.photo&&!!g.manual===manualMode));
+  });
+ }
  function showPhotos(){
   const tabs=el('div',undefined,'vm-row'),main=el('div',undefined,'vm-visual'),photo=el('img'),strip=el('div',undefined,'vm-thumbs');
   const result=found.get(chosen.id),switcher=el('div',undefined,'vm-row');
   if(result.picked!=null){
    for(const mode of [true,false]){
-    const first=result.choices.find(g=>!!g.manual===mode);
-    const b=button(mode?'Your frame · '+fmt(result.picked):'Automatic',()=>{if(!working)renderMatches(first)});
+    const first=result.choices.find(g=>!!g.manual===mode&&!!g.photo===!!choice.photo)||result.choices.find(g=>!!g.manual===mode);
+    const b=button(mode?'Your frame · '+fmt(result.picked):'Automatic',()=>{if(!working){browseAll=false;renderMatches(first)}});
     b.disabled=!first;b.setAttribute('aria-pressed',String(!!choice.manual===mode));switcher.append(b);
    }
    if(!result.choices.some(g=>g.manual))switcher.append(el('small','No close match at your time. Showing automatic matches.'));
   }else if(result.manual_error)switcher.append(el('small',result.manual_error,'vm-error'));
   else switcher.hidden=true;
-  for(const g of result.choices.filter(g=>!!g.manual===!!choice.manual)){
-   const b=button(g.name+(g.visual?'':' · Post only'),()=>{if(!working)renderMatches(g)});
-   b.setAttribute('aria-pressed',String(choice===g));tabs.append(b);
+  const manualMode=!!choice.manual, single=!!choice.photo;
+  const base=result.choices.filter(g=>!!g.manual===manualMode);
+  const sets=base.filter(g=>!g.photo),photos=base.filter(g=>g.photo);
+  const modes=el('div',undefined,'vm-row');
+  for(const [label,group,active] of [['Suggested Sets',sets,!single&&!browseAll],['Individual photos',photos,single]]){
+   const b=button(label+' ('+group.length+')',()=>{if(!working){browseAll=false;renderMatches(group[0])}});
+   b.setAttribute('aria-pressed',String(active));b.disabled=!group.length;modes.append(b);
+  }
+  if(result.checked>sets.length){
+   const b=button('All '+result.checked+' Sets',()=>moreSets(result,manualMode));
+   b.setAttribute('aria-pressed',String(browseAll));modes.append(b);
+  }
+  const rows=single?photos:browseAll?[...sets,...result[manualMode?'moreManual':'more']]:sets;
+  const pos=rows.indexOf(choice),start=Math.floor(pos/6)*6;
+  const back=button('←',()=>{if(!working)renderMatches(rows[start-6])});
+  const forward=button('→',()=>{if(!working)renderMatches(rows[start+6])});
+  back.disabled=start===0;forward.disabled=start+6>=rows.length;
+  back.title='Previous six';forward.title='Next six';
+  back.setAttribute('aria-label',back.title);forward.setAttribute('aria-label',forward.title);
+  const pages=el('div',undefined,'vm-row');
+  pages.append(back,el('small',(start+1)+'–'+Math.min(start+6,rows.length)+' of '+rows.length),forward);
+  const select=el('select');select.setAttribute('aria-label',single?'Choose individual photo':'Choose Set');
+  rows.forEach((g,i)=>select.append(new Option((i+1)+' · '+(g.photo?'Individual photo':g.name),String(i),false,g===choice)));
+  select.onchange=()=>{if(!working)renderMatches(rows[Number(select.value)])};
+  select.className='vm-fill';pages.append(select);
+  const rail=el('div',undefined,'vm-results');
+  for(const g of rows.slice(start,start+6)){
+   const b=button('',()=>{if(!working)renderMatches(g)}),img=el('img');
+   img.src=imageURL(g.evidence[0].photos[0],320,context);img.alt='';
+   const label=g.photo?(selection().has(g.photo)?'✓ Selected':'Photo '+(rows.indexOf(g)+1)):g.name;
+   b.append(img,el('span',label));b.title=label;b.setAttribute('aria-pressed',String(choice===g));rail.append(b);
   }
   main.append(photo);
   function viewPhoto(i){
-   photo.src=imageURL(i,1500,context);photo.alt=choice.name+' · Set photo';
+   photo.src=imageURL(i,1500,context);photo.alt=single?'Individual photo':choice.name+' · Set photo';
    for(const b of strip.children)b.setAttribute('aria-pressed',String(b.dataset.photo===i));
   }
   for(const id of frame.photos){
    const img=el('img'),b=button('',()=>viewPhoto(id));img.src=imageURL(id,360,context);img.alt='Compare Set photo';
    b.dataset.photo=id;b.append(img);strip.append(b);
   }
-  viewPhoto(frame.photos[0]);
-  right.replaceChildren(el('div','Suggested Sets','vm-title'),switcher,tabs,main,strip,
-   el('div',choice.name+' · '+(choice.under_review?'Under review':choice.library_id?'Library Set':'Workbench draft')+
-    (!choice.visual?' · Shared post, weak visual match':choice.source_photos.length?' · Shared post':'') ,'vm-muted'));
-  approve.textContent=choice.under_review?'Add to Set under review':'Add video to Set';
+  viewPhoto(frame.photos[0]);strip.hidden=frame.photos.length<2;
+  const colors=(manualMode?result.manual_colors:result.colors)||[];
+  const coverage=el('div',[result.sampled+' frames',result.checked+' Sets checked',result.singles+' individual photos',
+    colors.length?'Possible colors: '+colors.map(x=>x[0]).join(', '):'',
+    result.skipped?result.skipped+' Sets unavailable':'',result.missing?result.missing+' photos unavailable':''].filter(Boolean).join(' · '),
+    result.skipped||result.missing?'vm-muted vm-error':'vm-muted');
+  if(single){
+   const pick=el('input'),label=el('label'),nameBox=el('input');
+   pick.type='checkbox';pick.checked=selection().has(choice.photo);
+   pick.onchange=()=>{if(pick.checked)selection().add(choice.photo);else selection().delete(choice.photo);showPhotos();controls()};
+   label.append(pick,' Include photo ('+selection().size+' checked)');
+   nameBox.type='text';nameBox.maxLength=250;nameBox.className='vm-fill';nameBox.placeholder='New Set name (optional)';
+   nameBox.setAttribute('aria-label','New Set name');nameBox.value=draftNames.get(chosen.id)||'';
+   nameBox.oninput=()=>draftNames.set(chosen.id,nameBox.value);
+   tabs.append(label,nameBox);
+   if(choice.color_clue)tabs.append(el('small',choice.color_clue,'vm-muted'));
+  }else{
+   tabs.append(el('div',[choice.name,choice.under_review?'Under review':choice.library_id?'Library Set':'Workbench draft',
+    choice.reason,choice.color_clue,!choice.visual?'Weak visual evidence':''].filter(Boolean).join(' · '),'vm-muted'));
+  }
+  right.replaceChildren(modes,switcher,coverage,pages,rail,main,strip,tabs);
+  approve.textContent=single?'Create Set with video':choice.under_review?'Add to Set under review':'Add video to Set';
+  hold.textContent=single?'Create and hold for review':'Add and hold for review';
  }
  function renderMatches(selected){
   const r=found.get(chosen?.id);choice=selected||r?.choices[0];frame=null;times.replaceChildren();marker.textContent='';
   showPlayer();video.pause();
+  approve.textContent='Add video to Set';hold.textContent='Add and hold for review';
   if(!choice){
    right.replaceChildren(el('p',!chosen?'Choose a video from the list.':r?.error||r?.manual_error|| (r?'No close match. Pause at another scene and choose Match this frame.':scan?.running?'Comparing frames with Set photos…':'Scan this video or the full queue. Workbench picks the timestamps automatically. To check a specific moment, pause there and choose Match this frame.'),'vm-empty'));
+   if(r?.checked)right.append(button('All '+r.checked+' Sets',()=>moreSets(r,false)));
   }else{
    for(const e of choice.evidence){
     const img=el('img'),b=button('',()=>{if(!working)chooseTime(e)});
@@ -171,9 +244,21 @@ async function openVideoQueue(){
  }
  async function save(held){
   const before=visible(),nextId=before[before.indexOf(chosen)+1]?.id;
-  const dest=choice.name;
+  let dest=choice.name;
+  const body={...suggest(),revision:data.state.revision,hold_for_review:held};
+  if(choice.photo){
+   body.photos=[...selection()];body.name=draftNames.get(chosen.id)||'';
+   if(!selection().has(choice.photo)){
+    const picked=found.get(chosen.id).choices.find(g=>g.photo===body.photos[0]);
+    Object.assign(body,{target:picked.target,seconds:picked.evidence[0].seconds,manual:!!picked.manual});
+   }
+  }
   say('Verifying the video and saving the Set…');
-  await api('approve-video',{...suggest(),revision:data.state.revision,hold_for_review:held});
+  const saved=await api('approve-video',body);
+  if(choice.photo){
+   dest=saved.sets.find(g=>g.id===saved.state.undo?.id)?.name||'new Set';
+   checked.delete(chosen.id);draftNames.delete(chosen.id);
+  }
   await refresh(true);await loadList(nextId);
   say(held||data.sets.find(g=>g.name===dest)?.under_review?'Saved to '+dest+' under review.':'Saved to '+dest+' in Workbench. Use Import to library when ready.');
  }
@@ -185,7 +270,7 @@ async function openVideoQueue(){
   const hits=[...found.values()].filter(r=>r.choices.length).length;
   const errors=[...found.values()].filter(r=>r.error).length;
   meter.hidden=false;meter.max=scan.total;meter.value=scan.done;
-  message.textContent=scan.phase+' · '+scan.done+' / '+scan.total+(scan.total===1?' video':' videos')+' · '+hits+' with matches · '+scan.samples+' frames'+
+  message.textContent=scan.phase+' · '+scan.done+' / '+scan.total+(scan.total===1?' video':' videos')+' · '+hits+' with suggestions · '+scan.samples+' frames'+
     (scan.reused?' · '+scan.reused+(scan.reused===1?' video reused':' videos reused'):'')+(errors?' · '+errors+' failed':'')+(scan.missing?' · '+scan.missing+' unavailable photos':'');
   if(scan.rows.length)renderList();
   if(only.checked&&!chosen&&visible().length)select(visible()[0]);
@@ -202,7 +287,8 @@ async function openVideoQueue(){
  }
  async function start(rows,at=null){
   if(!rows.length)return;
-  const result=await api('video-scan',{...context,ids:rows.map(r=>r.id),at});
+  const result=await api('video-scan',{...context,ids:rows.map(r=>r.id),at,library_only:libraryOnly()});
+  browseAll=false;checked.clear();
   epoch++;clearTimeout(timer);found.clear();only.checked=false;
   if(!rows.includes(chosen))select(rows[0]);else{renderList();renderMatches()}
   say(at==null?'Scan runs locally. You can close this window and return while it runs.':'Checking '+fmt(at)+'. Your automatic matches and saved reference frame are kept.');
@@ -230,12 +316,13 @@ async function openVideoQueue(){
   toast('Saved a matching frame. Saving a Set attaches the video.');
  }));
  manual.append(button('← Frame',()=>step(-1)),button('Frame →',()=>step(1)),compare,use);
- video.addEventListener('timeupdate',()=>{if(!video.hidden)marker.textContent=fmt(video.currentTime)});
+  video.addEventListener('timeupdate',()=>{if(chosen&&!video.hidden)marker.textContent=fmt(video.currentTime)});
  all.onchange=only.onchange=()=>select(visible().find(i=>i===chosen)||visible()[0]);
  meter.hidden=true;meter.setAttribute('aria-label','Videos processed');video.controls=true;video.preload='metadata';
  still.alt='Matched video frame';still.hidden=true;
  screen.append(video,still);details.append(marker,play,one);
- bar.append(el('h2','Video set matching','vm-fill'),run,pause,close);
+ scope.onchange=()=>{found.clear();checked.clear();scan=null;meter.hidden=true;message.textContent='Scan to compare photos in this source.';select(visible()[0])};
+ bar.append(el('h2','Video set matching','vm-fill'),scope,run,pause,close);
  stats.append(message,meter);message.textContent='Compare video frames with photos in this collection’s Sets.';
  left.append(count,el('div',undefined,'vm-row'),list);left.children[1].append(filter,matches);
  middle.append(name,source,screen,details,times,manual);
@@ -248,5 +335,10 @@ async function openVideoQueue(){
   if(scan?.running){data.progress=scan;progress(scan);schedulePoll()}
  },{once:true});
  dialog.showModal();
- await perform(async()=>{await loadList();receive(await api('video-results',context))});
+ await perform(async()=>{
+  await loadList();
+  const last=await api('video-results',context);
+  if(last.running&&!last.library_only){scope.value='both';select(visible()[0])}
+  if(last.library_only===libraryOnly())receive(last);
+ });
 }

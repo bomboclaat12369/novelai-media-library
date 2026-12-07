@@ -5,6 +5,7 @@ import numpy as np
 from PIL import Image
 from test_organizer import fixture
 import video_matches as vm
+import video_outfits as outfits
 from engine import sha256
 from organizer import Organizer
 
@@ -29,8 +30,9 @@ class VideoMatches(unittest.TestCase):
         org=self.org
         with patch.object(vm,'duration',return_value=12) as duration, \
                 patch.object(vm,'sample',side_effect=lambda tool,p,t:(t,self.frame)), \
-                patch.object(vm,'new_encoder',return_value=object()), \
+                patch.object(vm,'new_encoder') as encoder, \
                 patch.object(vm,'embedding',return_value=(None,org.vector_by_id[self.ids[0]])):
+            encoder.return_value._encode.return_value=org.vector_by_id[self.ids[0]][:768]
             result=vm.start(org,self.body,self.helpers)
             org.thread.join(8)
             self.assertFalse(org.job['running'])
@@ -124,6 +126,60 @@ class VideoMatches(unittest.TestCase):
             copy['assigned']=False
             vm.prepare_approval(self.org,request,self.helpers)
             self.assertEqual(self.org.catalog['video:'+copy['digest']]['frame_seconds'],1.5)
+
+    def test_outfit_beats_pose_and_color_survives_background(self):
+        # Change pose and scene on the same outfit. Identical context alone loses.
+        x=np.zeros((3,3,768),np.float32)
+        x[0,:,0]=1
+        x[1,0,0]=1
+        x[1,1:,1]=1
+        x[2,0,2]=1
+        x[2,1:,0]=1
+        vectors=np.stack([vm.weighted(v) for v in x])
+        groups=[dict(id='wrong',name='Pink',members=['a']),dict(id='right',name='Other',colors=['Green'],members=['b'])]
+        ranked=vm.rank(groups,['a','b'],vectors[[2,1]],[(1,vectors[0])])
+        self.assertEqual(ranked[0]['target'],'right')
+        image=Image.new('RGB',(100,140),'green')
+        image.paste('deeppink',(29,40,72,108))
+        votes=outfits.color_votes(image,outfits.region(image,[]))
+        self.assertIn('pink',votes)
+        self.assertNotIn('green',votes)
+        ranked=vm.rank(groups,['a','b'],vectors[[0,0]],[(1,vectors[0])],colors=[('green',1.)])
+        self.assertEqual([r['target'] for r in ranked],['right','wrong'])
+        self.assertEqual(ranked[1]['color_clue'],'Different color')
+
+    def test_brief_scene_rescued_and_all_sets_accessible(self):
+        ids=[str(n) for n in range(48)]
+        groups=[dict(id=i,name=i,members=[i]) for i in ids]
+        matrix=np.eye(48,dtype=np.float32)
+        frames=[(n,matrix[0]) for n in range(12)]+[(18,matrix[-1])]
+        choices,more=vm.compare(groups,ids,matrix,frames,None)
+        self.assertEqual(choices[1]['evidence'][0]['seconds'],18)
+        self.assertEqual({r['target'] for r in choices+vm.alternatives(dict(more=more),False)},set(ids))
+
+    def test_create_with_checked_individuals_and_undo(self):
+        request=self.scan()
+        result=vm.status(self.org,self.body)['rows'][0]
+        singles=[g for g in result['choices'] if g.get('photo')]
+        picked=[g['photo'] for g in singles[:2]]
+        self.assertEqual(len(picked),2)
+        self.assertFalse(set(picked).intersection(self.ids[:2]))
+        body=dict(request,target=singles[0]['target'],seconds=singles[0]['evidence'][0]['seconds'],
+                  photos=picked,name='Green outfit',hold_for_review=True)
+        with self.assertRaises(ValueError):
+            vm.prepare_approval(self.org,dict(body,photos=picked+[self.ids[0]]),self.helpers)
+        vm.prepare_approval(self.org,body,self.helpers)
+        group=self.org.sets()[self.org.state()['undo']['id']]
+        self.assertEqual(group['name'],'Green Outfit')
+        self.assertTrue(group['under_review'])
+        self.assertEqual(group['members'],picked+['video:'+sha256(self.path)])
+        self.org.mutate('undo',dict(job=request['job'],revision=self.org.state()['revision']))
+        self.assertNotIn(group['id'],self.org.sets())
+        self.assertNotIn('video:'+sha256(self.path),self.org.catalog)
+
+    def test_library_only_rejects_workbench_source(self):
+        with self.assertRaisesRegex(ValueError,'Library video list'):
+            vm.start(self.org,dict(self.body,library_only=True),self.helpers)
 
     def test_video_from_linked_library_only(self):
         root=self.root/'library'

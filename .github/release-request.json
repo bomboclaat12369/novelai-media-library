@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "id": "workbench-video-set-matching-2.0.106",
+  "id": "workbench-video-outfit-matches-2.0.107",
   "components": [
     "workbench"
   ],
   "publish": true,
-  "workbench_notes": "Video set matching scans timestamps across source and linked Library videos. Compare frames with Set photos, play from a match, then add to a draft, hold for review or undo. Repeated scans reuse local frame analysis."
+  "workbench_notes": "Video matching defaults to Media Library. Outfits and color tags guide a wider shortlist across poses and scenes. Browse every compared Set or select individual photos to create a new Set with the video. All matches require approval."
 }
