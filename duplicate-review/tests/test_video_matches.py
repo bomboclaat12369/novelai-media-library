@@ -1,0 +1,147 @@
+import io, tempfile, unittest
+from pathlib import Path
+from unittest.mock import patch
+import numpy as np
+from PIL import Image
+from test_organizer import fixture
+import video_matches as vm
+from engine import sha256
+from organizer import Organizer
+
+
+class VideoMatches(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.engine,self.bulk,self.org,self.ids = fixture(self.root)
+        self.path = self.root/'images'/'test.mp4'
+        self.path.write_bytes(b'example video')
+        self.key = self.org.video_queue()['videos'][0]['id']
+        self.body = dict(job=self.org.bound[0],scope=self.org.scope,ids=[self.key])
+        buf=io.BytesIO()
+        Image.new('RGB',(160,240),'red').save(buf,'JPEG')
+        self.frame=buf.getvalue()
+        self.helpers=lambda:dict(local_video_tool=lambda root:'ffmpeg',
+            video_frame_data=lambda path,t,root,direction=0,capture=False:dict(seconds=t,image=self.frame))
+
+    def scan(self, cached=False):
+        org=self.org
+        with patch.object(vm,'duration',return_value=12) as duration, \
+                patch.object(vm,'sample',side_effect=lambda tool,p,t:(t,self.frame)), \
+                patch.object(vm,'new_encoder',return_value=object()), \
+                patch.object(vm,'embedding',return_value=(None,org.vector_by_id[self.ids[0]])):
+            result=vm.start(org,self.body,self.helpers)
+            org.thread.join(8)
+            self.assertFalse(org.job['running'])
+            if cached:duration.assert_not_called()
+        result=vm.status(org,self.body)
+        self.assertEqual(result['phase'],'Video scan complete',str(result))
+        choice=result['rows'][0]['choices'][0]
+        self.assertEqual(choice['target'],'library:existing')
+        return dict(self.body,token=result['token'],id=self.key,target=choice['target'],
+                    seconds=choice['evidence'][0]['seconds'],revision=org.state().get('revision',0))
+
+    def test_multiple_timestamps_and_competing_sets(self):
+        self.assertLessEqual(len(vm.timestamps(1800)),24)
+        self.assertEqual(vm.timestamps(.2),[0])
+        ids=['p1','p2','p3']
+        m=np.eye(3,dtype=np.float32)
+        groups=[dict(id=i,name=i,members=[i]) for i in ids]
+        ranked=vm.rank(groups,ids,m,[(1,m[0]),(20,m[1]),(50,m[1])])
+        self.assertEqual([x['target'] for x in ranked],['p2','p1'])
+        self.assertEqual([e['seconds'] for e in ranked[0]['evidence']],[20,50])
+        self.assertEqual(vm.rank(groups,ids,m,[(0,np.zeros(3))]),[])
+
+    def test_cache_preview_approval_reload_and_undo(self):
+        first=self.scan()
+        self.assertEqual(vm.preview(self.org,first),self.frame)
+        self.assertFalse(self.org.video_queue()['videos'][0]['assigned'])
+        request=self.scan(True)
+        with self.assertRaises(ValueError):vm.preview(self.org,first)
+        old=self.path.read_bytes()
+        vm.prepare_approval(self.org,request,self.helpers)
+        self.assertTrue(self.org.video_queue()['videos'][0]['assigned'])
+        self.assertEqual(self.path.read_bytes(),old)
+        new=Organizer(self.engine,self.bulk)
+        s=new.summary()
+        video='video:'+sha256(self.path)
+        self.assertIn(video,new.sets()['library:existing']['members'])
+        self.assertEqual(new.catalog[video]['frame_seconds'],request['seconds'])
+        new.mutate('undo',dict(job=request['job'],revision=s['state']['revision']))
+        self.assertNotIn(video,new.catalog)
+        self.assertFalse(new.video_queue()['videos'][0]['assigned'])
+        with new.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM tracking_events WHERE kind LIKE 'decision.%video_set_match'").fetchone()[0],2)
+
+    def test_changed_or_unoffered_evidence_cannot_save(self):
+        request=self.scan()
+        for bad in [dict(seconds=799),dict(target='bad'),dict(token='other'),dict(scope='other'),dict(revision=13)]:
+            with self.assertRaises(ValueError):vm.prepare_approval(self.org,dict(request,**bad),self.helpers)
+        self.path.write_bytes(b'changed')
+        with self.assertRaises(ValueError):vm.prepare_approval(self.org,request,self.helpers)
+        self.assertFalse(self.org.video_queue()['videos'][0]['assigned'])
+
+    def test_comparing_manual_time_keeps_automatic_evidence(self):
+        first=self.scan()
+        self.body['at']=4.1
+        request=self.scan(True)
+        self.assertEqual(request['seconds'],4.1)
+        self.assertEqual(vm.preview(self.org,dict(request,manual=True)),self.frame)
+        self.assertEqual(vm.preview(self.org,dict(request,seconds=first['seconds'])),self.frame)
+        self.assertNotIn('video:'+sha256(self.path),self.org.catalog)
+        vm.prepare_approval(self.org,dict(request,manual=True),self.helpers)
+        self.assertEqual(self.org.catalog['video:'+sha256(self.path)]['frame_seconds'],4.1)
+
+    def test_manual_frame_preserved_and_hold(self):
+        from organizer import runtime_helpers
+        with patch.dict(runtime_helpers(),self.helpers()):
+            saved=self.org.video_action('frame',dict(self.body,id=self.key,seconds=3.1))
+        self.org.video_queue()
+        request=self.scan()
+        vm.prepare_approval(self.org,dict(request,hold_for_review=True),self.helpers)
+        self.assertTrue(self.org.sets()['library:existing']['under_review'])
+        self.assertEqual(self.org.catalog[saved['id']]['frame_seconds'],3.1)
+
+    def test_centered_visual_matches_keep_post_only_clue_separate(self):
+        ids = [str(i) for i in range(12)]
+        groups = [dict(id=i,name=i,members=[i]) for i in ids]
+        matrix = np.tile(np.eye(12,768,dtype=np.float32),(1,3))
+        mean = matrix.mean(axis=0)
+        index = (mean,vm.center(matrix,mean))
+        result = vm.rank(groups,ids,matrix,[(3,matrix[1])],index,{'4'})
+        self.assertEqual([(r['target'],r['visual']) for r in result],[('1',True),('4',False)])
+        self.assertEqual(result[1]['source_photos'],['4'])
+        self.assertEqual(vm.post_keys({'name':'ABCde12_x-9_12.mp4'}),{'carousel:ABCde12_x-9'})
+        self.assertFalse(vm.post_keys({'name':'12345678900_3.mp4'}))
+
+    def test_source_copy_cannot_reassign_an_existing_library_video(self):
+        request=self.scan()
+        copy=dict(digest=sha256(self.path),assigned=True,seconds=1.5)
+        with patch.object(vm,'library_videos',return_value={'library:other':copy}):
+            with self.assertRaisesRegex(ValueError,'already belongs'):
+                vm.prepare_approval(self.org,request,self.helpers)
+            copy['assigned']=False
+            vm.prepare_approval(self.org,request,self.helpers)
+            self.assertEqual(self.org.catalog['video:'+copy['digest']]['frame_seconds'],1.5)
+
+    def test_video_from_linked_library_only(self):
+        root=self.root/'library'
+        (root/'media').mkdir(parents=True)
+        path=root/'media'/'imported.mp4'
+        path.write_bytes(b'library video')
+        self.bulk.current['config'].update(character_id='alice',library_instance='one')
+        record=dict(id='v',character_id='alice',sha256=sha256(path),media_type='video',stored_rel='media/imported.mp4')
+        table={'/api/health':dict(library_root=str(root)),'/api/tracking/status':dict(instance='one'),
+               '/api/library':dict(media=[record,dict(record,id='other',character_id='other'),
+               dict(record,id='bad',stored_rel='../images/test.mp4')],sets=[])}
+        with patch.object(self.engine.library,'request',side_effect=lambda url,*a:table[url]):
+            rows=self.org.video_queue()['videos']
+            self.assertEqual([r['id'] for r in rows if r.get('library')],['library:v'])
+            self.key='library:v'
+            self.body['ids']=[self.key]
+            request=self.scan()
+            vm.prepare_approval(self.org,request,self.helpers)
+            self.assertTrue(self.org.catalog['video:'+sha256(path)]['reference'])
+            table['/api/tracking/status']['instance']='other'
+            self.assertEqual(len(self.org.video_queue()['videos']),1)

@@ -50,6 +50,8 @@ def make_server(engine, port=0, token=None):
     from organizer import Organizer, OrganizerRevisionChanged
     import organizer_finish_shoot
     import organizer_likely_sets
+    import video_matches
+    from organizer import runtime_helpers
     from updater import Updater
     organizer = Organizer(engine, bulk)
     from library_editing import LibraryEditor
@@ -163,7 +165,7 @@ def make_server(engine, port=0, token=None):
     bulk_review_js = (Path(__file__).parent/'bulk'/'set-review.js').read_text(encoding='utf-8')
     bulk_html = bulk_html.replace('</body>','<script nonce="__TOKEN__">'+bulk_review_js+'</script>'+update_tag+'</body>')
     organizer_html = organizer_html.replace('__UPDATER__',update_js)
-    organizer_html = organizer_html.replace('__ORGANIZER_WORKFLOW__',(Path(__file__).parent/'missing-files.js').read_text(encoding='utf-8')+'\n'+(Path(__file__).parent/'organizer-match-workspace.js').read_text(encoding='utf-8')+'\n'+(Path(__file__).parent/'organizer-workflow.js').read_text(encoding='utf-8')+'\n'+(Path(__file__).parent/'organizer-search.js').read_text(encoding='utf-8'))
+    organizer_html = organizer_html.replace('__ORGANIZER_WORKFLOW__',(Path(__file__).parent/'missing-files.js').read_text(encoding='utf-8')+'\n'+(Path(__file__).parent/'organizer-match-workspace.js').read_text(encoding='utf-8')+'\n'+(Path(__file__).parent/'video-matches.js').read_text(encoding='utf-8')+'\n'+(Path(__file__).parent/'organizer-workflow.js').read_text(encoding='utf-8')+'\n'+(Path(__file__).parent/'organizer-search.js').read_text(encoding='utf-8'))
     review_scripts = ('organizer-session.js', 'organizer-commit.js', 'organizer-selection.js', 'archive-post-review.js','download-video-review.js','organizer-downloads.js',
                       'organizer-match-review.js', 'organizer-likely.js', 'organizer-splits.js',
                       'organizer-set-decisions.js', 'organizer-finish-shoot.js')
@@ -247,6 +249,10 @@ def make_server(engine, port=0, token=None):
                     return self.send(200,{'workbench_version':VERSION,'job':(bulk.current or {}).get('id'),'organizer':organizer.summary()['progress'],'library':engine.library.request('/api/diagnostics')})
                 if url.path == '/api/organizer/videos':
                     return self.send(200,organizer.video_queue())
+                if url.path == '/api/organizer/video-sample':
+                    query={k:v[0] for k,v in params.items()}
+                    query['token']=query.pop('scan','')
+                    return self.send(200,video_matches.preview(organizer,query),'image/jpeg')
                 if url.path == '/api/organizer/missing-status':
                     return self.send(200,organizer.file_finder().status(params.get('id',[None])[0],params.get('offset',[0])[0],params.get('limit',[100])[0]))
                 if url.path in ('/api/organizer/video-file','/api/organizer/original','/api/organizer/library-image','/api/organizer/held-video','/api/organizer/legacy-video'):
@@ -541,6 +547,12 @@ def make_server(engine, port=0, token=None):
                     result=organizer_finish_shoot.load(organizer,body)
                 elif path == '/api/organizer/index':
                     result=organizer.index(body.get('ids'),match_request=body if body.get('for_set_matching') else None)
+                elif path == '/api/organizer/video-scan':
+                    result=video_matches.start(organizer,body,runtime_helpers)
+                elif path == '/api/organizer/video-results':
+                    result=video_matches.status(organizer,body)
+                elif path == '/api/organizer/approve-video':
+                    result=video_matches.prepare_approval(organizer,body,runtime_helpers)
                 elif path in ('/api/organizer/video-step','/api/organizer/video-frame'):
                     result=organizer.video_action(path.rsplit('-',1)[-1],body)
                 elif path == '/api/organizer/pause':

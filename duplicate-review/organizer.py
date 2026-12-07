@@ -10,6 +10,7 @@ import numpy as np
 from PIL import Image
 import same_photo
 import tracking
+import video_matches
 import download_posts
 import organizer_auto_sets
 import organizer_finish_shoot
@@ -1063,7 +1064,7 @@ class Organizer:
             return self.evaluation_detail(proposal['id'])
 
     @tracking.journal().action("manual")
-    def mutate(self,action,body):
+    def mutate(self,action,body,*,video_record=None):
         with self.lock,self.bulk.lock:
             self.bind()
             if body.get('job')!=self.bound[0]:raise ValueError('Inventory changed. Reopen the organizer.')
@@ -1164,6 +1165,8 @@ class Organizer:
                     if not match_result['matched'] and not match_result.get('held_fragments'):
                         db.commit()
                         return dict(self.summary(), auto_result=match_result)
+                elif action=='approve-video':
+                    video_matches.approve(self,db,state,body,video_record)
                 elif split_action:
                     organizer_splits.apply(self,db,state,body,action)
                 elif action=='merge_likely_post':
@@ -1448,9 +1451,11 @@ class Organizer:
                         previous=json.loads(undo['previous']) if undo.get('previous') else {}
                         current_group=json.loads(current[0]) if current else {}
                         review_transfer_changed=current_group.get('review_applied_at')!=previous.get('review_applied_at')
-                        guarded=any(undo.get(field) for field in ('likely_review','split_review','set_review','finish_shoot'))
+                        guarded=any(undo.get(field) for field in ('likely_review','split_review','set_review','finish_shoot','video_match'))
                         if review_transfer_changed or (guarded and (not current or set_transfer_receipts(current_group)!=set_transfer_receipts(previous))):
                             raise ValueError('This group has reached the Library. Restore its import checkpoint to undo the transfer.')
+                        if undo.get('video_match'):
+                            video_matches.undo(self,db,undo)
                         if undo.get('split_review'):
                             if any(db.execute('SELECT 1 FROM sets WHERE scope=? AND id=?',(self.scope,sid)).fetchone() for sid in undo['moved']):
                                 raise ValueError('The retired draft changed. Refresh before undoing.')
@@ -1552,6 +1557,9 @@ class Organizer:
                     state['save_receipts']=dict(list(saved.items())[-32:])
                 self.put_state(db,state)
             if request_id is not None:return {'save_receipt':result}
+            if action=='approve-video' or (action=='undo' and undo.get('video_match')):
+                self.bound=None
+                self.bind()
             if likely_action or action=='merge_likely_post':
                 review.revision=state['revision']
                 review.rows=rows
@@ -1897,7 +1905,19 @@ class Organizer:
                     rows.append({'id':key,'name':path.name,'source':source.get('label',''),'frame_seconds':record.get('frame_seconds') if record else None,
                         'assigned':bool(record and record['id'] in assigned)})
                     if len(rows)>=10000:break
-            return {'videos':sorted(rows,key=lambda r:(r['assigned'],natural(r['name'])))}
+            notice=video_matches.add_library(self,rows,assigned,references)
+            return {'videos':sorted(rows,key=lambda r:(r['assigned'],natural(r['name']))),'notice':notice}
+
+    def video_record(self,path,stamp,digest,result):
+        from bulk.sources import source_of
+        frame_sha=hashlib.sha256(result['image']).hexdigest();frame=self.engine.state_dir/'video-frames'/(frame_sha+'.jpg');frame.parent.mkdir(exist_ok=True);frame.write_bytes(result['image'])
+        source=source_of(str(path),move=self.engine.source_move);ident='video:'+digest
+        record={'id':ident,'sha':digest,'analysis_sha':frame_sha,'path':str(path),'stamp':stamp,'media_type':'video',
+            'matching_frame_path':str(frame),'frame_seconds':result['seconds'],'origins':[source],'sources':{source['key']:source},'copies':[],'reference':False,'existing_sets':[]}
+        incoming=self.intake_videos.get(str(path))
+        if incoming:
+            record.update(origins=incoming['origins'],sources=incoming['sources'])
+        return record
 
     def video_action(self,action,body):
         with self.lock,self.bulk.lock:
@@ -1910,16 +1930,10 @@ class Organizer:
         result=runtime_helpers()['video_frame_data'](path,body.get('seconds',0),self.engine.state_dir/'video-tools',int(body.get('direction',0)),capture=action=='frame')
         if action=='step':return result
         if action!='frame':raise ValueError('Unknown video action.')
-        from bulk.sources import source_of
-        digest=sha256(path);frame_sha=hashlib.sha256(result['image']).hexdigest();frame=self.engine.state_dir/'video-frames'/(frame_sha+'.jpg');frame.parent.mkdir(exist_ok=True);frame.write_bytes(result['image'])
+        digest=sha256(path)
         with self.lock,self.bulk.lock:
             if self.scope!=scope or stat_key(path)!=stamp:raise ValueError('Video or collection changed. Select the frame again.')
-            source=source_of(str(path),move=self.engine.source_move);ident='video:'+digest
-            record={'id':ident,'sha':digest,'analysis_sha':frame_sha,'path':str(path),'stamp':stamp,'media_type':'video',
-                'matching_frame_path':str(frame),'frame_seconds':result['seconds'],'origins':[source],'sources':{source['key']:source},'copies':[],'reference':False,'existing_sets':[]}
-            incoming=self.intake_videos.get(str(path))
-            if incoming:
-                record.update(origins=incoming['origins'],sources=incoming['sources'])
+            record=self.video_record(path,stamp,digest,result);ident=record['id']
             with self.db() as db:db.execute('INSERT OR REPLACE INTO video_references VALUES (?,?,?)',(scope,digest,json.dumps(record)))
             self.bound=None;self.bind();state=self.state();state['suggestion_reference']=ident
             with self.db() as db:self.put_state(db,state)

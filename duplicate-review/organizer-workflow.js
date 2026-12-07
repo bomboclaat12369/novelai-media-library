@@ -194,33 +194,7 @@ async function showTransfer(plan){
 
 const videoQueueButton=button('Video set matching',()=>task(openVideoQueue));
 $('export').before(videoQueueButton);
-async function openVideoQueue(){
- await saveDraft();const result=await api('videos');
- const dialog=el('dialog');dialog.style.cssText='width:min(900px,94vw);height:auto;max-height:90vh;overflow:auto;padding:24px';
- const list=el('div'),status=el('p'),video=el('video');video.controls=true;video.style.cssText='width:100%;max-height:42vh';
- const row=el('div');row.className='row';let chosen=null;
- const controls=[];
- const step=direction=>task(async()=>{if(!chosen)return;controls.forEach(b=>b.disabled=true);status.textContent='Reading source frame timestamps…';try{video.pause();const r=await api('video-step',{job:data.job,id:chosen.id,seconds:video.currentTime,direction});video.currentTime=r.seconds;status.textContent='Frame at '+r.seconds.toFixed(6)+' seconds'}finally{controls.forEach(b=>b.disabled=false)}});
- controls.push(button('← Frame',()=>step(-1)),button('Frame →',()=>step(1)));
- const choose=button('Use frame for suggestions',()=>task(async()=>{
-  if(!chosen)return;controls.forEach(b=>b.disabled=true);status.textContent='Saving the full frame for set matching…';video.pause();
-  try{
-   const r=await api('video-frame',{job:data.job,id:chosen.id,seconds:video.currentTime});
-   dialog.close();await refresh(true);referenceImage=data.reference_image;if(referenceImage)images.set(referenceImage.id,referenceImage);
-   const source=referenceImage?.sources.find(s=>data.posts.some(p=>p.id===s));if(source)await open('post',source,0,true,r.id);
-   const p=await api('index',{ids:[r.id]});progress(p);schedulePoll();await related();
-   toast('Video frame saved. Matching uses this reference; saving a set attaches the video.');
-  }finally{controls.forEach(b=>b.disabled=false)}
- }),'primary');controls.push(choose);row.append(...controls);
- const filter=el('label'),all=el('input');all.type='checkbox';filter.append(all,document.createTextNode(' Show assigned videos too'));
- function render(){list.replaceChildren();for(const item of result.videos.filter(i=>all.checked||!i.assigned)){
-  const b=button(item.name+(item.frame_seconds!=null?' · frame '+item.frame_seconds.toFixed(3)+' s':''),()=>{chosen=item;video.src='/api/organizer/video-file?'+new URLSearchParams({id:item.id,token:TOKEN});video.onloadedmetadata=()=>{video.currentTime=item.frame_seconds||0};status.textContent=item.source||item.name;controls.forEach(b=>b.disabled=false)});
-  b.style.cssText='display:block;width:100%;text-align:left;margin:4px 0';list.append(b);
- }if(!list.children.length)list.append(el('p','No unassigned videos were found in this collection’s source folders.'))}
- all.onchange=render;list.style.cssText='max-height:22vh;overflow:auto';render();controls.forEach(b=>b.disabled=true);
- dialog.append(el('h2','Videos awaiting set assignment'),filter,list,video,row,status,button('Close',()=>dialog.close()));
- dialog.addEventListener('close',()=>{video.pause();video.removeAttribute('src');video.load();dialog.remove()},{once:true});document.body.append(dialog);dialog.showModal();
-}
+// Automatic and manual frame review share the same queue in video-matches.js.
 
 const checkpointButton=button('Checkpoints',()=>task(openCheckpoints));$('export').before(checkpointButton);
 const diagnosticButton=button('Diagnostics',()=>task(async()=>{

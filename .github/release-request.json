@@ -1,8 +1,9 @@
 {
   "schema": 1,
-  "id": "library-visuals-2.9.59",
+  "id": "workbench-video-set-matching-2.0.106",
   "components": [
-    "standalone"
+    "workbench"
   ],
-  "publish": true
+  "publish": true,
+  "workbench_notes": "Video set matching scans timestamps across source and linked Library videos. Compare frames with Set photos, play from a match, then add to a draft, hold for review or undo. Repeated scans reuse local frame analysis."
 }
