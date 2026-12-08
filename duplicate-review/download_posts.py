@@ -186,6 +186,9 @@ def attach(catalog, database, legacy_stamps, *, only_versions=None):
                     try:
                         if not path.is_file():
                             move = reviewed_move(database.parent, path, digest)
+                            if only_versions is not None and move and not move[1]:
+                                # Read the retained version's original evidence under its own digest.
+                                move=(move[0],move[0],digest)
                             if not move or not move[1] or not move[2]:
                                 continue
                             keeper = Path(move[1])

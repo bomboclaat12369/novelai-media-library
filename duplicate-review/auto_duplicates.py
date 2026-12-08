@@ -2,18 +2,32 @@
 from contextlib import closing
 import hashlib
 import json
+import os
+import threading
+import time
+import uuid
 from pathlib import Path
 
-from engine import Engine, EXTENSIONS, canonical, inside, linked, stat_key
+from engine import Engine, EXTENSIONS, QUARANTINE, canonical, delete_exact, inside, linked, restore_exact, stat_key
 from download_queue import verified_file
 import tracking
+
+review_lock=threading.RLock()
 
 
 def install(db):
     legacy=not db.execute("SELECT 1 FROM sqlite_schema WHERE name='auto_pairs'").fetchone()
     db.execute("""CREATE TABLE IF NOT EXISTS auto_pairs(
         id TEXT PRIMARY KEY,a TEXT,b TEXT,evidence TEXT,decision TEXT,chosen TEXT)""")
-    tracking.journal().install(db,{'auto_pairs':(['id'],['id','a','b','evidence','decision','chosen'],
+    db.execute("CREATE TABLE IF NOT EXISTS auto_keeps(digest TEXT PRIMARY KEY)")
+    db.execute("""CREATE TABLE IF NOT EXISTS auto_actions(
+        seq INTEGER PRIMARY KEY,action TEXT UNIQUE,created REAL,label TEXT,state TEXT,payload TEXT)""")
+    db.execute("CREATE TABLE IF NOT EXISTS auto_quarantine(digest TEXT PRIMARY KEY,action TEXT,filename TEXT)")
+    tracking.journal().install(db,{
+        'auto_actions':(['action'],['action','created','label','state','payload'],'download.duplicate_action.v1'),
+        'auto_keeps':(['digest'],['digest'],'download.keep.v1'),
+        'auto_quarantine':(['digest'],['digest','action','filename'],'download.quarantine.v1'),
+        'auto_pairs':(['id'],['id','a','b','evidence','decision','chosen'],
                                                   'download.auto_pair.v1')})
     if legacy:
         db.execute("""UPDATE auto_review SET decision='checking' WHERE decision='pending'
@@ -37,7 +51,7 @@ def inputs(queue,current):
     with closing(queue.connect()) as db:
         for digest,name,decision in db.execute("""SELECT DISTINCT m.digest,o.filename,r.decision FROM media m
                 JOIN objects o USING(digest) LEFT JOIN auto_review r USING(digest)
-                WHERE m.status='complete' AND (r.decision IS NULL OR r.decision!='skipped')"""):
+                WHERE m.status='complete' AND (r.decision IS NULL OR r.decision NOT IN ('skipped','quarantined'))"""):
             p=root/name
             if p.suffix.lower() not in EXTENSIONS:
                 continue
@@ -101,12 +115,13 @@ def scan(queue,current,main,progress,paused):
     if scanner.status['phase']!='Scan complete':
         raise ValueError('Duplicate check incomplete. Check the collection files and Library connection, then retry.')
     with scanner.db() as db:
-        records={r['id']:dict(r) for r in db.execute('SELECT id,path,sha,w,h,size,stamp,library,reference FROM files')}
+        records={r['id']:dict(r) for r in db.execute('SELECT id,path,sha,w,h,size,stamp,library,reference,pixel FROM files')}
         if {Path(r['path']):r['sha'] for r in records.values() if not r['reference']}!=targets:
             raise ValueError('A downloaded photo changed during comparison. Check the intake folder.')
         matches=[(records[a],records[b],kind,score) for a,b,kind,score in db.execute(
             'SELECT a,b,kind,score FROM pairs WHERE decision IS NULL')]
-    publish(queue,targets,matches)
+    with review_lock:
+        publish(queue,targets,matches)
 
 
 def publish(queue,targets,matches):
@@ -115,19 +130,26 @@ def publish(queue,targets,matches):
         decisions=dict(db.execute('SELECT digest,decision FROM auto_review'))
         if any(decisions.get(d)!='checking' for d in targets.values()):
             raise ValueError('The review list changed. Retry the duplicate check.')
-        exact={a['sha'] for a,b,_,_ in matches if a['sha']==b['sha'] and a['reference']!=b['reference']}
-        for digest in exact:
+        exact={a['sha']:(a if a['reference'] else b) for a,b,_,_ in matches
+               if a['sha']==b['sha'] and a['reference']!=b['reference']}
+        for digest,record in exact.items():
+            keeper=Path(record['path'])
+            if not verified_file(keeper,digest,record['size']):
+                raise ValueError('The surviving exact copy changed. Recheck duplicates.')
+            db.execute('INSERT OR REPLACE INTO object_sites VALUES(?,?,?)',(digest,str(keeper),stat_key(keeper)))
             db.execute("UPDATE auto_review SET decision='accepted' WHERE digest=?",(digest,))
         for a,b,kind,score in matches:
             if a['reference']:
                 a,b=b,a
-            if a['reference'] or a['sha']==b['sha'] or (a['sha'] in exact and b['reference']):
+            if a['reference'] or a['sha']==b['sha'] or (a['sha'] in exact and (b['reference'] or b['sha'] in exact)):
                 continue
+            a,b=exact.get(a['sha'],a),exact.get(b['sha'],b)
             key=hashlib.sha256('|'.join(sorted((a['sha'],b['sha']))).encode()).hexdigest()
             evidence=dict(kind=kind,score=score,files=[])
             for r in (a,b):
                 f={k:r[k] for k in ('sha','path','stamp','w','h','size')}
                 f['library_id']=json.loads(r['library'])['id'] if r['library'] else None
+                f['pixel']=r.get('pixel')
                 evidence['files'].append(f)
             db.execute("""INSERT INTO auto_pairs VALUES(?,?,?,?,NULL,NULL)
                 ON CONFLICT(id) DO UPDATE SET evidence=excluded.evidence,a=excluded.a,b=excluded.b
@@ -135,6 +157,10 @@ def publish(queue,targets,matches):
         db.executemany("UPDATE auto_review SET decision='pending' WHERE digest=? AND decision='checking'",
                        ((d,) for d in targets.values()))
         release(db)
+    # Persist the keeper and every post before removing a redundant intake file.
+    for path,digest in targets.items():
+        if digest in exact and path.parent==queue.directory/'files' and path.stem==digest:
+            delete_exact(path,Path(exact[digest]['path']),digest)
 
 
 def release(db):
@@ -150,13 +176,13 @@ def info(db,key):
     return json.loads(row[0])
 
 
-def checked_path(directory,current,engine,f):
+def checked_path(directory,current,engine,f,catalog=None):
     p=Path(f['path'])
     if p.parent==directory/'files':
         allowed=p.stem==f['sha']
     elif f['library_id']:
         cfg=current['config']
-        catalog=engine.library.catalog(cfg['character_id'])
+        catalog=catalog or engine.library.catalog(cfg['character_id'])
         allowed=inside(p,canonical(catalog['root'])) and any(
             r['id']==f['library_id'] and r['sha']==f['sha'] and canonical(r['path'])==p for r in catalog['files'])
     else:
@@ -176,6 +202,7 @@ def groups(db,directory):
             WHERE m.digest IS NOT NULL ORDER BY o.rowid"""):
         origins.setdefault(sha,(name,post,day,num))
     incoming={r[0] for r in db.execute("SELECT digest FROM auto_review WHERE decision='duplicate'")}
+    marked={d for d, in db.execute('SELECT digest FROM auto_keeps')}
     records={}
     neighbors={}
     edges={}
@@ -196,7 +223,8 @@ def groups(db,directory):
             title=original if local and original else p.name
             records[sha]=dict(sha=sha,w=f['w'],h=f['h'],size=f['size'],pair=key,
                 path=(caption or label)+'/'+title,source=label,date=day,caption=caption or (label if local else p.parent.name),
-                reference=sha not in incoming,protected=sha not in incoming)
+                reference=sha not in incoming,protected=sha not in incoming,keep=sha not in incoming or sha in marked,
+                pixel=f.get('pixel'),id=len(records)+1,library_info={'name':title} if f['library_id'] else None)
     visited=set()
     result=[]
     for sha in records:
@@ -215,60 +243,415 @@ def groups(db,directory):
                 edge=links[key]=edges[key]
                 todo.append(edge['b'] if d==edge['a'] else edge['a'])
         files.sort(key=lambda f:(not f['reference'],-f['w']*f['h']))
-        for i,f in enumerate(files,1):
-            f['id']=i
         result.append(dict(id=next(iter(links)),count=len(files),duplicates=len(files)-1,
             kind=next(iter(links.values()))['kind'] if len(links)==1 else 'Possible visual matches',
             name=Path(files[0]['path']).name,folder=files[0]['caption'],files=files,edges=list(links.values())))
-    return dict(groups=result,count=len(edges))
+    return dict(groups=result,count=len(edges),**summary(db))
 
 
 def verify_files(queue,current,engine,files):
+    catalog=None
     for f in files:
-        if not verified_file(checked_path(queue.directory,current,engine,f),f['sha'],f['size']):
+        if f['library_id'] and catalog is None:
+            catalog=engine.library.catalog(current['config']['character_id'])
+        if not verified_file(checked_path(queue.directory,current,engine,f,catalog),f['sha'],f['size']):
             raise ValueError('A comparison photo changed. Recheck duplicates.')
 
 
-def dismiss_links(queue,db,current,engine,keys,choice):
-    if choice not in ('different','both') or not isinstance(keys,list) or not keys or not all(isinstance(k,str) for k in keys):
+def summary(db):
+    row=db.execute("SELECT action FROM auto_actions WHERE state='done' ORDER BY seq DESC LIMIT 1").fetchone()
+    return dict(undo=row[0] if row else None,moved=db.execute("SELECT count(*) FROM auto_quarantine").fetchone()[0])
+
+
+def paths(directory,action,digest,name):
+    root=directory/'files'
+    src=root/name
+    dst=root/QUARANTINE/action/name
+    if (src.parent!=root or src.stem!=digest or Path(name).name!=name or src.suffix.lower() not in EXTENSIONS
+            or uuid.UUID(hex=action).hex!=action or src.resolve()!=src or dst.resolve()!=dst
+            or any(linked(p) for p in (root,root/QUARANTINE,dst.parent,src,dst) if p.exists())):
+        raise ValueError('Invalid intake or Quarantine path.')
+    return src,dst
+
+
+def relocate(directory,action,files,restore=False,recover=False):
+    # Preflight the entire batch. Never replace a file created since the review.
+    planned=[]
+    for digest,name in files.items():
+        src,dst=paths(directory,action,digest,name)
+        if restore:
+            src,dst=dst,src
+        if recover and not src.exists() and dst.is_file() and verified_file(dst,digest,dst.stat().st_size):
+            continue
+        if (dst.exists() or dst.is_symlink() or not src.is_file()
+                or not verified_file(src,digest,src.stat().st_size)):
+            raise ValueError('A duplicate changed or its destination is occupied. Nothing was overwritten.')
+        planned.append((src,dst))
+    for src,dst in planned:
+        dst.parent.mkdir(parents=True,exist_ok=True)
+        if os.name=='nt':
+            src.rename(dst)
+        else:
+            os.link(src,dst)
+            src.unlink()
+
+
+def restamp(db,directory,files):
+    for sha,name in files.items():
+        path=directory/'files'/name
+        stamp=stat_key(path)
+        db.execute('UPDATE object_sites SET stamp=? WHERE digest=? AND external_path IS NULL',(stamp,sha))
+        for key,raw in db.execute('SELECT id,evidence FROM auto_pairs WHERE a=? OR b=?',(sha,sha)).fetchall():
+            pair=json.loads(raw)
+            for f in pair['files']:
+                if f['sha']==sha and f['path']==str(path):
+                    f['stamp']=stamp
+            db.execute('UPDATE auto_pairs SET evidence=? WHERE id=?',(json.dumps(pair),key))
+
+
+def library_result(engine,operation,rep):
+    result=engine.library.operation(operation,rep['library'])
+    if result['state']!='missing' and (result.get('media_id')!=rep['id'] or result.get('new_sha')!=rep['new']
+                                       or result.get('old_sha')!=rep['old']):
+        raise ValueError('This Library operation no longer matches the review.')
+    return result
+
+
+def restore_library(db,directory,engine,operation,rep):
+    # An interrupted replacement or Undo can resume from either side of the Library commit.
+    result=library_result(engine,operation,rep)
+    if result['state']=='missing':
+        return
+    src=directory/'files'/rep['name']
+    if src.parent!=directory/'files' or src.stem!=rep['new'] or src.resolve()!=src:
+        raise ValueError('The download restore path changed.')
+    if result['state']=='applied':
+        if not src.exists():
+            restore_exact(src,Path(result['path']),rep['new'])
+        if not verified_file(src,rep['new'],rep['size']):
+            raise ValueError('The original download path is occupied. Nothing was overwritten.')
+        result=engine.library.undo(operation,rep['library'])
+    old=Path(result['path'])
+    if result['state']!='undone' or not verified_file(old,rep['old'],old.stat().st_size):
+        raise ValueError('Could not verify the restored Library original.')
+    db.execute('UPDATE object_sites SET external_path=NULL WHERE digest=?',(rep['new'],))
+    restamp(db,directory,{rep['new']:rep['name']})
+    for key,raw in db.execute('SELECT id,evidence FROM auto_pairs WHERE a=? OR b=?',(rep['old'],rep['old'])).fetchall():
+        evidence=json.loads(raw)
+        for f in evidence['files']:
+            if f['library_id']==rep['id'] and f['sha']==rep['old']:
+                f.update(path=str(old),stamp=stat_key(old))
+        db.execute('UPDATE auto_pairs SET evidence=? WHERE id=?',(json.dumps(evidence),key))
+
+
+def replace_library(queue,db,current,engine,body):
+    key=body.get('pair')
+    pair=info(db,key)
+    source,target=sorted(pair['files'],key=lambda f:bool(f['library_id']))
+    sha=source['sha']
+    if (not target['library_id'] or source['library_id'] or sha!=body.get('sha')
+            or Path(source['path']).parent!=queue.directory/'files' or source['size']>256*1024*1024
+            or db.execute('SELECT decision FROM auto_review WHERE digest=?',(sha,)).fetchone()!=('duplicate',)):
+        raise ValueError('Select an incoming photo and its matching Library image.')
+    if db.execute('SELECT 1 FROM auto_pairs WHERE decision IS NULL AND id!=? AND (a IN (?,?) OR b IN (?,?))',
+                  (key,sha,target['sha'],sha,target['sha'])).fetchone():
+        raise ValueError('Resolve or split the other matches for this pair before replacing the Library original.')
+    verify_files(queue,current,engine,pair['files'])
+    catalog=engine.library.catalog(current['config']['character_id'])
+    source_path=Path(source['path'])
+    rep=dict(library=catalog['library_id'],id=target['library_id'],old=target['sha'],new=sha,
+             name=source_path.name,size=source['size'])
+    operation=uuid.uuid4().hex
+    payload=dict(focus=key,pairs={key:['replace',sha]},marks={},files={},after={sha:'accepted'},replacement=rep)
+    db.execute("INSERT INTO auto_actions(action,created,label,state,payload) VALUES(?,?,'replace','moving',?)",
+               (operation,time.time(),json.dumps(payload)))
+    db.commit()
+    data=source_path.read_bytes()
+    if hashlib.sha256(data).hexdigest()!=sha:
+        raise ValueError('The incoming photo changed.')
+    from download_queue import intake_name
+    result=engine.library.replace(data,name=intake_name(engine.state_dir,source_path,sha),media_id=rep['id'],
+                                   expected_sha=rep['old'],operation=operation,library_id=rep['library'])
+    keeper=Path(result['path'])
+    if (result.get('state')!='applied' or result.get('new_sha')!=sha or result.get('media_id')!=rep['id']
+            or not inside(keeper,canonical(catalog['root']))):
+        raise ValueError('Could not verify the Library replacement.')
+    db.execute('BEGIN IMMEDIATE')
+    db.execute("UPDATE auto_pairs SET decision='replace',chosen=? WHERE id=?",(sha,key))
+    db.execute("UPDATE auto_review SET decision='accepted' WHERE digest=?",(sha,))
+    db.execute('UPDATE object_sites SET external_path=?,stamp=? WHERE digest=?',(str(keeper),stat_key(keeper),sha))
+    db.execute("UPDATE auto_actions SET state='done' WHERE action=?",(operation,))
+    delete_exact(source_path,keeper,sha)
+
+
+def recover(db,directory,engine):
+    for action,state,raw in db.execute("SELECT action,state,payload FROM auto_actions WHERE state IN ('moving','restoring')").fetchall():
+        data=json.loads(raw)
+        files=data['files']
+        if 'replacement' in data:
+            restore_library(db,directory,engine,action,data['replacement'])
+            if state=='restoring':
+                db.execute("UPDATE auto_pairs SET decision=NULL,chosen=NULL WHERE id=?",(data['focus'],))
+                db.execute("UPDATE auto_review SET decision='duplicate' WHERE digest=?",(data['replacement']['new'],))
+                db.execute("UPDATE auto_actions SET state='undone' WHERE action=?",(action,))
+                continue
+        relocate(directory,action,files,restore=state=='moving',recover=True)
+        if state=='moving':
+            restamp(db,directory,files)
+        db.execute('UPDATE auto_actions SET state=? WHERE action=?',('cancelled' if state=='moving' else 'done',action))
+    db.commit()
+
+
+def change_marks(db,marks):
+    for sha,keep in marks.items():
+        if keep:
+            db.execute('INSERT OR IGNORE INTO auto_keeps VALUES(?)',(sha,))
+        else:
+            db.execute('DELETE FROM auto_keeps WHERE digest=?',(sha,))
+
+
+def undo_action(db,directory,engine,action):
+    if not action or summary(db)['undo']!=action:
+        raise ValueError('Undo history changed. Refresh duplicate review.')
+    data=json.loads(db.execute('SELECT payload FROM auto_actions WHERE action=?',(action,)).fetchone()[0])
+    for sha,decision in data['after'].items():
+        if db.execute('SELECT decision FROM auto_review WHERE digest=?',(sha,)).fetchone()!=(decision,):
+            raise ValueError('A photo has since been reviewed or imported. Its newer decision was preserved.')
+    for key,values in data['pairs'].items():
+        if db.execute('SELECT decision,chosen FROM auto_pairs WHERE id=?',(key,)).fetchone()!=tuple(values):
+            raise ValueError('A comparison has changed. Refresh duplicate review.')
+    files=data['files']
+    if 'replacement' in data:
+        rep=data['replacement']
+        src=directory/'files'/rep['name']
+        if src.exists() or src.is_symlink():
+            raise ValueError('Original path occupied. Nothing was overwritten.')
+        db.execute("UPDATE auto_actions SET state='restoring' WHERE action=?",(action,))
+        db.commit()
+        restore_library(db,directory,engine,action,rep)
+    if files:
+        # Check before committing the intent so an occupied restore path stays retryable.
+        for digest,name in files.items():
+            src,dst=paths(directory,action,digest,name)
+            if src.exists() or src.is_symlink() or not dst.is_file() or not verified_file(dst,digest,dst.stat().st_size):
+                raise ValueError('Original path occupied or Quarantine copy changed. Nothing was overwritten.')
+        db.execute("UPDATE auto_actions SET state='restoring' WHERE action=?",(action,))
+        db.commit()
+        db.execute('BEGIN IMMEDIATE')
+        relocate(directory,action,files,restore=True)
+        restamp(db,directory,files)
+        db.execute('DELETE FROM auto_quarantine WHERE action=?',(action,))
+    for sha,decision in data['after'].items():
+        if not db.execute("UPDATE auto_review SET decision='duplicate' WHERE digest=? AND decision=?",(sha,decision)).rowcount:
+            raise ValueError('A newer review decision was preserved.')
+    db.executemany("UPDATE auto_pairs SET decision=?,chosen=NULL WHERE id=?",
+                   ((data.get('previous',{}).get(k),k) for k in data['pairs']))
+    change_marks(db,data['marks'])
+    db.execute("UPDATE auto_actions SET state='undone' WHERE action=?",(action,))
+    release(db)
+    return data['focus']
+
+
+def apply_action(queue,db,current,engine,body):
+    choice=body['choice']
+    if 'expected' in body and body['expected']!=summary(db)['undo']:
+        raise ValueError('Review changed. Refresh before continuing.')
+    if choice=='undo':
+        return undo_action(db,queue.directory,engine,body.get('expected'))
+    if choice=='replace':
+        return replace_library(queue,db,current,engine,body)
+    if choice=='reset':
+        # Only reopen untouched intake suggestions. Never reverse an import or a file move.
+        previous={}
+        for key,decision,raw in db.execute("""SELECT p.id,p.decision,p.evidence FROM auto_pairs p
+                LEFT JOIN auto_review x ON x.digest=p.a LEFT JOIN auto_review y ON y.digest=p.b
+                WHERE p.decision IN ('both','different') AND p.chosen IS NULL
+                AND (x.decision IN ('duplicate','pending') OR y.decision IN ('duplicate','pending'))
+                AND coalesce(x.decision,'pending') IN ('duplicate','pending')
+                AND coalesce(y.decision,'pending') IN ('duplicate','pending')"""):
+            try:
+                verify_files(queue,current,engine,json.loads(raw)['files'])
+            except (OSError,ValueError):
+                continue
+            previous[key]=decision
+        marks={d:True for d, in db.execute("SELECT digest FROM auto_keeps JOIN auto_review USING(digest) WHERE decision IN ('pending','duplicate')")}
+        if not previous and not marks:
+            raise ValueError('No eligible Keep or Different image decisions to reset.')
+        db.executemany('UPDATE auto_pairs SET decision=NULL WHERE id=?',((k,) for k in previous))
+        db.executemany('DELETE FROM auto_keeps WHERE digest=?',((d,) for d in marks))
+        release(db)
+        payload=dict(focus=next(iter(previous),None),pairs={k:[None,None] for k in previous},marks=marks,
+                     files={},after={},previous=previous)
+        db.execute("INSERT INTO auto_actions(action,created,label,state,payload) VALUES(?,?,'reset','done',?)",
+                   (uuid.uuid4().hex,time.time(),json.dumps(payload)))
+        return payload['focus']
+    keys=body.get('pairs',[body.get('pair')])
+    if not isinstance(keys,list) or not keys or not all(isinstance(k,str) for k in keys):
         raise ValueError('Select the comparisons to resolve.')
     pairs={key:info(db,key) for key in keys}
-    verify_files(queue,current,engine,{f['sha']:f for pair in pairs.values() for f in pair['files']}.values())
-    db.execute('BEGIN IMMEDIATE')
-    for key,pair in pairs.items():
-        if info(db,key)!=pair:
-            raise ValueError('Refresh duplicate review.')
-        db.execute('UPDATE auto_pairs SET decision=? WHERE id=?',(choice,key))
+    records={f['sha']:f for pair in pairs.values() for f in pair['files']}
+    incoming={sha for sha, in db.execute("SELECT digest FROM auto_review WHERE decision='duplicate'")}
+    movable={sha for sha,f in records.items() if sha in incoming and not f.get('library_id')
+             and Path(f['path']).parent==queue.directory/'files' and Path(f['path']).stem==sha}
+    marks={d for d, in db.execute('SELECT digest FROM auto_keeps')}
+    decisions={}
+    set_marks={}
+    targets=set()
+    preferences={}
+    if choice in ('different','both'):
+        decisions={k:(choice,None) for k in pairs}
+    elif choice in ('first','second') and len(pairs)==1:
+        a,b=(f['sha'] for f in pairs[keys[0]]['files'])
+        keeper,other=(a,b) if choice=='first' else (b,a)
+        decisions[keys[0]]=(choice,keeper)
+        if other in movable:
+            targets.add(other)
+    elif choice=='mark':
+        sha=body.get('sha')
+        if sha not in movable or not isinstance(body.get('keep'),bool):
+            raise ValueError('Reference and imported files are protected.')
+        set_marks[sha]=body['keep']
+    elif choice in ('finish','quarantine','only','move'):
+        if choice!='move':
+            # A stale or partial group must never authorize an expanded batch.
+            group=next((g for g in groups(db,queue.directory)['groups'] if g['id']==keys[0]),None)
+            if not group or set(pairs)!={e['id'] for e in group['edges']}:
+                raise ValueError('The group changed. Refresh before continuing.')
+            if choice=='quarantine':
+                targets=movable
+            elif choice=='only':
+                keeper=body.get('sha')
+                if keeper not in records:
+                    raise ValueError('Choose a keeper.')
+                targets=movable-{keeper}
+                preferences={d:keeper for d in records if d!=keeper}
+            else:
+                targets=movable-marks
+                keepers=set(records)-targets
+                if not keepers:
+                    raise ValueError('Mark at least one photo Keep.')
+                if len(keepers)==1:
+                    preferences={d:next(iter(keepers)) for d in targets}
+            decisions={k:('both',None) for k in pairs}
+        else:
+            preferences=body.get('selection')
+            if not isinstance(preferences,dict) or not preferences:
+                raise ValueError('Select incoming copies to move.')
+            targets=set(preferences)
+            if not targets<=movable-marks or not set(preferences.values())<=set(records)-targets:
+                raise ValueError('A keeper or protected file cannot be moved.')
+            for target,keeper in preferences.items():
+                if not any({f['sha'] for f in p['files']}=={target,keeper} for p in pairs.values()):
+                    raise ValueError('Select a directly matching keeper.')
+        for k,p in pairs.items():
+            a,b=(f['sha'] for f in p['files'])
+            if preferences.get(a)==b or preferences.get(b)==a:
+                decisions[k]=('first',a) if preferences.get(b)==a else ('second',b)
+            elif a in targets or b in targets:
+                decisions[k]=('quarantined',None)
+    else:
+        raise ValueError('Choose how to review these copies.')
+    verify_files(queue,current,engine,records.values())
+    files={d:Path(records[d]['path']).name for d in targets}
+    for d in targets:
+        for key, in db.execute('SELECT id FROM auto_pairs WHERE (a=? OR b=?) AND decision IS NULL',(d,d)):
+            decisions.setdefault(key,('quarantined',None))
+        set_marks[d]=False
+    if targets:
+        for d,name in files.items():
+            if db.execute("""SELECT o.filename FROM objects o JOIN object_sites s USING(digest)
+                           WHERE o.digest=? AND s.external_path IS NULL""",(d,)).fetchone()!=(name,):
+                raise ValueError('This file is outside the active intake.')
+    action=uuid.uuid4().hex
+    payload=dict(focus=keys[0],pairs=decisions,marks={d:d in marks for d in set_marks},files=files)
+    db.execute("INSERT INTO auto_actions(action,created,label,state,payload) VALUES(?,?,?,?,?)",
+               (action,time.time(),choice,'moving',json.dumps(payload)))
+    if files:
+        db.commit()
+        db.execute('BEGIN IMMEDIATE')
+        relocate(queue.directory,action,files)
+        db.executemany('INSERT INTO auto_quarantine VALUES(?,?,?)',((d,action,n) for d,n in files.items()))
+        db.executemany("UPDATE auto_review SET decision='quarantined' WHERE digest=?",((d,) for d in files))
+    for key,(decision,chosen) in decisions.items():
+        db.execute('UPDATE auto_pairs SET decision=?,chosen=? WHERE id=?',(decision,chosen,key))
+    change_marks(db,set_marks)
     release(db)
+    payload['after']={sha:state for sha,state in db.execute("SELECT digest,decision FROM auto_review WHERE decision!='duplicate'")
+                      if sha in incoming}
+    db.execute("UPDATE auto_actions SET state='done',payload=? WHERE action=?",(json.dumps(payload),action))
+    return None
+
+
+def plan_moves(queue,db,body):
+    scope=body.get('scope','all')
+    visual=body.get('plan')=='visual'
+    scanner=Engine(queue.directory/'auto-comparison')
+    result=[]
+    with scanner.db() as cache:
+        pixels=dict(cache.execute('SELECT sha,pixel FROM files WHERE pixel IS NOT NULL'))
+    for g in groups(db,queue.directory)['groups']:
+        records={f['sha']:dict(f) for f in g['files']}
+        links={}
+        for edge in g['edges']:
+            links[frozenset((edge['a'],edge['b']))]=edge['id']
+            for f in info(db,edge['id'])['files']:
+                records[f['sha']].update(path=f['path'],stamp=f['stamp'],pixel=f.get('pixel') or pixels.get(f['sha']))
+        files=list(records.values())
+        if visual:
+            separated={tuple(sorted((a,b))) for a in records for b in records if a!=b and frozenset((a,b)) not in links}
+            moves=scanner._verified_group(files,set(),separated,scope)
+        else:
+            moves=[]
+            kept=[]
+            for r in sorted(files,key=lambda r:(r['reference'],r['keep'],r['date'] or ''),reverse=True):
+                match=next((k for k in kept if (scope!='folder' or Path(k['path']).parent==Path(r['path']).parent)
+                    and frozenset((r['sha'],k['sha'])) in links and
+                    (k['sha']==r['sha'] or (body.get('plan')=='pixels' and k['pixel'] and k['pixel']==r['pixel']))),None)
+                if match and not r['keep']:
+                    moves.append(dict(target=r,keeper=match))
+                else:
+                    kept.append(r)
+        result.extend(dict(target=m['target']['sha'],keeper=m['keeper']['sha']) for m in moves)
+    return dict(moves=result)
 
 
 @tracking.journal().action('manual')
 def review(queue,current,engine,body):
-    with closing(queue.connect()) as db, db:
-        choice=body.get('choice')
-        if 'pairs' in body:
-            dismiss_links(queue,db,current,engine,body['pairs'],choice)
-        elif choice:
-            key=body.get('pair')
-            pair=info(db,key)
-            files=pair['files']
-            if choice not in ('different','first','second','both'):
-                raise ValueError('Choose how to review this pair.')
-            verify_files(queue,current,engine,files)
-            selected=None
-            if choice in ('first','second'):
-                selected=files[1 if choice=='second' else 0]['sha']
+    with review_lock, closing(queue.connect()) as db, db:
+        recover(db,queue.directory,engine)
+        focus=None
+        if body.get('plan'):
+            return plan_moves(queue,db,body)
+        if body.get('view')=='history':
+            return [dict(created=t,state=state,label=label,files=list(json.loads(raw)['files'].values()))
+                    for t,state,label,raw in db.execute('SELECT created,state,label,payload FROM auto_actions ORDER BY seq DESC LIMIT 200')]
+        if body.get('choice'):
             db.execute('BEGIN IMMEDIATE')
-            if info(db,key)!=pair:
-                raise ValueError('Refresh duplicate review.')
-            db.execute('UPDATE auto_pairs SET decision=?,chosen=? WHERE id=?',(choice,selected,key))
-            if selected:
-                other=next(f['sha'] for f in files if f['sha']!=selected)
-                if db.execute("UPDATE auto_review SET decision='skipped' WHERE digest=? AND decision='duplicate'",(other,)).rowcount:
-                    db.execute("UPDATE auto_pairs SET decision='skipped' WHERE (a=? OR b=?) AND decision IS NULL",(other,other))
-            release(db)
+            try:
+                focus=apply_action(queue,db,current,engine,body)
+            except Exception:
+                db.rollback()
+                recover(db,queue.directory,engine)
+                raise
         if body.get('view')=='groups':
-            return groups(db,queue.directory)
+            result=dict(groups(db,queue.directory),focus=focus)
+            library_files=[r for g in result['groups'] for r in g['files'] if r['library_info']]
+            if library_files and current.get('config',{}).get('character_id'):
+                try:
+                    catalog=engine.library.catalog(current['config']['character_id'])
+                    indexed={(m['id'],m['sha']):m for m in catalog['files']}
+                    for r in library_files:
+                        f=next(f for f in info(db,r['pair'])['files'] if f['sha']==r['sha'])
+                        meta=indexed.get((f['library_id'],r['sha']))
+                        if meta:
+                            r['library_info']={k:meta[k] for k in ('name','character_name','favorite','featured',
+                                'categories','in_review','in_purgatory','in_all','sets') if k in meta}
+                except (OSError,ValueError):
+                    # Review can still show independent groups. Actions revalidate their own originals.
+                    pass
+            return result
+        if body.get('view')=='result':
+            return dict(summary(db),count=db.execute('SELECT count(*) FROM auto_pairs WHERE decision IS NULL').fetchone()[0],focus=focus)
         count=db.execute('SELECT count(*) FROM auto_pairs WHERE decision IS NULL').fetchone()[0]
         if body.get('view')=='count':
             return dict(count=count)

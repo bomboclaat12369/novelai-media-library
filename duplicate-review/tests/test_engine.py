@@ -107,11 +107,40 @@ class EngineTests(unittest.TestCase):
         self.assertTrue(any(p['kind'] == 'Exact bytes' for p in remains))
         self.assertTrue(any(p['kind'] != 'Exact bytes' for p in remains))
         history = self.engine.history()
-        self.assertEqual(sha256(Path(history[0]['dst'])), original_hash)
+        self.assertEqual(history[0]['dst'], '')
+        self.assertFalse((self.incoming/QUARANTINE).exists())
+        self.assertEqual(sha256(Path(history[0]['keeper_path'])), original_hash)
         self.engine = Engine(self.base/'state')
         self.engine.undo()
         self.assertEqual(sha256(target), original_hash)
         self.assertGreater(self.engine.view()['count'], 0)
+
+    def test_quarantine_all_retains_one_copy_and_recovers_exact_batch(self):
+        artwork().save(self.incoming/'a.jpg')
+        digest=sha256(self.incoming/'a.jpg')
+        for name in ['b.jpg','c.jpg']:
+            shutil.copy2(self.incoming/'a.jpg',self.incoming/name)
+        self.scan()
+        group=self.engine.groups()['groups'][0]
+        self.engine.quarantine_group(group['id'],self.engine.revision)
+        self.engine.thread.join(20)
+        self.assertEqual(len(list((self.incoming/QUARANTINE).rglob('*.jpg'))),1)
+        self.assertEqual(len(list(self.incoming.glob('*.jpg'))),0)
+        self.engine.undo()
+        self.engine.thread.join(20)
+        self.assertEqual([sha256(p) for p in self.incoming.glob('*.jpg')],[digest]*3)
+
+    def test_exact_undo_refuses_changed_survivor(self):
+        artwork().save(self.incoming/'a.jpg')
+        shutil.copy2(self.incoming/'a.jpg', self.incoming/'b.jpg')
+        pair=self.scan()['pairs'][0]
+        self.engine.review(pair['id'],'right')
+        keeper=Path(pair['left']['path'])
+        artwork(8).save(keeper)
+        with self.assertRaisesRegex(ValueError,'surviving copy'):
+            self.engine.undo()
+        self.assertFalse(Path(pair['right']['path']).exists())
+        self.assertFalse((self.incoming/QUARANTINE).exists())
 
     def test_changed_files_and_occupied_restore_are_blocked(self):
         artwork().save(self.incoming/'a.jpg')

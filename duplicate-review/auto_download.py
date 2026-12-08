@@ -79,7 +79,9 @@ def status(directory):
         if legacy and counts.get('pending'):
             counts['checking']=counts.pop('pending')
         pairs=0 if legacy else db.execute('SELECT count(*) FROM auto_pairs WHERE decision IS NULL').fetchone()[0]
-        return dict(sources=sources,counts=counts,batch=json.loads(last[0]) if last else None,pairs=pairs,legacy=legacy)
+        undo=bool(db.execute("SELECT 1 FROM sqlite_schema WHERE name='auto_actions'").fetchone()
+                  and db.execute("SELECT 1 FROM auto_actions WHERE state IN ('done','moving','restoring') LIMIT 1").fetchone())
+        return dict(sources=sources,counts=counts,batch=json.loads(last[0]) if last else None,pairs=pairs,legacy=legacy,undo=undo)
 
 
 def preview_path(directory,db,digest):

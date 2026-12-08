@@ -83,8 +83,10 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES + '/pl
     assert.equal(await review.locator('#groupList .group-button').count(),1);
     assert.equal(await review.locator('#grid .card').count(),2);
     assert.ok(await review.locator('#grid img').evaluateAll(images=>Promise.all(images.map(i=>i.decode())).then(()=>images.every(i=>i.naturalWidth>0))));
-    for(const id of ['moveSelected','quarantineGroup','fileActions','undo','finishGroup'])
-      assert.equal(await review.locator('#'+id).isVisible(),false,id);
+    for(const id of ['moveSelected','quarantineGroup','undo','finishGroup','clearSelection','history','autoPixels','previewVerified'])
+      assert.equal(await review.locator('#'+id).isVisible(),true,id);
+    assert.equal(await review.locator('#undo').isDisabled(),true);
+    assert.equal(await review.locator('#grid input:disabled').count(),1);
     await review.getByRole('button',{name:'Compare large'}).click();
     await review.getByLabel('Zoom both previews').selectOption('150');
     assert.equal(await review.locator('#leftImage').evaluate(el=>el.src.includes('/auto-file?')),true);
@@ -94,6 +96,12 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES + '/pl
     await page.getByRole('button',{name:'Review duplicates (1)',exact:true}).click();
     assert.ok(await page.getByText('Auto-download review (0)',{exact:true}).isVisible());
     await review.getByRole('button',{name:'Different photos'}).click();
+    await review.getByText('No pending groups',{exact:true}).waitFor();
+    await review.locator('#undo').click();
+    await review.locator('#grid .card').nth(1).waitFor();
+    await review.getByRole('button',{name:'Different photos'}).click();
+    await review.getByText('No pending groups',{exact:true}).waitFor();
+    await review.getByRole('button',{name:'Back to Downloads'}).click();
     await pairs.waitFor({state:'detached'});
     await page.getByRole('button',{name:'Auto-download review (1)',exact:true}).waitFor();
     assert.deepEqual(errors,[]);

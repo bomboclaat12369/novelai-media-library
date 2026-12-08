@@ -1,53 +1,101 @@
-// Use the standard group list, cards and comparison viewer with the intake journal.
+// Same controls, cards, split dialog, keyboard shortcuts and comparison as a folder scan.
+// All file operations are scoped to the current collection's intake journal.
+let autoUndo=null;
+const autoRequest=data=>api('/api/organizer/auto-pairs',{job:autoJob,...data});
 function startAutoReview(){
-  snapshot={status:{running:false},stats:{},download_review:true};
+  snapshot={status:{running:false},stats:{}};
   document.querySelector('body > div:first-child').classList.add('hidden');
   document.querySelector('aside').classList.add('hidden');
   document.querySelector('.layout').style.display='block';
-  for(const id of ['autoToolbar','undo','fileActions','finishGroup','quarantineGroup','moveSelected','clearSelection','help'])$(id).classList.add('hidden');
-  for(const id of ['files','status','reviewQueue','autoInfo'])$(id).closest('main > div').classList.add('hidden');
+  for(const id of ['status','reviewQueue'])$(id).closest('main > div').classList.add('hidden');
   document.querySelector('header .eyebrow').textContent='AUTO-DOWNLOAD';
-  const back=$('quit');
-  back.textContent='Back to Downloads';
-  back.onclick=()=>autoExit(false);
+  $('quit').textContent='Back to Downloads';
+  $('quit').onclick=()=>autoExit();
   document.addEventListener('keydown',event=>{
-    if(event.key==='Escape'&&!document.querySelector('dialog[open]')&&!busy)autoExit(false)
+    if(event.key==='Escape'&&!document.querySelector('dialog[open]')&&!busy)autoExit()
   });
-  $('undo').disabled=true;
   $('sort').options[2].textContent='Newest post first';
   $('sort').onchange=()=>task(async()=>{sortAutoGroups();groupIndex=0;await showGroup()});
-  $('keepGroup').onclick=()=>autoResolve({choice:'both',pairs:groups[groupIndex].edges.map(e=>e.id)});
-  const different=button('Different photos',()=>autoResolve({choice:'different',pairs:groups[groupIndex].edges.map(e=>e.id)}));
+  $('undo').onclick=()=>autoResolve({choice:'undo'});
+  $('applyReplace').onclick=()=>{
+    const source=knownFiles.get(replaceContext.source),target=knownFiles.get(replaceContext.target);
+    const edge=autoLink(source,target);
+    $('replaceDialog').close();
+    if(!edge)return toast('Choose a directly matching Library copy.',true);
+    autoResolve({choice:'replace',pair:edge.id,sha:source.sha});
+  };
+  $('finishGroup').onclick=()=>autoGroupAction('finish');
+  $('quarantineGroup').onclick=()=>autoGroupAction('quarantine');
+  $('keepGroup').onclick=()=>autoGroupAction('both');
+  $('moveSelected').onclick=()=>autoMove([...selected.values()].map(m=>({target:knownFiles.get(m.target),keeper:knownFiles.get(m.keeper)})));
+  const different=button('Different photos',()=>autoGroupAction('different'));
   different.id='autoDifferent';$('keepGroup').before(different);
-  $('selectionCount').classList.remove('selected-info');
-  $('selectionCount').textContent='Loading comparisons…';
-  $('empty').querySelector('h2').textContent='Loading comparisons…';
-  $('empty').querySelector('p').textContent='';
+  $('applySplit').onclick=()=>{
+    const hashes=new Set(members.filter(r=>splitContext.ids.has(r.id)).map(r=>r.sha));
+    const pairs=groups[groupIndex].edges.filter(e=>hashes.has(e.a)!==hashes.has(e.b)).map(e=>e.id);
+    $('splitDialog').close();autoResolve({choice:'different',pairs});
+  };
   $('empty').querySelector('.eyebrow').textContent='AUTO-DOWNLOAD';
   const retry=button('Refresh',()=>task(()=>loadAutoGroups()));
-  retry.id='autoRefresh';$('selectionCount').after(retry);
+  retry.id='autoRefresh';
+  $('history').classList.remove('full');
+  $('reset').classList.remove('full');
+  $('reset').style.marginTop='';
+  $('reset').onclick=()=>dialog('Show dismissed matches again?','Reopen eligible Keep and Different image decisions in this collection. Imported and quarantined files stay in place.',()=>autoResolve({choice:'reset'}));
+  $('undo').before($('history'),$('reset'),retry);
+  $('history').onclick=()=>task(async()=>{
+    const rows=await autoRequest({view:'history'});
+    dialog('Move history',rows.length?rows.map(r=>new Date(r.created*1000).toLocaleString()+' · '+r.label+' · '+r.state+
+      (r.files.length?'\n'+r.files.join('\n'):'')).join('\n\n'):'No review decisions yet.')
+  });
+  $('autoPixels').onclick=()=>autoPlan('pixels');
+  $('exactBulk').onclick=()=>autoPlan('bytes');
+  $('previewVerified').onclick=()=>autoPlan('visual',true);
+  $('autoVerified').onclick=()=>autoPlan('visual');
+  $('viewVerified').onclick=()=>task(()=>openVerifiedPreview(verifiedPreview));
+  for(const role of ['Keeper','Target'])$('verifiedOpen'+role).onclick=()=>task(()=>openReviewFile(verifiedPreview.moves[verifiedIndex][role.toLowerCase()]));
+  $('applyVerified').onclick=()=>{
+    const moves=verifiedPreview.moves.filter(m=>!verifiedExcluded.has(m.target.id));
+    $('verifiedDialog').close();
+    dialog('Apply approved moves?',moves.length+' copies will move to Quarantine. Undo restores this batch.',()=>autoMove(moves));
+  };
+  for(const side of ['left','right']){
+    const prefer=button('Same photo · prefer this version',()=>autoChooseVersion(...[side,side==='left'?'right':'left'].map(s=>members.find(r=>r.id===Number($(s+'Choice').value)))));
+    prefer.id=side+'Prefer';$(side+'KeepChoice').after(prefer);
+  }
   parent.postMessage('auto-review-ready',window.origin);
   task(()=>loadAutoGroups())
 }
 
-function autoExit(complete){
-  if(window.parent!==window)parent.postMessage(complete?'auto-review-complete':'auto-review-close',window.origin);
+function autoExit(){
+  if(window.parent!==window)parent.postMessage(groups.length||!autoUndo?'auto-review-close':'auto-review-complete',window.origin);
   else location.assign('/organizer')
 }
 
 function autoReviewControls(){
-  const count=groups[groupIndex]?.count||0;
-  $('prev').disabled=busy||groupIndex<=0;
-  $('next').disabled=busy||groupIndex+1>=groups.length;
-  $('autoDifferent').classList.toggle('hidden',count!==2);
-  $('keepGroup').textContent=count===2?'Keep both':'Keep all / dismiss group';
-  $('reviewHelp').textContent='Choose the version you prefer. Other downloads in that comparison go to Skipped. Existing files and Media Library stay unchanged.';
-  for(const id of ['sort','compare','autoDifferent','keepGroup','autoRefresh','quit'])$(id).disabled=busy;
-  for(const el of document.querySelectorAll('#grid button,#groupList button'))el.disabled=busy;
-  for(const side of ['Left','Right']){
-    const b=$('keep'+side);
-    b.disabled=busy||b.dataset.unmatched==='yes'
+  $('autoDifferent').classList.toggle('hidden',members.length!==2);
+  for(const id of ['autoDifferent','autoRefresh','history','quit'])$(id).disabled=busy;
+  $('undo').disabled=busy||!autoUndo;
+  $('reviewHelp').textContent='Mark the photos to keep, then finish the group. Only incoming copies can move. Confirmed versions keep their post history.';
+  $('movedLabel').textContent='in Quarantine';
+  $('files').textContent=knownFiles.size.toLocaleString();
+  $('files').nextElementSibling.textContent='images in review';
+  $('moved').textContent=(snapshot.stats.moved||0).toLocaleString();
+  $('viewVerified').classList.toggle('hidden',!verifiedPreview);
+  if(!groups.length&&!busy){
+    $('empty').querySelector('h2').textContent='No pending groups';
+    $('empty').querySelector('p').textContent='Return to Downloads to review kept photos.'+(autoUndo?' You can still undo the last action.':'');
   }
+}
+
+function autoCard(r,row,badge){
+  badge.textContent=r.source==='Media Library'?'In library · protected':r.reference?'Protected reference':'Incoming copy';
+  if(members.length===2)row.append(button('Same photo · prefer this version',()=>autoChooseVersion(r,members.find(o=>o.id!==r.id))));
+  else row.append(button('Compare two versions…',()=>openCompare(r.id)));
+}
+
+function autoCompareControls(a,b){
+  for(const side of ['left','right'])$(side+'Prefer').disabled=busy||!autoLink(a,b)
 }
 
 function sortAutoGroups(){
@@ -56,63 +104,100 @@ function sortAutoGroups(){
     (order==='fewest'?a.count-b.count:b.count-a.count)||a.order-b.order)
 }
 
-async function loadAutoGroups(){
-  let result;
-  try{result=await api('/api/organizer/auto-pairs',{job:autoJob,view:'groups'})}
-  catch(e){$('selectionCount').textContent='Could not load comparisons. Refresh to retry.';throw e}
+function autoSummary(result){
+  autoUndo=result.undo;
+  snapshot.stats.moved=result.moved;
+  verifiedPreview=null;
+}
+
+async function loadAutoGroups(focus=null){
+  const result=await autoRequest({view:'groups'});
+  autoSummary(result);
   groups=result.groups;
   groups.forEach((g,i)=>{
     g.order=i;
-    g.date=g.files.map(r=>r.date||'').sort().at(-1);
+    g.date=g.files.map(r=>r.date||'').sort().at(-1)||'';
   });
-  seenRevision++;upcomingPair=null;
+  selected.clear();seenRevision++;upcomingPair=null;
   sortAutoGroups();
+  const index=groups.findIndex(g=>g.edges.some(e=>e.id===focus));
+  if(index>=0)groupIndex=index;
   await showAutoGroup()
 }
 
 async function showAutoGroup(prepared){
   closeCompare();knownFiles.clear();
-  if(!groups.length){autoExit(true);return}
-  const comparisons=groups.reduce((n,g)=>n+g.edges.length,0);
-  $('selectionCount').textContent=groups.length+' group'+(groups.length===1?'':'s')+' to review'+
-    (comparisons>groups.length?' · '+comparisons+' comparisons':'');
-  groupIndex=Math.min(groupIndex,groups.length-1);
+  for(const g of groups)for(const r of g.files)knownFiles.set(r.id,r);
+  snapshot.stats.total=knownFiles.size;
+  groupIndex=Math.max(0,Math.min(groupIndex,groups.length-1));
   await showGroup(prepared);
   $('groupList').querySelector('.active')?.scrollIntoView({block:'nearest'})
 }
 
-function autoLink(a,b){
-  return groups[groupIndex]?.edges.find(e=>(e.a===a.sha&&e.b===b.sha)||(e.a===b.sha&&e.b===a.sha))
-}
-
-function autoCompareChoice(side,a,b){
-  const pick=$(side==='left'?'keepLeft':'keepRight');
-  const matched=!!autoLink(a,b);
-  pick.dataset.unmatched=matched?'no':'yes';
-  pick.disabled=busy||!matched;
-  pick.title=matched?'':'These two files only share a match with another copy.';
-  if(!matched)pick.textContent='No direct match'
+function autoLink(a,b,g=groups[groupIndex]){
+  return g?.edges.find(e=>(e.a===a.sha&&e.b===b.sha)||(e.a===b.sha&&e.b===a.sha))
 }
 
 function autoChooseVersion(a,b){
   const edge=autoLink(a,b);
-  if(edge)autoResolve({pair:edge.id,choice:edge.a===a.sha?'first':'second'})
+  if(edge)return autoResolve({pair:edge.id,choice:edge.a===a.sha?'first':'second'})
 }
 
-function autoSeparate(record){
-  const pairs=groups[groupIndex].edges.filter(e=>e.a===record.sha||e.b===record.sha).map(e=>e.id);
-  autoResolve({choice:'different',pairs})
+function autoGroupAction(choice,extra={}){
+  return autoResolve({choice,pairs:groups[groupIndex].edges.map(e=>e.id),...extra})
 }
 
-function autoResolve(action){
+function autoMark(r){
+  if(r.protected)return;
   return task(async()=>{
-    const group=groups[groupIndex];
-    const total=groups.reduce((n,g)=>n+g.edges.length,0);
-    const result=await api('/api/organizer/auto-pairs',{job:autoJob,view:'count',...action});
-    if(group.count===2&&result.count===total-1){
-      const warm=upcomingPair;
-      groups.splice(groupIndex,1);
-      await showAutoGroup(warm)
-    }else await loadAutoGroups()
+    autoSummary(await autoRequest({view:'result',expected:autoUndo,choice:'mark',pair:r.pair,sha:r.sha,keep:!r.keep}));
+    r.keep=!r.keep;
+    selected.delete(r.id);renderCards();
+    if($('compareDialog').open)updateCompare();
   })
+}
+
+function autoMove(moves,withinTask=false){
+  const selection={},pairs=[];
+  for(const {target,keeper} of moves){
+    const edge=groups.find(g=>autoLink(target,keeper,g));
+    if(!edge)return toast('Select a directly matching keeper.',true);
+    pairs.push(autoLink(target,keeper,edge).id);
+    selection[target.sha]=keeper.sha;
+  }
+  return (withinTask?applyAutoAction:autoResolve)({choice:'move',selection,pairs})
+}
+
+function autoPlan(plan,preview=false){
+  return task(async()=>{
+    $('autoInfo').textContent='Checking copies…';
+    const result=await autoRequest({plan,scope:$('exactScope').value});
+    const files=new Map([...knownFiles.values()].map(r=>[r.sha,r]));
+    const moves=result.moves.map(m=>({target:files.get(m.target),keeper:files.get(m.keeper)}));
+    if(moves.some(m=>!m.target||!m.keeper))throw Error('The queue changed. Refresh before continuing.');
+    $('autoInfo').textContent=moves.length+' matching copies. Identical bytes are already reused. Other removals go to Quarantine.';
+    if(plan==='visual'){
+      if(!moves.length)return;
+      if(preview)return openVerifiedPreview({moves,token:String(Date.now())});
+      return autoMove(moves,true);
+    }
+    selected.clear();
+    for(const {target,keeper} of moves)selected.set(target.id,{target:target.id,keeper:keeper.id,proof:plan});
+    updateCards()
+  })
+}
+
+function autoResolve(action){return task(()=>applyAutoAction(action))}
+
+async function applyAutoAction(action){
+  const group=groups[groupIndex];
+  const total=groups.reduce((n,g)=>n+g.edges.length,0);
+  const result=await autoRequest({view:'result',expected:autoUndo,...action});
+  autoSummary(result);
+  if(group?.count===2&&!['move','undo','reset'].includes(action.choice)&&result.count===total-1){
+    for(const r of group.files)selected.delete(r.id);
+    const warm=upcomingPair;
+    groups.splice(groupIndex,1);
+    await showAutoGroup(warm)
+  }else await loadAutoGroups(result.focus)
 }

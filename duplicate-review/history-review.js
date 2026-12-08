@@ -8,7 +8,7 @@ function reviewPreview(r,size){
  if(autoJob)return '/api/organizer/auto-file?'+new URLSearchParams({job:autoJob,token,id:r.sha,pair:r.pair});
  return (historyModeActive()?'/api/bulk/image?id='+encodeURIComponent(r.origin_id):'/api/preview?id='+r.id)+'&size='+size+'&token='+token}
 function openReviewFile(r,reveal=false){
- if(autoJob)return window.open(reviewPreview(r,0),'_blank','noopener,noreferrer');
+ if(autoJob)return autoRequest({view:reveal?'reveal':'open',pair:r.pair,sha:r.sha});
  return api(historyModeActive()?'/api/history/'+(reveal?'reveal':'open'):'/api/'+(reveal?'reveal':'open'),{id:historyModeActive()?r.origin_id:r.id})}
 function historyLabel(s){return ({pending:'Unresolved',deferred:'Deferred',discarded:'Intentionally discarded',no_counterpart:'Previously marked no counterpart — unresolved'})[s]||s}
 function historyControls(){

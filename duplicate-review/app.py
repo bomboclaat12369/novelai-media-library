@@ -493,6 +493,24 @@ def make_server(engine, port=0, token=None):
                         import auto_duplicates
                         queue=DownloadQueue(downloads.directory(collection),collection)
                         auto_download.setup(queue)
+                        if body.get('view') in ('open','reveal'):
+                            with source_preview.readonly(queue.database) as db:
+                                files=auto_duplicates.info(db,body.get('pair'))['files']
+                                record=next((f for f in files if f['sha']==body.get('sha')),None)
+                                if not record:
+                                    raise ValueError('Refresh duplicate review.')
+                                file=auto_duplicates.checked_path(queue.directory,current,engine,record)
+                            reveal=body['view']=='reveal'
+                            if os.name=='nt':
+                                if reveal:
+                                    subprocess.Popen(['explorer.exe','/select,',str(file)])
+                                else:
+                                    os.startfile(str(file))
+                            elif sys.platform=='darwin':
+                                subprocess.Popen(['open','-R',str(file)] if reveal else ['open',str(file)])
+                            else:
+                                subprocess.Popen(['xdg-open',str(file.parent if reveal else file)])
+                            return self.send(200,{})
                         return self.send(200,auto_duplicates.review(queue,current,engine,body))
                     if path.endswith('/auto-review'):
                         return self.send(200,auto_download.review(DownloadQueue(downloads.directory(collection),collection),body))

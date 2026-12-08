@@ -7,6 +7,7 @@ import json
 import re
 from datetime import date
 import os
+import shutil
 from pathlib import Path
 import sqlite3
 import threading
@@ -26,7 +27,7 @@ import crop_match
 import same_photo
 from search_index import SearchIndexes
 
-VERSION = '2.0.113'
+VERSION = '2.0.114'
 ALGORITHM = 1
 QUARANTINE = '_Duplicate_Review_Quarantine'
 EXTENSIONS = {'.jpg', '.jpeg', '.jpe', '.jfif', '.png', '.webp', '.bmp', '.tif', '.tiff', '.avif', '.gif'}
@@ -208,6 +209,40 @@ def pair_key(a, b, move=None):
     # Decisions apply to these particular paths and contents, not every identical file.
     parts = sorted((move.original(row['path']) if move else row['path'])+'\0'+row['sha'] for row in (a,b))
     return hashlib.sha256('\n'.join(parts).encode()).hexdigest()
+
+
+def delete_exact(source, keeper, digest):
+    """Both paths must still identify the approved bytes at deletion time."""
+    if source == keeper or any(not p.is_file() or linked(p) or p.resolve() != p for p in (source, keeper)):
+        raise ValueError('The original and surviving copy must be distinct regular files.')
+    stamps = [stat_key(p) for p in (source, keeper)]
+    if (sha256(source) != digest or sha256(keeper) != digest
+            or stamps != [stat_key(p) for p in (source, keeper)]):
+        raise ValueError('An exact copy changed. No file was deleted.')
+    source.unlink()
+
+
+def restore_exact(src, keeper, digest):
+    if not keeper.is_file() or linked(keeper) or keeper.resolve() != keeper or sha256(keeper) != digest:
+        raise ValueError('The surviving copy is missing or changed. Cannot recreate the exact duplicate.')
+    tmp = src.with_name('.restore-' + uuid.uuid4().hex)
+    with tmp.open('xb') as out:
+        try:
+            with keeper.open('rb') as original:
+                shutil.copyfileobj(original, out)
+        except BaseException:
+            out.close()
+            tmp.unlink()
+            raise
+    try:
+        if sha256(tmp) != digest:
+            raise ValueError('The surviving copy changed while restoring.')
+        if os.name == 'nt':
+            tmp.rename(src)
+        else:
+            os.link(tmp, src)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 class Engine:
@@ -960,14 +995,20 @@ class Engine:
             raise ValueError('Quarantine must be a regular local folder, not a link.')
         move_id = uuid.uuid4().hex
         destination = qroot / move_id / source.relative_to(root)
-        destination.parent.mkdir(parents=True, exist_ok=False)
+        exact = survivor is not None and survivor['sha'] == target['sha']
+        if not exact:
+            destination.parent.mkdir(parents=True, exist_ok=False)
         # Commit the journal BEFORE rename, so an interrupted move can be recovered.
         db.execute('INSERT INTO moves(id,src,dst,sha,state,created,batch,keeper_sha,keeper_path) VALUES (?,?,?,?,?,?,?,?,?)',
-                   (move_id, str(source), str(destination), target['sha'], 'pending', time.time(), batch,
-                    survivor['sha'] if survivor and record_link else None, survivor['path'] if survivor and record_link else None))
+                   (move_id, str(source), '' if exact else str(destination), target['sha'], 'pending', time.time(), batch,
+                    survivor['sha'] if survivor and (record_link or exact) else None,
+                    survivor['path'] if survivor and (record_link or exact) else None))
         db.commit()
         try:
-            source.rename(destination)  # Same-volume; no copy/delete fallback.
+            if exact:
+                delete_exact(source, Path(survivor['path']), target['sha'])
+            else:
+                source.rename(destination)  # Same-volume; no copy/delete fallback.
         except Exception:
             db.execute("UPDATE moves SET state='failed' WHERE id=?", (move_id,))
             raise
@@ -989,6 +1030,8 @@ class Engine:
                     self.add_pair(db, replacement, dict(other), 'Exact pixels' if edge['kind']=='Exact bytes' and replacement['sha']!=other['sha'] else edge['kind'], edge['score'], dismissed)
         self.invalidate_groups()
         # Do not discard match edges: Undo restores them immediately.
+        if exact:
+            return {'message': 'Deleted an exact copy. Undo can recreate it from the surviving file.', 'destination': ''}
         return {'message': 'Moved to quarantine. Undo is available.', 'destination': str(destination)}
 
     def recover_moves(self):
@@ -996,7 +1039,13 @@ class Engine:
             for row in db.execute("SELECT * FROM moves WHERE state IN ('pending','restoring')").fetchall():
                 src, dst = Path(row['src']), Path(row['dst'])
                 state = None
-                if dst.is_file() and not src.exists() and sha256(dst) == row['sha']:
+                if not row['dst'] and row['keeper_sha'] == row['sha']:
+                    if not src.exists():
+                        state = 'moved'
+                    elif src.is_file() and sha256(src) == row['sha']:
+                        state = 'restored'
+                        db.execute('UPDATE files SET stamp=? WHERE path=?', (stat_key(src), row['src']))
+                elif dst.is_file() and not src.exists() and sha256(dst) == row['sha']:
                     state = 'moved'
                 elif src.is_file() and not dst.exists() and sha256(src) == row['sha']:
                     state = 'restored'
@@ -1008,7 +1057,8 @@ class Engine:
         src, dst = Path(row['src']), Path(row['dst'])
         if src.exists() or src.is_symlink():
             raise ValueError('Cannot restore: the original path is occupied. Move that file elsewhere first. Nothing was overwritten.')
-        if not dst.is_file() or linked(dst) or sha256(dst) != row['sha']:
+        exact = not row['dst'] and row['keeper_sha'] == row['sha'] and row['keeper_path']
+        if not exact and (not dst.is_file() or linked(dst) or sha256(dst) != row['sha']):
             raise ValueError('The quarantined file is missing or changed; it was not restored.')
         if any(linked(parent) for parent in src.parents if parent.exists()):
             raise ValueError('The original folder now contains a link. Restore it manually.')
@@ -1018,7 +1068,9 @@ class Engine:
         # Exclusive creation prevents overwrite even if another process creates src now.
         # Windows rename fails if destination exists. POSIX use atomic hard-link + unlink.
         try:
-            if os.name == 'nt':
+            if exact:
+                restore_exact(src, Path(row['keeper_path']), row['sha'])
+            elif os.name == 'nt':
                 dst.rename(src)
             else:
                 os.link(dst, src)
@@ -1126,7 +1178,7 @@ class Engine:
                     return self.undo_replacement(dict(replacement))
                 if row is None:
                     raise ValueError('There are no moves to undo.')
-                rows = (db.execute("SELECT * FROM moves WHERE state='moved' AND batch=? ORDER BY created DESC", (row['batch'],)).fetchall()
+                rows = (db.execute("SELECT * FROM moves WHERE state='moved' AND batch=? ORDER BY created DESC,rowid DESC", (row['batch'],)).fetchall()
                         if row['batch'] else [row])
                 if len(rows) == 1:
                     self._restore(db, row)
@@ -1373,7 +1425,7 @@ class Engine:
             self.status.update(running=True, phase='Moving selected copies', done=0, total=len(moves))
             self.thread = threading.Thread(target=self._run_exact, args=(moves, uuid.uuid4().hex), daemon=True)
             self.thread.start()
-            return {'message':f'Moving {len(moves)} selected copies to quarantine…'}
+            return {'message':f'Checking {len(moves)} selected copies. Only identical bytes will be deleted.'}
 
     @tracking.journal().action("automatic")
     def _run_exact(self, moves, batch, keep_records=None, finish=True):
@@ -1608,11 +1660,14 @@ class Engine:
             self.exact_plan = None
             self.cancel.clear()
             self.status.update(running=True, phase='Moving all incoming copies in group', done=0, total=len(targets))
-            self.thread = threading.Thread(target=self._run_quarantine_group, args=(targets, uuid.uuid4().hex), daemon=True)
+            # Process identical extras before the last remaining file. Undo restores in reverse order.
+            survivors={r['sha']:r for r in targets}
+            survivors.update({r['sha']:r for r in files if r['reference'] or r.get('library')})
+            self.thread = threading.Thread(target=self._run_quarantine_group, args=(targets, uuid.uuid4().hex,survivors), daemon=True)
             self.thread.start()
-            return {'message': f'Moving all {len(targets)} incoming images in this group to quarantine. Undo restores the batch.'}
+            return {'message': f'Removing {len(targets)} incoming images. One copy of each unique file stays available.'}
 
-    def _run_quarantine_group(self, targets, batch):
+    def _run_quarantine_group(self, targets, batch, survivors):
         moved, failed = 0, 0
         try:
             for index, approved in enumerate(targets):
@@ -1625,13 +1680,23 @@ class Engine:
                             raise ValueError('The file no longer matches the approved group.')
                         # Revalidate/hash each original and journal before renaming;
                         # this explicit action deliberately includes manual Keep choices.
-                        self._move_records(db, target, None, batch=batch)
+                        survivor=survivors[target['sha']]
+                        if survivor['id']==target['id']:
+                            survivor=None
+                        else:
+                            try:
+                                self.validate(survivor,verify_hash=False)
+                            except (OSError,ValueError):
+                                # Quarantine all was requested. Keep this unique, still-valid copy
+                                # in Quarantine if the intended survivor has disappeared or changed.
+                                survivor=None
+                        self._move_records(db, target, survivor, batch=batch)
                     moved += 1
                 except Exception as e:
                     failed += 1
                     self.error(approved['path'], str(e))
                 self.set_status(done=index+1)
-            self.set_status(phase=f'Moved {moved} incoming images to quarantine' + (f' · {failed} skipped (see issues)' if failed else '') + (' · Stopped' if self.cancel.is_set() else '') + ' · Undo last action restores this batch')
+            self.set_status(phase=f'Removed {moved} incoming images' + (f' · {failed} skipped (see issues)' if failed else '') + (' · Stopped' if self.cancel.is_set() else '') + ' · Undo last action restores this batch')
         finally:
             self.set_status(running=False)
 
@@ -1642,7 +1707,8 @@ class Engine:
             keepers = [r for r in files if r['keep']]
             if not keepers:
                 raise ValueError('Mark at least one image Keep before finishing.')
-            moves = [dict(target=r, keeper=keepers[0], proof='manual') for r in files if not r['keep']]
+            moves = [dict(target=r, keeper=next((k for k in keepers if k['sha']==r['sha']),keepers[0]),
+                          proof='manual') for r in files if not r['keep']]
             if not moves:
                 return self.dismiss_group(group_id, revision)
             if self.config().get('scan_kind') == 'library':
@@ -1652,7 +1718,7 @@ class Engine:
             self.status.update(running=True, phase='Moving selected copies', done=0, total=len(moves))
             self.thread = threading.Thread(target=self._run_exact, args=(moves,uuid.uuid4().hex,keepers), daemon=True)
             self.thread.start()
-            return {'message':'Keeping your choices and moving other incoming copies to quarantine.'}
+            return {'message':'Keeping your choices. Only byte-identical extras will be deleted.'}
 
     @tracking.journal().action("manual")
     def split_group(self, group_id, selected_ids, revision):
@@ -1784,7 +1850,7 @@ class Engine:
                 self._move_records(db,dict(live),keeper,batch=operation)
         self._replacement_state(operation,'complete')
         self.invalidate_groups()
-        return {'message':'Library image replaced and verified. Download moved to quarantine. Undo restores both.'}
+        return {'message':'Library image replaced and verified. Redundant download deleted. Undo restores both.'}
 
     def resume_replacements(self):
         with self.lock:

@@ -43,6 +43,35 @@ class LibraryWorkflowTests(unittest.TestCase):
         return group['id'],next(r for r in files if not r['reference']),next(r for r in files if r['library'])
     def replace(self):
         group,source,target=self.choices();return self.engine.replace_library(group,source['id'],target['id'],self.engine.revision)
+    def test_auto_download_replace_and_restore(self):
+        import auto_download, auto_duplicates
+        from download_queue import DownloadQueue
+        from test_download_posts import receive
+        queue=DownloadQueue(self.engine.state_dir/'download-intake'/'auto')
+        queue.auto_source='https://x.com/fixture'
+        auto_download.setup(queue)
+        receive(queue,'incoming',123,1,'better.png',self.new.read_bytes())
+        current=dict(config=dict(character_id=self.owner['id']))
+        auto_duplicates.scan(queue,current,self.engine,lambda _:None,lambda:False)
+        def review(**body):
+            return auto_duplicates.review(queue,current,self.engine,dict(view='groups',**body))
+        group,=review()['groups']
+        self.assertEqual(next(r['library_info']['sets'] for r in group['files'] if r['reference']),['Blue Dress'])
+        digest=sha256(self.new)
+        original=queue.directory/'files'/(digest+'.png')
+        result=review(choice='replace',pair=group['id'],sha=digest)
+        self.assertEqual(result['count'],0)
+        self.assertEqual(self.item['sha256'],digest)
+        self.assertTrue(self.item['favorite'])
+        self.assertEqual(self.group['media_ids'],[self.item['id']])
+        self.assertFalse(original.exists())
+        self.assertEqual(queue.stored('incoming'),'complete')
+        restored=review(choice='undo',expected=result['undo'])
+        self.assertEqual(restored['count'],1)
+        self.assertEqual(self.item['sha256'],self.oldsha)
+        self.assertEqual(sha256(original),digest)
+        review(choice='both',pair=group['id'])
+
     def test_compare_replace_quarantine_undo_through_http(self):
         self.assertEqual(self.engine.view()['stats']['total'],2)
         group,source,target=self.choices();self.assertEqual(json.loads(target['library'])['sets'],['Blue Dress'])

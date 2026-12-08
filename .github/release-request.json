@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "id": "workbench-suite-duplicate-review-2.0.113",
+  "id": "workbench-duplicate-actions-2.0.114",
   "components": [
     "workbench"
   ],
   "publish": true,
-  "workbench_notes": "Fix the refused connection when opening Review duplicates from Auto-download inside Media Suite. Reopen your existing matches without rescanning."
+  "workbench_notes": "Auto-download now uses regular duplicate review controls with persistent Undo, batch actions, Quarantine, comparison and Library replacement. Both workflows delete byte-identical extras after verifying the survivor. Undo can recreate those files from the survivor. Other removed versions stay in Quarantine."
 }

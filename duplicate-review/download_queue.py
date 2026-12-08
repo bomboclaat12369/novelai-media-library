@@ -42,6 +42,13 @@ def verified_file(path, digest, size):
 def reviewed_move(directory, source, digest):
     # The duplicate checker owns manual move/Undo state. A missing intake file
     # on its own is never evidence of a deliberate discard.
+    if source.parent == directory/'files' and source.stem == digest and (directory/'downloads.sqlite3').is_file():
+        with closing(sqlite3.connect((directory/'downloads.sqlite3').as_uri()+'?mode=ro',uri=True)) as db:
+            if db.execute("SELECT 1 FROM sqlite_schema WHERE name='auto_quarantine'").fetchone():
+                row=db.execute('SELECT action FROM auto_quarantine WHERE digest=? AND filename=?',(digest,source.name)).fetchone()
+                if row:
+                    from engine import QUARANTINE
+                    return (str(source.parent/QUARANTINE/row[0]/source.name),None,None)
     if directory.parent.name != 'download-intake':
         return None
     review = directory.parent.parent / 'review.sqlite3'
@@ -339,7 +346,8 @@ class DownloadQueue:
                     path.unlink()
                     return 'quarantined'
                 with closing(self.connect()) as db:
-                    candidates = db.execute("SELECT path FROM keeper_index WHERE digest=? ORDER BY path", (digest,))
+                    candidates = db.execute("""SELECT external_path FROM object_sites WHERE digest=? AND external_path IS NOT NULL
+                                            UNION ALL SELECT path FROM keeper_index WHERE digest=?""", (digest,digest))
                     external = next((Path(p) for p, in candidates if verified_file(Path(p), digest, size)), None)
             # Atomic no-clobber install. A restart after linking but before commit reuses the bytes.
             if external is None:

@@ -645,8 +645,8 @@
     setChecks();
     autoReview.textContent='Auto-download review ('+(a.counts?.pending||0)+')';
     const checking=a.counts?.checking||0;
-    pairReview.hidden=!a.pairs;
-    pairReview.textContent='Review duplicates ('+(a.pairs||0)+')';
+    pairReview.hidden=!a.pairs&&!a.undo;
+    pairReview.textContent=a.pairs?'Review duplicates ('+a.pairs+')':'Duplicate history / Undo';
     screenAgain.hidden=!!state.running||!checking||!!resumeToken;
     screenAgain.textContent='Check duplicates ('+checking+')';
     if(a.legacy&&checking&&!state.running&&!resumeToken&&!autoBusy&&dialog.open&&!autoAlert.textContent)runChecks();

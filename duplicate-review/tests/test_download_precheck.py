@@ -57,8 +57,11 @@ class AutoScreen(unittest.TestCase):
         choice='first' if pair['files'][0]['sha']==first else 'second'
         self.assertEqual(self.pair(pair=pair['id'],choice=choice)['count'],0)
         self.assertEqual([r['id'] for r in auto.review(self.q,{})['rows']],[first])
-        self.assertEqual([r['id'] for r in auto.review(self.q,dict(tab='skipped'))['rows']],[small])
+        self.assertFalse(auto.review(self.q,dict(tab='skipped'))['rows'])
+        self.assertEqual(self.q.stored('photo103'),'quarantined')
+        self.assertFalse((self.q.directory/'files'/(small+'.jpg')).exists())
         self.assertEqual(small,self.photo(104,86,(320,420)))
+        self.assertEqual(self.q.stored('photo104'),'quarantined')
         auto.review(self.q,dict(decision='accepted',ids=[first]))
         catalog={}
         attach(catalog,self.q.database,{})
@@ -95,6 +98,108 @@ class AutoScreen(unittest.TestCase):
         self.assertEqual({r['id'] for r in auto.review(self.q,{})['rows']},hashes)
         with self.main.db() as db:
             self.assertEqual(db.execute('SELECT count(*) FROM files').fetchone()[0],0)
+
+    def test_batch_undo_reopens_comparisons_after_restart_without_overwriting(self):
+        hashes={self.photo(401),self.photo(402,84),self.photo(403,90,seed=14),self.photo(404,84,seed=14)}
+        self.scan()
+        groups=self.pair(view='groups')['groups']
+        self.assertEqual(len(groups),2)
+        selection={g['files'][1]['sha']:g['files'][0]['sha'] for g in groups}
+        result=self.pair(choice='move',pairs=[g['id'] for g in groups],selection=selection,view='result')
+        self.assertEqual((result['count'],result['moved']),(0,2))
+        self.q=DownloadQueue(self.q.directory)
+        auto.setup(self.q)
+        self.assertTrue(auto.status(self.q.directory)['undo'])
+        original=self.q.directory/'files'/(next(iter(selection))+'.jpg')
+        original.write_bytes(b'newer file')
+        with self.assertRaisesRegex(ValueError,'occupied'):
+            self.pair(choice='undo',expected=result['undo'])
+        self.assertEqual(original.read_bytes(),b'newer file')
+        original.unlink()
+        restored=self.pair(choice='undo',expected=result['undo'],view='groups')
+        self.assertEqual(restored['count'],2)
+        self.assertIsNone(restored['undo'])
+        for digest in hashes:
+            self.assertEqual(hashlib.sha256((self.q.directory/'files'/(digest+'.jpg')).read_bytes()).hexdigest(),digest)
+        with closing(self.q.connect()) as db:
+            self.assertFalse(db.execute('SELECT 1 FROM auto_pairs WHERE chosen IS NOT NULL').fetchone())
+        with self.assertRaises(ValueError):
+            self.pair(choice='undo',expected=result['undo'])
+
+    def test_keep_split_quarantine_and_undo_with_repost(self):
+        hashes={self.photo(901),self.photo(902,88),self.photo(903,86)}
+        self.scan()
+        g=self.pair(view='groups')['groups'][0]
+        marked=self.pair(choice='mark',sha=g['files'][0]['sha'],pair=g['id'],keep=True,view='result')
+        with self.assertRaisesRegex(ValueError,'changed'):
+            self.pair(choice='quarantine',pairs=[g['id']],view='result')
+        result=self.pair(choice='quarantine',pairs=[e['id'] for e in g['edges']],view='result')
+        self.assertEqual(result['moved'],3)
+        self.assertIn(self.photo(904,88),hashes)
+        self.assertEqual(self.q.stored('photo904'),'quarantined')
+        undo=self.pair(choice='undo',expected=result['undo'],view='groups')
+        self.assertEqual(undo['undo'],marked['undo'])
+        self.assertEqual(undo['count'],3)
+        self.assertEqual(sum(f['keep'] for f in undo['groups'][0]['files']),1)
+        self.assertEqual(self.q.stored('photo904'),'complete')
+        self.pair(choice='undo',expected=marked['undo'])
+        one=self.pair(choice='first',pair=g['id'],view='result')
+        self.assertEqual(one['moved'],1)
+        self.assertEqual(self.pair(choice='undo',expected=one['undo'],view='groups')['count'],3)
+        split=self.pair(choice='different',pairs=[e['id'] for e in g['edges']],view='result')
+        auto.review(self.q,dict(ids=[next(iter(hashes))],decision='accepted'))
+        with self.assertRaisesRegex(ValueError,'preserved'):
+            self.pair(choice='undo',expected=split['undo'])
+
+    def test_failure_during_second_move_rolls_back_first(self):
+        from unittest.mock import patch
+        self.photo(601)
+        self.photo(602,88)
+        self.scan()
+        g=self.pair(view='groups')['groups'][0]
+        relocate=dup.relocate
+        def fail(directory,action,files,**kw):
+            if not kw:
+                relocate(directory,action,dict(list(files.items())[:1]))
+                raise OSError('interrupted')
+            return relocate(directory,action,files,**kw)
+        with patch.object(dup,'relocate',fail),self.assertRaisesRegex(OSError,'interrupted'):
+            self.pair(choice='quarantine',pairs=[g['id']])
+        self.assertIsNone(self.pair(view='groups')['undo'])
+        self.assertEqual(self.q.stored('photo601'),'complete')
+        self.assertEqual(self.q.stored('photo602'),'complete')
+        self.pair(choice='both',pair=g['id'])
+
+    def test_same_pixels_different_bytes_are_quarantined(self):
+        from PIL import PngImagePlugin
+        for i in (1,2):
+            data=io.BytesIO()
+            meta=PngImagePlugin.PngInfo()
+            meta.add_text('comment',str(i))
+            artwork(70).save(data,'PNG',pnginfo=meta)
+            receive(self.q,'image'+str(i),600+i,1,'photo.png',data.getvalue())
+        self.scan()
+        self.assertFalse(self.pair(plan='bytes')['moves'])
+        self.assertFalse(self.pair(plan='visual')['moves'])
+        move,=self.pair(plan='pixels')['moves']
+        g=self.pair(view='groups')['groups'][0]
+        result=self.pair(choice='move',selection={move['target']:move['keeper']},pairs=[g['id']],view='result')
+        self.assertEqual(result['moved'],1)
+        self.assertEqual(len(list((self.q.directory/'files'/dup.QUARANTINE).rglob('*.png'))),1)
+        self.assertEqual(self.pair(choice='undo',expected=result['undo'])['count'],1)
+
+    def test_reset_and_undo_preserve_review_history(self):
+        self.photo(801)
+        self.photo(802,87)
+        self.scan()
+        group=self.pair(view='groups')['groups'][0]
+        decision=self.pair(choice='different',pair=group['id'],view='result')
+        reset=self.pair(choice='reset',expected=decision['undo'],view='groups')
+        self.assertEqual(reset['count'],1)
+        undo=self.pair(choice='undo',expected=reset['undo'],view='groups')
+        self.assertEqual(undo['count'],0)
+        self.assertEqual(undo['undo'],decision['undo'])
+        self.assertEqual(self.pair(choice='undo',expected=undo['undo'])['count'],1)
 
     def test_old_pending_and_existing_collection(self):
         digest=self.photo(201,85,(320,420))
@@ -133,6 +238,12 @@ class AutoScreen(unittest.TestCase):
         self.current['config']=dict(character_id='person')
         self.scan()
         self.assertEqual(auto.status(self.q.directory)['counts'],{'accepted':1,'duplicate':1})
+        self.assertFalse((self.q.directory/'files'/(first+'.jpg')).exists())
+        self.assertEqual(self.q.stored('photo501'),'complete')
+        self.assertEqual(self.photo(503),first)
+        self.assertFalse((self.q.directory/'files'/(first+'.jpg')).exists())
+        self.assertEqual(self.q.stored('photo503'),'complete')
+        self.assertEqual(hashlib.sha256((library/'same.jpg').read_bytes()).hexdigest(),first)
         pair=self.pair()
         self.assertEqual(pair['files'][1]['source'],'Media Library')
         self.pair(pair=pair['id'],choice='first')
