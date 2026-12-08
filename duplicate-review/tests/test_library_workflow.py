@@ -20,10 +20,11 @@ RUNTIME=runpy.run_path(str(SOURCE)) if SOURCE.exists() else None
 
 @unittest.skipUnless(RUNTIME,'Companion source required for integration tests')
 class LibraryWorkflowTests(unittest.TestCase):
+    old_quality=70
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory();self.base=Path(self.temp.name);self.source=self.base/'downloads';self.source.mkdir()
         self.store=RUNTIME['LibraryStore'](self.base/'library');self.store._queue_image_thumbnail=lambda *a:None
-        self.owner=self.store.add_character('Nikki');im=artwork();old=io.BytesIO();im.resize((320,420)).save(old,'JPEG',quality=70)
+        self.owner=self.store.add_character('Nikki');im=artwork();old=io.BytesIO();im.resize((320,420)).save(old,'JPEG',quality=self.old_quality)
         self.item=self.store.import_bytes(old.getvalue(),'old.jpg',self.owner['id'],[],{},'image/jpeg')[0]
         self.item.update(favorite=True,in_all=False);self.group=self.store.create_set(self.owner['id'],'Blue Dress',[self.item['id']]);self.store.save()
         self.oldsha=self.item['sha256'];self.new=self.source/'better.png';im.save(self.new)
@@ -59,6 +60,14 @@ class LibraryWorkflowTests(unittest.TestCase):
         self.assertEqual(next(r['library_info']['sets'] for r in group['files'] if r['reference']),['Blue Dress'])
         digest=sha256(self.new)
         original=queue.directory/'files'/(digest+'.png')
+        plan=review(plan='visual')
+        self.assertEqual(plan['moves'],[])
+        if self.old_quality==70:
+            self.assertEqual(plan['upgrades'],[])  # manual match only
+        else:
+            self.assertEqual(plan['upgrades'],[dict(source=digest,current=self.oldsha,pair=group['id'])])
+        self.assertEqual(self.item['sha256'],self.oldsha)
+        self.assertTrue(original.exists())
         result=review(choice='replace',pair=group['id'],sha=digest)
         self.assertEqual(result['count'],0)
         self.assertEqual(self.item['sha256'],digest)
@@ -71,6 +80,27 @@ class LibraryWorkflowTests(unittest.TestCase):
         self.assertEqual(self.item['sha256'],self.oldsha)
         self.assertEqual(sha256(original),digest)
         review(choice='both',pair=group['id'])
+
+    def check_verified_upgrade(self):
+        group,source,current=self.choices()
+        for preview in (True,False):
+            self.engine.start_verified(self.engine.revision,preview=preview)
+            self.engine.thread.join(15)
+            plan=self.engine.verified_preview()
+            self.assertEqual(plan['automatic'],not preview)
+            self.assertEqual(plan['moves'],[])
+            upgrade,=plan['upgrades']
+            self.assertEqual((upgrade['source']['id'],upgrade['current']['id']),(source['id'],current['id']))
+            with self.assertRaises(ValueError):
+                self.engine.apply_verified_preview(plan['token'],[source['id']])
+            self.assertTrue(self.new.exists())
+            self.assertEqual(self.item['sha256'],self.oldsha)
+        self.engine.replace_library(upgrade['group'],source['id'],current['id'],plan['revision'])
+        self.assertEqual(self.item['sha256'],source['sha'])
+        self.assertEqual(self.group['media_ids'],[self.item['id']])
+        self.engine.undo()
+        self.assertEqual(self.item['sha256'],self.oldsha)
+        self.assertTrue(self.new.exists())
 
     def test_compare_replace_quarantine_undo_through_http(self):
         self.assertEqual(self.engine.view()['stats']['total'],2)
@@ -178,5 +208,35 @@ class LibraryWorkflowTests(unittest.TestCase):
         self.store.delete_media(self.item['id'])
         with self.assertRaisesRegex(ValueError,'no longer in the library'):self.replace()
         self.assertTrue(self.new.exists());self.assertEqual(self.engine.view()['stats']['moved'],0)
+
+@unittest.skipUnless(RUNTIME,'Companion source required for integration tests')
+class VerifiedUpgrades(unittest.TestCase):
+    old_quality=98
+    setUp=LibraryWorkflowTests.setUp
+    tearDown=LibraryWorkflowTests.tearDown
+    scan=LibraryWorkflowTests.scan
+    choices=LibraryWorkflowTests.choices
+    def test_mixed_preview_keeps_upgrade_separate_from_lower_resolution_moves(self):
+        small=self.source/'small.png'
+        artwork().resize((320,420)).save(small)
+        self.scan()
+        self.engine.start_verified(self.engine.revision,preview=True)
+        self.engine.thread.join(15)
+        plan=self.engine.verified_preview()
+        candidate,=plan['upgrades']
+        move,=plan['moves']
+        self.assertEqual(candidate['source']['id'],move['keeper']['id'])
+        self.assertEqual(Path(move['target']['path']),small)
+        self.engine.apply_verified_preview(plan['token'],[move['target']['id']])
+        self.engine.thread.join(15)
+        self.assertFalse(small.exists())
+        self.assertTrue(self.new.exists())
+        self.assertEqual(self.item['sha256'],self.oldsha)
+        self.engine.undo()
+        self.engine.thread.join(15)
+        self.assertTrue(small.exists())
+
+    test_regular_upgrade=LibraryWorkflowTests.check_verified_upgrade
+    test_auto_upgrade=LibraryWorkflowTests.test_auto_download_replace_and_restore
 
 if __name__=='__main__':unittest.main()

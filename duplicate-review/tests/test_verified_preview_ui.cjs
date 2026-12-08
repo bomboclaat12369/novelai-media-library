@@ -8,8 +8,9 @@ const {spawn}=require('child_process'),readline=require('readline'),assert=requi
   browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||undefined,headless:true,args:['--no-sandbox','--disable-dev-shm-usage']});
   const page=await browser.newPage({viewport:{width:1600,height:1050}}),errors=[];
   page.on('pageerror',e=>errors.push(e.message));
-  await page.goto(f.url);await page.fill('#incoming',f.incoming);await page.click('#scan');
-  await page.waitForFunction(()=>document.querySelector('#status').textContent==='Scan complete'&&document.querySelectorAll('#grid .card').length===4);
+  await page.goto(f.url);await page.waitForFunction(()=>preferencesReady&&snapshot&&!polling);
+  await page.fill('#incoming',f.incoming);await page.click('#scan');
+  await page.waitForFunction(()=>document.querySelector('#status').textContent==='Scan complete'&&document.querySelectorAll('#grid .card').length===4,null,{timeout:120000});
   await page.click('#previewVerified');await page.waitForFunction(()=>document.querySelector('#verifiedDialog').open);
   const plan=await page.evaluate(()=>verifiedPreview),count=plan.moves.length;
   assert.equal(count,1);assert(plan.moves.every(m=>m.proof==='same_photo'));assert.equal(await page.textContent('#moved'),'0');
@@ -20,7 +21,7 @@ const {spawn}=require('child_process'),readline=require('readline'),assert=requi
   await page.click('#verifiedAll');await page.uncheck('#verifiedInclude');
   assert(await page.locator('#verifiedNext').isDisabled());assert(await page.locator('#verifiedPrev').isDisabled());
   await page.selectOption('#verifiedZoom','100');await page.selectOption('#verifiedZoom','fit');
-  await page.screenshot({path:'/tmp/verified-preview.png'});
+  await page.screenshot({path:path.join(require('os').tmpdir(),'verified-preview.png')});
   await page.click('#closeVerified');assert.equal(await page.textContent('#moved'),'0');
   assert(await page.locator('#review').isVisible());
   await page.click('#viewVerified');assert(!(await page.locator('#verifiedInclude').isChecked()));

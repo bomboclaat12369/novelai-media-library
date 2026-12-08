@@ -27,7 +27,7 @@ import crop_match
 import same_photo
 from search_index import SearchIndexes
 
-VERSION = '2.0.114'
+VERSION = '2.0.115'
 ALGORITHM = 1
 QUARANTINE = '_Duplicate_Review_Quarantine'
 EXTENSIONS = {'.jpg', '.jpeg', '.jpe', '.jfif', '.png', '.webp', '.bmp', '.tif', '.tiff', '.avif', '.gif'}
@@ -1269,9 +1269,13 @@ class Engine:
             self.thread.start()
             return {'message':'Preparing visual-only preview. Exact duplicates are excluded; no files will move.' if preview else 'Verifying visual copies, then quarantining matches. Exact duplicates and uncertain images stay.'}
 
-    def _verified_group(self, files, ignored, separated, scope):
-        # Stable MP sort preserves the UI's left-to-right ordering on ties.
-        ordered = sorted(files, key=lambda r:-(r['w']*r['h']))
+    def _verified_group(self, files, ignored, separated, scope, upgrades=None):
+        # Match on resolution, then favor an existing Library file on ties.
+        def library(r):
+            return bool(r.get('library') or r.get('library_info'))
+        def area(r):
+            return r['w'] * r['h']
+        ordered = sorted(files, key=lambda r:(-area(r), not library(r)))
         keepers, moves = [], []
         # Exact-match families belong to exact cleanup, including lower-resolution
         # families that could also visually match a larger image. They may serve
@@ -1304,8 +1308,13 @@ class Engine:
             if self.cancel.is_set():
                 break
             chosen = None
-            if target['id'] not in exact_members and not target['keep'] and not target['reference'] and not target.get('library'):
+            offer = upgrades is not None and library(target)
+            if offer or (target['id'] not in exact_members and not target['keep'] and not target['reference'] and not library(target)):
                 for keeper in keepers:
+                    # A Library image can only be an explicit replacement candidate.
+                    # Use the highest directly verified survivor, never a quarantined source.
+                    if offer and (area(keeper) <= area(target) or keeper['reference'] or library(keeper) or keeper['keep']):
+                        continue
                     if self.cancel.is_set():
                         break
                     if scope == 'folder' and Path(target['path']).parent != Path(keeper['path']).parent:
@@ -1327,6 +1336,9 @@ class Engine:
                     if accepted:
                         proof = 'same_photo'
                     if proof:
+                        if offer:
+                            upgrades.append(dict(source=keeper, current=target))
+                            break
                         chosen = {'target':target, 'keeper':keeper, 'proof':proof}
                         break
             if chosen:
@@ -1340,15 +1352,23 @@ class Engine:
     @tracking.journal().action("automatic")
     def _run_verified(self, groups, ignored, separated, scope, workers, preview=False):
         started = time.monotonic()
-        moves = []
+        moves, upgrades = [], []
+        def check_group(files):
+            offers = []
+            removals = self._verified_group(files, ignored, separated, scope, offers)
+            for offer in offers:
+                offer['group'] = min(r['id'] for r in files)
+            return removals, offers
         try:
             with ThreadPoolExecutor(max_workers=workers, thread_name_prefix='verify') as pool:
-                pending = {pool.submit(self._verified_group, g, ignored, separated, scope) for g in groups}
+                pending = {pool.submit(check_group, g) for g in groups}
                 done = 0
                 while pending:
                     finished, pending = wait(pending, timeout=.2, return_when=FIRST_COMPLETED)
                     for future in finished:
-                        moves.extend(future.result())
+                        removals, offers = future.result()
+                        moves.extend(removals)
+                        upgrades.extend(offers)
                         done += 1
                     self.set_status(done=done, elapsed_seconds=round(time.monotonic()-started))
                     if self.cancel.is_set():
@@ -1358,15 +1378,17 @@ class Engine:
             if self.cancel.is_set():
                 self.set_status(phase='Verification stopped. No files moved.')
                 return
-            if not moves:
+            if not moves and not upgrades:
                 self.set_status(phase='No verified visual copies to quarantine. Use Select exact duplicates for identical files/pixels; other matches need manual review. Check Issues for failures.')
                 return
-            if preview:
+            if preview or upgrades:
                 # Save server-owned pairs; approval may only select a subset, never change keepers.
                 moves.sort(key=lambda m:(m['keeper']['path'], m['target']['path']))
                 with self.lock:
-                    self.verified_plan = {'token':uuid.uuid4().hex, 'revision':self.revision, 'moves':moves}
-                self.set_status(phase=f'Preview ready: {len(moves)} proposed removals. No files moved.')
+                    upgrades.sort(key=lambda m:m['current']['path'])
+                    self.verified_plan = dict(token=uuid.uuid4().hex, revision=self.revision, moves=moves,
+                                              upgrades=upgrades, automatic=not preview, scope=scope)
+                self.set_status(phase=f'Preview ready: {len(moves)} proposed removals, {len(upgrades)} Library upgrades. No files moved.')
                 return
             self.set_status(phase='Moving verified visual copies to quarantine', done=0, total=len(moves),
                             workers=0, eta_seconds=None)
@@ -1385,7 +1407,10 @@ class Engine:
                 raise ValueError('Preview unavailable or outdated. Run Preview visual copies again.')
             def details(r):
                 return {k:r.get(k) for k in ('id','path','w','h','size')}
-            return {'token':plan['token'], 'moves':[
+            return {'token':plan['token'], 'revision':plan['revision'], 'scope':plan['scope'],
+                    'automatic':plan['automatic'], 'upgrades':[
+                        dict(group=u['group'], source=details(u['source']), current=details(u['current']))
+                        for u in plan['upgrades']], 'moves':[
                 {'target':details(m['target']), 'keeper':details(m['keeper']), 'proof':m['proof']}
                 for m in plan['moves']]}
 
@@ -1771,7 +1796,8 @@ class Engine:
                 payload['version_choice'] = version_choice
             with self.db() as db:
                 db.execute('INSERT INTO replacements VALUES (?,?,?,?)', (operation,json.dumps(payload),'pending',time.time()))
-            return self._complete_replacement(operation,payload)
+            result = self._complete_replacement(operation,payload)
+            return dict(result, revision=self.revision)
 
     def _replacement_state(self, operation, state):
         with self.db() as db:

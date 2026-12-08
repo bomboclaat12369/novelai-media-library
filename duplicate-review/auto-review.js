@@ -50,14 +50,15 @@ function startAutoReview(){
   });
   $('autoPixels').onclick=()=>autoPlan('pixels');
   $('exactBulk').onclick=()=>autoPlan('bytes');
-  $('previewVerified').onclick=()=>autoPlan('visual',true);
-  $('autoVerified').onclick=()=>autoPlan('visual');
+  $('previewVerified').onclick=()=>{reviewedUpgrades.clear();return autoPlan('visual',true)};
+  $('autoVerified').onclick=()=>{reviewedUpgrades.clear();return autoPlan('visual')};
   $('viewVerified').onclick=()=>task(()=>openVerifiedPreview(verifiedPreview));
   for(const role of ['Keeper','Target'])$('verifiedOpen'+role).onclick=()=>task(()=>openReviewFile(verifiedPreview.moves[verifiedIndex][role.toLowerCase()]));
   $('applyVerified').onclick=()=>{
     const moves=verifiedPreview.moves.filter(m=>!verifiedExcluded.has(m.target.id));
+    const afterMoves=verifiedPreview.afterMoves;
     $('verifiedDialog').close();
-    dialog('Apply approved moves?',moves.length+' copies will move to Quarantine. Undo restores this batch.',()=>autoMove(moves));
+    dialog('Apply approved moves?',moves.length+' copies will move to Quarantine. Undo restores this batch.',()=>autoMove(moves,false,afterMoves));
   };
   for(const side of ['left','right']){
     const prefer=button('Same photo · prefer this version',()=>autoChooseVersion(...[side,side==='left'?'right':'left'].map(s=>members.find(r=>r.id===Number($(s+'Choice').value)))));
@@ -157,7 +158,7 @@ function autoMark(r){
   })
 }
 
-function autoMove(moves,withinTask=false){
+function autoMove(moves,withinTask=false,afterMoves=[]){
   const selection={},pairs=[];
   for(const {target,keeper} of moves){
     const edge=groups.find(g=>autoLink(target,keeper,g));
@@ -165,7 +166,21 @@ function autoMove(moves,withinTask=false){
     pairs.push(autoLink(target,keeper,edge).id);
     selection[target.sha]=keeper.sha;
   }
-  return (withinTask?applyAutoAction:autoResolve)({choice:'move',selection,pairs})
+  const apply=async()=>{
+    await applyAutoAction({choice:'move',selection,pairs});
+    // A replacement requires an isolated pair. Check the refreshed queue
+    // after approved moves, since the user may have excluded some copies.
+    const upgrades=[];
+    for(const offer of afterMoves){
+      const group=groups.find(g=>g.edges.some(e=>e.id===offer.pair));
+      if(!group)continue;
+      const source=group.files.find(r=>r.sha===offer.source.sha);
+      const current=group.files.find(r=>r.sha===offer.current.sha);
+      if(source&&current)upgrades.push({pair:offer.pair,source,current,blocked:group.files.length>2})
+    }
+    if(upgrades.length)await openVerifiedPreview({moves:[],upgrades,token:String(Date.now())})
+  };
+  return withinTask?apply():task(apply)
 }
 
 function autoPlan(plan,preview=false){
@@ -177,9 +192,20 @@ function autoPlan(plan,preview=false){
     if(moves.some(m=>!m.target||!m.keeper))throw Error('The queue changed. Refresh before continuing.');
     $('autoInfo').textContent=moves.length+' matching copies. Identical bytes are already reused. Other removals go to Quarantine.';
     if(plan==='visual'){
-      if(!moves.length)return;
-      if(preview)return openVerifiedPreview({moves,token:String(Date.now())});
-      return autoMove(moves,true);
+      const upgrades=[],afterMoves=[];
+      const targets=new Set(moves.map(m=>m.target.sha));
+      for(const u of result.upgrades||[]){
+        const group=groups.find(g=>g.edges.some(e=>e.id===u.pair));
+        const source=files.get(u.source),current=files.get(u.current);
+        if(!source||!current||!group)throw Error('The queue changed. Refresh before continuing.');
+        const others=group.files.filter(f=>f!==current&&f!==source);
+        const offer={pair:u.pair,source,current,blocked:others.length>0};
+        if(others.length&&others.every(f=>targets.has(f.sha)))afterMoves.push(offer);
+        else upgrades.push(offer)
+      }
+      if(!moves.length&&!upgrades.length)return;
+      if(preview||upgrades.length)return openVerifiedPreview({moves,upgrades,afterMoves,automatic:!preview,token:String(Date.now())});
+      return autoMove(moves,true,afterMoves);
     }
     selected.clear();
     for(const {target,keeper} of moves)selected.set(target.id,{target:target.id,keeper:keeper.id,proof:plan});

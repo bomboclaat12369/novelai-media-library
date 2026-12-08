@@ -587,6 +587,7 @@ def plan_moves(queue,db,body):
     visual=body.get('plan')=='visual'
     scanner=Engine(queue.directory/'auto-comparison')
     result=[]
+    upgrades=[]
     with scanner.db() as cache:
         pixels=dict(cache.execute('SELECT sha,pixel FROM files WHERE pixel IS NOT NULL'))
     for g in groups(db,queue.directory)['groups']:
@@ -599,7 +600,11 @@ def plan_moves(queue,db,body):
         files=list(records.values())
         if visual:
             separated={tuple(sorted((a,b))) for a in records for b in records if a!=b and frozenset((a,b)) not in links}
-            moves=scanner._verified_group(files,set(),separated,scope)
+            offers=[]
+            moves=scanner._verified_group(files,set(),separated,scope,offers)
+            for u in offers:
+                source,library=u['source']['sha'],u['current']['sha']
+                upgrades.append(dict(source=source,current=library,pair=links[frozenset((source,library))]))
         else:
             moves=[]
             kept=[]
@@ -612,7 +617,7 @@ def plan_moves(queue,db,body):
                 else:
                     kept.append(r)
         result.extend(dict(target=m['target']['sha'],keeper=m['keeper']['sha']) for m in moves)
-    return dict(moves=result)
+    return dict(moves=result,upgrades=upgrades)
 
 
 @tracking.journal().action('manual')

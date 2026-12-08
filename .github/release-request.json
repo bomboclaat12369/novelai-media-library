@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "id": "workbench-duplicate-actions-2.0.114",
+  "id": "workbench-library-upgrades-2.0.115",
   "components": [
     "workbench"
   ],
   "publish": true,
-  "workbench_notes": "Auto-download now uses regular duplicate review controls with persistent Undo, batch actions, Quarantine, comparison and Library replacement. Both workflows delete byte-identical extras after verifying the survivor. Undo can recreate those files from the survivor. Other removed versions stay in Quarantine."
+  "workbench_notes": "Visual cleanup keeps the highest-resolution verified copy. Review a higher-resolution Library match side by side before choosing to replace it or keep both. Regular and Auto-download review preserve Undo and only delete verified identical bytes."
 }

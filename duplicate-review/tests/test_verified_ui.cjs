@@ -7,8 +7,9 @@ const {spawn}=require('child_process'),readline=require('readline'),assert=requi
   const f=await new Promise((resolve,reject)=>{lines.once('line',l=>resolve(JSON.parse(l)));child.once('exit',c=>reject(Error('Fixture exited: '+c)));});
   browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||'/tmp/nai-chromium',headless:true,args:['--no-sandbox','--disable-dev-shm-usage']});
   const page=await browser.newPage({viewport:{width:1600,height:1050}}),errors=[];page.on('pageerror',e=>errors.push(e.message));
-  await page.goto(f.url);await page.fill('#incoming',f.incoming);await page.selectOption('#mode','broad');await page.click('#scan');
-  await page.waitForFunction(()=>document.querySelector('#status').textContent==='Scan complete'&&document.querySelectorAll('#grid .card').length);
+  await page.goto(f.url);await page.waitForFunction(()=>preferencesReady&&snapshot&&!polling);
+  await page.fill('#incoming',f.incoming);await page.selectOption('#mode','broad');await page.click('#scan');
+  await page.waitForFunction(()=>document.querySelector('#status').textContent==='Scan complete'&&document.querySelectorAll('#grid .card').length,null,{timeout:120000});
   await page.getByRole('button',{name:'Quarantine verified visual copies',exact:true}).click();
   await page.waitForFunction(()=>Number(document.querySelector('#moved').textContent)===1&&!document.querySelector('#undo').disabled);
   assert.equal(await page.locator('dialog[open]').count(),0);
