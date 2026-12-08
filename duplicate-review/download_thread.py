@@ -24,6 +24,7 @@ class PagePosts(HTMLParser):
         super().__init__()
         self.posts = {}
         self.links = set()
+        self.pages = set()
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
@@ -31,9 +32,11 @@ class PagePosts(HTMLParser):
             self.posts[post[1]] = None
         if tag == "a" and "pageNav-jump--next" in (attrs.get("class") or "").split():
             self.links.add(attrs.get("href") or "")
+        if tag=='a' and (attrs.get('href') or '').rstrip('/').split('/')[-1].startswith('page-'):
+            self.pages.add(attrs['href'])
 
 
-def page_posts(root, page, destination, html):
+def page_posts(root, page, destination, html, with_total=False):
     root = thread_url(root)
     allowed = {root + "page-" + str(page)}
     if page == 1:
@@ -48,10 +51,17 @@ def page_posts(root, page, destination, html):
     expected = root + "page-" + str(page + 1)
     if any(urljoin(destination, link).rstrip("/") != expected for link in parser.links):
         raise ValueError("The next-page link did not point to the next page of this thread.")
-    return list(parser.posts), page + 1 if parser.links else None
+    result=list(parser.posts), page + 1 if parser.links else None
+    if not with_total:
+        return result
+    pages=[int(m[1]) for href in parser.pages if (m:=re.fullmatch(
+        re.escape(root)+r'page-([1-9]\d{0,6})/?',urljoin(destination,href)))]
+    last=max(pages,default=page)
+    total=page if not parser.links else last if last>page+1 else None
+    return (*result,total)
 
 
-def fetch_page(root, page, cookies):
+def fetch_page(root, page, cookies, with_total=False):
     from gallery_dl import config, extractor
     config.set(("cache",), "file", ":memory:")
     config.set(("extractor", "socialmediagirlsforum"), "cookies", str(cookies))
@@ -63,7 +73,7 @@ def fetch_page(root, page, cookies):
     source.initialize()
     with source.request_page(url) as response:
         response.raise_for_status()
-        return page_posts(root, page, response.url, response.text)
+        return page_posts(root, page, response.url, response.text,with_total)
 
 
 class ThreadIndex:
@@ -74,6 +84,7 @@ class ThreadIndex:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS download_threads(
                     url TEXT PRIMARY KEY, next_page INTEGER, last_page INTEGER NOT NULL DEFAULT 0);
+                CREATE TABLE IF NOT EXISTS thread_page_counts(url TEXT PRIMARY KEY,first_page INTEGER,total INTEGER);
                 CREATE TABLE IF NOT EXISTS thread_posts(
                     url TEXT NOT NULL, post TEXT NOT NULL, page INTEGER NOT NULL, slot INTEGER NOT NULL,
                     PRIMARY KEY(url,post));
@@ -101,7 +112,7 @@ class ThreadIndex:
             page, = db.execute("SELECT next_page FROM download_threads WHERE url=?", (self.url,)).fetchone()
         if page is None:
             return False
-        posts, following = fetch(self.url, page)
+        posts, following, *reported = fetch(self.url, page)
         if not posts or following not in (None, page + 1):
             raise ValueError("Incomplete thread page.")
         with closing(self.queue.connect()) as db, db:
@@ -109,6 +120,10 @@ class ThreadIndex:
             updated = db.execute("UPDATE download_threads SET last_page=?,next_page=? WHERE url=? AND next_page=?",
                                  (page, following, self.url, page))
             if updated.rowcount:
+                db.execute("""INSERT INTO thread_page_counts VALUES(?,?,?)
+                    ON CONFLICT(url) DO UPDATE SET total=CASE WHEN excluded.total IS NULL
+                    AND total>? THEN total ELSE excluded.total END""",
+                    (self.url,page,reported[0] if reported else None,page))
                 db.executemany("INSERT OR IGNORE INTO thread_posts VALUES(?,?,?,?)",
                                ((self.url, post, page, i) for i,post in enumerate(posts, 1)))
         return following is not None
@@ -184,6 +199,8 @@ class ThreadIndex:
                     db.execute("UPDATE thread_links SET state='queued' WHERE url=? AND post=? AND position=?",(self.url,post,pos))
                     db.execute("UPDATE thread_results SET result='retry_failed' WHERE url=? AND post=? AND result='failed'",(self.url,post))
             previous = db.execute("SELECT phase FROM thread_runs WHERE url=?", (self.url,)).fetchone()
+            if previous==('finished',) or getattr(self.queue,'full_scan',False):
+                db.execute('DELETE FROM thread_page_counts WHERE url=?',(self.url,))
             if not getattr(self.queue,'photos_only',False) and db.execute("SELECT 1 FROM sqlite_schema WHERE name='auto_deferred'").fetchone():
                 db.execute("UPDATE thread_results SET result='retry' WHERE url=? AND post IN (SELECT post FROM auto_deferred WHERE url=?)",(self.url,self.url))
                 db.execute("DELETE FROM auto_deferred WHERE url=?",(self.url,))
@@ -222,7 +239,10 @@ def thread_status(db):
     has_cursor = db.execute("SELECT 1 FROM sqlite_schema WHERE name='thread_link_progress'").fetchone()
     has_links = bool(db.execute("SELECT 1 FROM sqlite_schema WHERE name='thread_links'").fetchone())
     album_matches = db.execute("SELECT 1 FROM sqlite_schema WHERE name='album_archive_matches'").fetchone()
+    page_counts={url:(start,total) for url,start,total in db.execute("SELECT * FROM thread_page_counts")} if db.execute(
+        "SELECT 1 FROM sqlite_schema WHERE name='thread_page_counts'").fetchone() else {}
     for run in threads:
+        run['from_page'],run['page_total']=page_counts.get(run['url'],(None,None))
         if album_matches:
             run["album_local_matches"], = db.execute("SELECT count(*) FROM album_archive_matches WHERE thread=?",(run["url"],)).fetchone()
         run["images"] = image_counts(db,run["url"],has_links)

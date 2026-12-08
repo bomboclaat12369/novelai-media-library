@@ -498,8 +498,14 @@
   scanMode.setAttribute('aria-label','How far to check');
   scanMode.append(new Option('New posts · automatic','auto'),new Option('Full rescan','full'));
   scanMode.title='Automatic checks all posts the first time, then overlaps the previous check. Full rescan checks older posts too. Known files stay skipped.';
-  const autoRun=button('Download new',()=>autoAction('auto-start',{urls:selectedUrls(),mode:autoMedia.value,full_scan:scanMode.value==='full'}),'primary');
+  let resumeToken='';
+  const autoRun=button('Download new',()=>{
+    if(resumeToken&&!confirm('Start a new check instead? This replaces the paused position. Saved files and review decisions stay in Workbench.'))return;
+    autoAction('auto-start',{urls:selectedUrls(),mode:autoMedia.value,full_scan:scanMode.value==='full'});
+  },'primary');
+  const autoResume=button('Resume',()=>autoAction('auto-start',{resume:resumeToken}),'primary');
   const autoPause=button('Pause',()=>autoAction('download-pause',{}));
+  autoResume.hidden=autoPause.hidden=true;
   const autoReview=button('Auto-download review',()=>openInbox('pending'));
   const pairReview=button('Review duplicates',()=>loadPair(),'primary');
   const runChecks=()=>autoAction('auto-start',{check_only:true,mode:autoMedia.value});
@@ -523,13 +529,13 @@
   autoEdit.append(autoUrl,pickOld,autoAdd);
   autoSources.append(el('summary','Manage sources'),savedList,el('p','Instagram, X or TWPornstars profiles · FamousBoard (ImageTwist) or SocialMediaGirls threads','dl-caption'),autoEdit,autoPaths);
   autoHeading.append(autoPhase,reviewActions);
-  autoControls.append(autoMedia,scanMode,autoRun,autoPause);
+  autoControls.append(autoMedia,scanMode,autoRun,autoResume,autoPause);
   autoBox.append(autoHeading,autoSelect,autoControls,autoSummary,autoAlert,autoSources);
   let autoKey,autoBusy=false,badgeTimer,autoSeq=0;
   async function autoAction(action,fields){
     if(autoBusy)return;
     const requested=job;
-    autoBusy=true;autoRun.disabled=autoAdd.disabled=true;
+    autoBusy=true;autoRun.disabled=autoAdd.disabled=autoResume.disabled=autoPause.disabled=true;
     autoAlert.textContent=action==='auto-start'?'Starting…':'';
     try{
       const result=await api(action,{job,...fields});
@@ -546,11 +552,52 @@
     const active=batch?.rows.find(r=>r.phase==='Checking');
     open.textContent=batch?.running&&batch.screen?'Checking duplicates · '+batch.screen:
       batch?.running?'↓ '+(active?.kind||'Starting')+' · '+(active?.checked||0)+' checked · '+pending+' to review':
+      batch?.paused?'Downloads · Paused':
       dupes?'Downloads · '+dupes+' possible duplicates':
       pending?'Downloads · '+pending+' to review':'Downloads…';
   }
+  function sourceProgress(r){
+    if(r.phase==='Waiting')return null;
+    const fmt=n=>Number(n).toLocaleString();
+    const done=r.phase==='Finished'||r.phase==='Needs attention';
+    const page=r.page||0;
+    const first=r.from_page||1;
+    const total=page?r.page_total:r.estimate;
+    const complete=page?Math.max(0,page-first):r.posts||0;
+    const span=page?total-first+1:total;
+    const quickGallery=r.kind==='TWPornstars'&&r.scan==='Quick check';
+    const known=total>0&&span>0&&complete<span&&!quickGallery;
+    const percent=done?100:known?Math.min(99,Math.floor(100*complete/span)):null;
+    let caption='';
+    if(page){
+      caption='Page '+fmt(page)+(total>=page?' of '+(r.kind==='SocialMediaGirls'&&!done?'≈':'')+fmt(total):'');
+      if(first>1)caption+=' · started on page '+fmt(first);
+    }else if(r.feed==='reels')caption='Reels · '+fmt(r.posts||0)+' posts and reels checked';
+    else if(r.posts!==undefined||r.estimate)caption=fmt(r.posts||0)+(!done&&known?' of ≈'+fmt(total):'')+' posts checked';
+    else if(!done&&r.phase==='Checking')caption='Finding posts';
+    if(!caption)return null;
+    const panel=el('div',undefined,'ad-progress');
+    const line=el('div',undefined,'ad-progress-line');
+    const info=[caption];
+    if(!known&&!done&&r.profile_total&&r.feed!=='reels')info.push('Profile total ≈'+fmt(r.profile_total));
+    if(r.photos||r.videos)info.push(fmt(r.photos||0)+(r.photos===1?' photo':' photos')+' · '+fmt(r.videos||0)+(r.videos===1?' video':' videos'));
+    if(!done&&r.eta&&known&&r.phase==='Checking'){
+      const m=Math.ceil(r.eta/60);
+      info.push('About '+(m>=60?Math.floor(m/60)+'h '+m%60+'m':m+' min')+' left in this check');
+    }
+    line.append(el('span',info.join(' · ')));
+    if(percent!==null)line.append(el('strong',percent+'%'));
+    const bar=el('progress');
+    bar.max=100;
+    if(percent!==null)bar.value=percent;
+    bar.setAttribute('aria-label',r.kind+' '+caption);
+    panel.append(line);
+    if(percent!==null||r.phase==='Checking')panel.append(bar);
+    return panel;
+  }
   function autoPresent(state){
     const a=state.auto||{},sources=a.sources||[],batch=a.batch;
+    resumeToken=batch?.paused?batch.token:'';
     const key=JSON.stringify([job,sources,state.running]);
     if(key!==autoKey){
       const initial=autoKey===undefined;
@@ -585,6 +632,12 @@
     autoBox.dataset.phase=batch?.running?'running':batch?.paused?'paused':'idle';
     autoPhase.textContent='Auto-download'+(batch?.running?(batch.screen?' · Checking duplicates':' · Running'):batch?.paused?' · Paused':batch?' · Last run':'');
     autoPause.hidden=!batch?.running;
+    autoPause.disabled=!!batch?.pausing;
+    autoPause.textContent=batch?.pausing?'Pausing…':'Pause';
+    autoResume.hidden=!resumeToken;
+    autoResume.disabled=!!state.running;
+    autoRun.textContent=resumeToken?'Start new check':'Download new';
+    autoRun.classList.toggle('primary',!resumeToken);
     autoRun.hidden=!!batch?.running;
     autoAdd.disabled=allSources.disabled=autoMedia.disabled=scanMode.disabled=state.running;
     scanMode.hidden=!!batch?.running;
@@ -594,24 +647,30 @@
     const checking=a.counts?.checking||0;
     pairReview.hidden=!a.pairs;
     pairReview.textContent='Review duplicates ('+(a.pairs||0)+')';
-    screenAgain.hidden=!!state.running||!checking;
+    screenAgain.hidden=!!state.running||!checking||!!resumeToken;
     screenAgain.textContent='Check duplicates ('+checking+')';
-    if(a.legacy&&checking&&!state.running&&!autoBusy&&dialog.open&&!autoAlert.textContent)runChecks();
+    if(a.legacy&&checking&&!state.running&&!resumeToken&&!autoBusy&&dialog.open&&!autoAlert.textContent)runChecks();
     autoSummary.replaceChildren();
     if(batch){
       const sums=k=>batch.rows.reduce((n,r)=>n+r[k],0);
       const totals=el('div',undefined,'dl-metrics');
-      totals.append(metric('Checked',sums('checked'),''),metric('New files',sums('saved'),'ok'),metric('Already known',sums('known'),''),metric('Failed',sums('failed'),'warn'));
+      totals.append(metric('Media checked',sums('checked'),''),metric('New files',sums('saved'),'ok'),metric('Already known',sums('known'),''),metric('Failed',sums('failed'),'warn'));
       autoSummary.append(totals);
+      if(resumeToken){
+        const remaining=batch.rows.filter(r=>['Paused','Checking','Waiting'].includes(r.phase)).map(r=>r.kind);
+        autoSummary.append(el('p',remaining.length?'Resume continues '+remaining.join(', ')+' · '+(batch.mode==='photos'?'Photos only':'Photos and videos')+'. Your saved position and selections are kept.':'Resume continues the duplicate check.','dl-caption'));
+      }
       for(const r of batch.rows){
         const row=el('div',undefined,'ad-source'),text=el('div');
         const t=state.threads?.find(t=>t.url===r.url&&t.phase==='running');
-        const detail=t?'Page '+t.page+' · '+t.images?.found+' identified · '+t.images?.remaining+' remaining':r.detail;
+        const detail=t?t.posts+' posts indexed · '+t.images?.remaining+' media remaining':r.detail;
         const label=el('strong',r.kind);label.title=r.url;
         const phase=el('span',r.phase,'dl-phase');
         phase.dataset.state=r.phase;
-        text.append(label,el('p',[r.scan,detail,r.issue,r.filtered&&r.filtered+' filtered',r.silent&&r.silent+' for audio review',r.other_links&&r.other_links+' other links'].filter(Boolean).join(' · '),'dl-caption'));
+        text.append(label,el('p',[r.scan,detail,r.restart_note,r.issue,r.filtered&&r.filtered+' filtered',r.silent&&r.silent+' for audio review',r.other_links&&r.other_links+' other links'].filter(Boolean).join(' · '),'dl-caption'));
         row.append(text,el('span',r.checked+' checked · '+r.saved+' new'+(r.failed?' · '+r.failed+' failed':'')),phase);
+        const meter=sourceProgress(r);
+        if(meter)row.append(meter);
         autoSummary.append(row);
       }
       if(batch.error)autoSummary.append(el('p',batch.error,'dl-note'));
@@ -829,6 +888,8 @@
     failureRequest++;
     dashboardKey=undefined;
     if (job !== data.job) {
+      resumeToken='';
+      autoResume.hidden=autoPause.hidden=true;
       autoKey=undefined;scanMode.value='auto';autoUrl.value=autoPaths.value=autoAlert.textContent='';
       autoSelect.replaceChildren();savedList.replaceChildren();autoSummary.replaceChildren();autoRun.disabled=true;
       job = data.job;

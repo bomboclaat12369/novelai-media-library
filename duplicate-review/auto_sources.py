@@ -44,6 +44,9 @@ def source(url):
 
 def x_row(line,user):
     fields = line.rstrip('\r\n').split('|')
+    cursor,total=fields[8:] if len(fields)==10 else ('','')
+    if len(fields)==10:
+        fields=fields[:8]
     if len(fields)!=8 or fields[0]!='WB':
         raise ValueError('Incomplete X metadata.')
     _,owner,post,rt,num,day,ext,cdn = fields
@@ -53,15 +56,19 @@ def x_row(line,user):
         raise ValueError('Invalid X post, position or extension.')
     return dict(post=post,date=date.fromisoformat(day).isoformat(),num=int(num),ext=ext,
                 url=f'https://x.com/{user}/status/{post}',key=f'twitter{post}_0_{num}',cdn=cdn,
-                name=f'{post}_{num}.{ext}')
+                name=f'{post}_{num}.{ext}',feed='media',
+                cursor=cursor if cursor not in ('None','null') and re.fullmatch(r'[a-zA-Z0-9_./+=:-]{1,1500}',cursor) else None,
+                profile_total=int(total) if re.fullmatch(r'[1-9]\d{0,8}',total) else None)
 
 
-def x_feed(install,url):
+def x_feed(install,url,cursor=None):
     user = url.split('/')[-1]
     args = [str(install/'gallery-dl.exe'),'--no-input','--config-ignore','--cookies',str(install/'cookies-twitter.txt'),
             '-o','extractor.cookies-update=false','-o','cache.file=:memory:','-o','extractor.twitter.retweets=false',
             '-o','extractor.twitter.videos=true','--retries','0','--http-timeout','25','--print',
-            'WB|{author[name]}|{tweet_id}|{retweet_id}|{num}|{date:%Y-%m-%d}|{extension}|{_url}',url+'/media']
+            'WB|{author[name]}|{tweet_id}|{retweet_id}|{num}|{date:%Y-%m-%d}|{extension}|{_url}|{_extr._cursor}|{user[media_count]}',url+'/media']
+    if cursor:
+        args[1:1]=['-o','extractor.twitter.cursor='+cursor]
     with subprocess.Popen(args,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True,encoding='utf-8',
                           env=dict(os.environ,PYTHONUNBUFFERED='1')) as child:
         try:
@@ -84,6 +91,7 @@ class Board(HTMLParser):
         self.depth = self.quote = self.position = self.count = 0
         self.rows = []
         self.posts = []
+        self.total_pages = None
         self.next = self.read_date = False
         self.unsupported = 0
 
@@ -97,6 +105,10 @@ class Board(HTMLParser):
             self.count += 1
         if tag=='a' and attrs.get('rel')=='next':
             self.next = True
+        if tag=='a' and (attrs.get('title') or '').lower().startswith('last page'):
+            href=(attrs.get('href') or '').split('?')[0].rstrip('/')
+            if (m:=re.search(r'/page([1-9]\d{0,6})$',href)) and href[:m.start()].lstrip('/') in (self.url,self.url[len(FB):].lstrip('/')):
+                self.total_pages=int(m[1])
         if tag=='span' and attrs.get('class')=='date':
             self.read_date = True
         if tag=='div':
@@ -122,6 +134,10 @@ class Board(HTMLParser):
             self.unsupported += 1
 
     def handle_data(self,data):
+        if not self.depth and (match:=re.fullmatch(r'Page [\d,]+ of ([\d,]+)',data.strip())):
+            number=match[1].replace(',','')
+            if number.isdigit() and len(number)<=7:
+                self.total_pages=int(number)
         if self.read_date:
             self.read_date = False
             try:

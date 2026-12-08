@@ -215,6 +215,17 @@ with tempfile.TemporaryDirectory() as temp:
         if '--auto-download' in sys.argv:
             import auto_download
             def listing(src,*args):
+                if src['url'].endswith('/pausedemo'):
+                    import time
+                    resuming=bool(args[-1].get('last_post'))
+                    for i in range(25):
+                        yield dict(post=str(i),key=f'twitter{i}_0_1',ext='mp4',feed='media',profile_total=25)
+                        if i==9 and not resuming:
+                            for _ in range(200):
+                                if args[4]():
+                                    return
+                                time.sleep(.1)
+                    return
                 if src['kind']=='FamousBoard':
                     yield dict(url=src['url']+'#post99999',post='99999',date='2026-01-03',
                                key='imagetwistabcdef123456',num=1,name='other.jpg',ext='jpg')

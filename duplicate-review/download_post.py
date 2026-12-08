@@ -648,7 +648,7 @@ if __name__ == "__main__":
                                 args.cookies, None, thread=index.url, should_pause=marker.exists,
                                 pacing=pacing, list_links=link is None, saved_link=link)
             phase = index.download(args.thread_token,
-                lambda url, page: fetch_page(url, page, args.cookies),
+                lambda url, page: fetch_page(url, page, args.cookies,with_total=True),
                 process, marker.exists, transfer=process, pacing=pacing,
                 resolve_local=lambda db,post,link: local_file_link(queue,db,post,link,keys,index.url))
             if not args.auto_mode:

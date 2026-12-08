@@ -43,9 +43,9 @@ def read_page(page,url,selector,paused,note):
     return False
 
 
-def browse(context,url,mode,paused,note):
+def browse(context,url,mode,paused,note,start_page=1):
     page=context.pages[0] if context.pages else context.new_page()
-    number=1
+    number=start_page
     seen=set()
     while not paused():
         target=url+(f'?page={number}' if number>1 else '')
@@ -57,6 +57,10 @@ def browse(context,url,mode,paused,note):
             raise ValueError('The gallery changed pages while reading the profile.')
         pages=page.locator('a[href]').evaluate_all("""xs=>xs.filter(a=>a.origin===location.origin &&
             a.pathname===location.pathname && /^\\?page=\\d+$/.test(a.search)).map(a=>Number(a.search.slice(6)))""")
+        last=page.locator('a[href]').evaluate_all(r"""xs=>xs.find(a=>a.origin===location.origin &&
+            a.pathname===location.pathname && /^\?page=\d+$/.test(a.search) &&
+            (a.relList.contains('last') || /\blast\b/i.test(a.title+' '+a.getAttribute('aria-label')+' '+a.textContent)))?.search.slice(6)""")
+        total=int(last) if last and last.isdigit() and len(last)<=7 else None
         rows=[tile(*link) for link in links]
         if not rows or any(r is None for r in rows):
             raise ValueError(f'Unrecognized media on gallery page {number}. Check the profile layout.')
@@ -68,7 +72,7 @@ def browse(context,url,mode,paused,note):
         for row in rows:
             if paused():
                 return
-            yield row
+            yield dict(row,page=number,pages=total or (number if not any(n>number for n in pages) else None))
         if number+1 not in pages:
             if any(n>number for n in pages):
                 raise ValueError('The next gallery page was missing.')
@@ -76,7 +80,7 @@ def browse(context,url,mode,paused,note):
         number+=1
 
 
-def gallery(directory,url,mode,paused,note):
+def gallery(directory,url,mode,paused,note,start_page=1):
     try:
         from playwright.sync_api import sync_playwright
     except ImportError:
@@ -88,7 +92,7 @@ def gallery(directory,url,mode,paused,note):
             args=['--no-first-run','--mute-audio','--autoplay-policy=user-gesture-required'])
         try:
             prevent_autoplay(context)
-            for row in browse(context,url,mode,paused,note):
+            for row in browse(context,url,mode,paused,note,start_page):
                 if row['ext']=='mp4' and mode=='both':
                     row['video_page']=lambda link=row['url'],poster=row['poster']: video_url(context,link,poster,paused,note)
                 yield row

@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "id": "workbench-quick-checks-2.0.110",
+  "id": "workbench-pause-progress-2.0.111",
   "components": [
     "workbench"
   ],
   "publish": true,
-  "workbench_notes": "Repeat Auto-download runs check recent posts with overlap. Full rescan checks older posts too. Exact copies reuse their files. Compare possible duplicates before regular review, with post links and positions preserved."
+  "workbench_notes": "See posts or pages checked for each Auto-download source, with progress and time estimates when available. Pause and resume later with your selected sources, media choice and saved position."
 }

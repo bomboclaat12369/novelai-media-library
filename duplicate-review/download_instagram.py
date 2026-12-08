@@ -37,6 +37,10 @@ def profile(user):
 
 def row_from(line,user,feed):
     fields = line.rstrip('\r\n').split('|')
+    alternate=fields.pop() if len(fields)==10 else ''
+    total=fields.pop() if len(fields)==9 else ''
+    if not re.fullmatch(r'[1-9]\d{0,8}',total):
+        total=alternate
     if len(fields)!=8 or fields[0]!='WB':
         raise ValueError('Instagram returned incomplete source metadata.')
     _,owner,post,media,num,when,ext,cursor = fields
@@ -53,7 +57,8 @@ def row_from(line,user,feed):
         raise ValueError('Instagram returned an unrecognized continuation.')
     # /p/ also identifies reels and is stable when both feeds list the same item.
     return dict(user=user,post=post,media=media,num=int(num),date=when,ext=ext,cursor=cursor,
-                url='https://www.instagram.com/p/'+post+'/',key='instagram'+media,feed=feed)
+                url='https://www.instagram.com/p/'+post+'/',key='instagram'+media,feed=feed,
+                profile_total=int(total) if feed=='posts' and re.fullmatch(r'[1-9]\d{0,8}',total) else None)
 
 
 def arguments(install):
@@ -69,7 +74,7 @@ def discover(install,user,feed,cursor,limited):
         args.extend(['-o','extractor.instagram.cursor='+cursor])
     if limited:
         args.extend(['--range','1','--post-range','1'])
-    args.extend(['--print','WB|{username}|{post_shortcode}|{media_id}|{num}|{post_date:%Y-%m-%d}|{extension}|{_extr._cursor}',profile(user)])
+    args.extend(['--print','WB|{username}|{post_shortcode}|{media_id}|{num}|{post_date:%Y-%m-%d}|{extension}|{_extr._cursor}|{user[count_media]}|{user[media_count]}',profile(user)])
     with subprocess.Popen(args,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,encoding='utf-8',errors='replace',
                           env=dict(os.environ,PYTHONUNBUFFERED='1')) as process:
         # Drain stderr concurrently so a long listing cannot block on a full pipe.

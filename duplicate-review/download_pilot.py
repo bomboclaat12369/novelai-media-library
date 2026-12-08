@@ -121,7 +121,17 @@ class DownloadPilot:
         auto = auto_download.status(database.parent)
         batch = auto.get('batch')
         if batch and batch['running'] and batch['token'] != token:
-            batch.update(running=False,error='Interrupted. Run again to check remaining items.')
+            batch.update(running=False,paused=True,error='Interrupted. Resume to continue from the last saved position.')
+        if batch and token and batch.get('token')==token:
+            batch['pausing']=(database.parent/('pause-'+token)).exists()
+            for src in batch['rows']:
+                if src['phase']!='Checking':
+                    continue
+                thread=next((t for t in threads if t['url']==src['url'] and t['phase'] in ('running','pausing')),None)
+                if thread and thread.get('from_page'):
+                    src.update(page=thread['page'],page_total=thread.get('page_total'),
+                               from_page=thread['from_page'],checked=thread['images']['found'])
+                auto_download.progress.timing(src)
         return {"auto":auto,"running":running, "can_pause":bool(token), "threads":threads, "message":message, "attempts":attempts,"held_videos":held_videos,"intake_counts":intake_counts,
                 "imagepond_wait":ImagePondPacing(database.parent).remaining(),
                 "excluded_count":excluded_count,"intake_folder":str(location) if location.is_dir() else None}

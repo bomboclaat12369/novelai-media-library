@@ -7,10 +7,12 @@ import re
 import sqlite3
 import subprocess
 import threading
+import time
 import uuid
 from urllib.error import HTTPError
 
 import auto_sources as feeds
+import auto_progress as progress
 import download_instagram as ig
 from download_intake import read_archive
 from download_post import validate_media, stop_on_storage_error
@@ -29,6 +31,7 @@ def setup(queue):
             CREATE TABLE IF NOT EXISTS auto_status(id INTEGER PRIMARY KEY, payload TEXT);
             CREATE TABLE IF NOT EXISTS auto_deferred(url TEXT,post TEXT,PRIMARY KEY(url,post));
             CREATE TABLE IF NOT EXISTS auto_checkpoints(url TEXT,mode TEXT,marker TEXT,updated TEXT,PRIMARY KEY(url,mode));
+            CREATE TABLE IF NOT EXISTS auto_positions(token TEXT,url TEXT,payload TEXT,PRIMARY KEY(token,url));
         """)
         tracking.journal().install(db,{
             'auto_sources':(['url'],['url','archives'],'download.auto_source'),
@@ -120,6 +123,9 @@ def review(queue,body):
 
 
 def persist(queue,batch):
+    for src in batch['rows']:
+        if src['phase']=='Checking':
+            progress.timing(src)
     with closing(queue.connect()) as db, db:
         db.execute('INSERT OR REPLACE INTO auto_status VALUES(1,?)',(json.dumps(batch),))
 
@@ -170,7 +176,7 @@ def recent(rows,feed,previous,mark,src,paused):
     before=previous.get(feed,{})
     order={post:i for i,post in enumerate(before)}
     last=-1
-    head=mark[feed]={}
+    head=mark.setdefault(feed,{})
     overlap=set()
     limit=32 if feed=='gallery' else 12
     with closing(rows):
@@ -183,7 +189,9 @@ def recent(rows,feed,previous,mark,src,paused):
                     return
                 keys.append(item['key'])
                 yield item
-            if len(head)<48 and post not in head:
+            if paused():
+                return
+            if len(head)<48 or post in head:
                 head[post]=keys
             if order.get(post,-1)<=last:
                 overlap.clear()
@@ -197,25 +205,35 @@ def recent(rows,feed,previous,mark,src,paused):
                 return
 
 
-def listing(src,install,update,mode,directory,paused,previous,mark):
+def listing(src,install,update,mode,directory,paused,previous,mark,position=None):
+    if position is None:
+        position={}
     url=src['url']
     if src['kind']=='Instagram':
         for feed in (('posts',) if mode=='photos' else ('posts','reels')):
+            if paused():
+                return
+            if feed=='posts' and position.get('feed')=='reels':
+                continue
             src['detail']='Waiting for Instagram to list '+feed
             update()
-            rows=ig.discover(install,ig.account(url),feed,None,False)
+            rows=progress.social_rows(lambda cursor:ig.discover(install,ig.account(url),feed,cursor,False),
+                                      feed,position,src,update)
             yield from recent(rows,feed,previous,mark,src,paused)
     elif src['kind']=='X':
-        yield from recent(feeds.x_feed(install,url),'media',previous,mark,src,paused)
+        rows=progress.social_rows(lambda cursor:feeds.x_feed(install,url,cursor) if cursor else feeds.x_feed(install,url),
+                                  'media',position,src,update)
+        yield from recent(rows,'media',previous,mark,src,paused)
     elif src['kind']=='TWPornstars':
         from auto_gallery import gallery
         def note(message):
             if src['detail']!=message:
                 src['detail']=message
                 update()
-        yield from recent(gallery(directory,url,mode,paused,note),'gallery',previous,mark,src,paused)
+        first=max(1,position.get('page',1)-1)
+        yield from recent(gallery(directory,url,mode,paused,note,first),'gallery',previous,mark,src,paused)
     else:
-        page=max(1,previous.get('page',1)-1)
+        page=max(1,position.get('page',previous.get('page',1))-1)
         first=page
         while not paused():
             src['detail']=f'Reading page {page}'
@@ -227,17 +245,22 @@ def listing(src,install,update,mode,directory,paused,previous,mark):
                     raise
                 page=first=1
                 continue
-            if page==first and page>1 and not set(previous.get('boundary',[])).intersection(parsed.posts):
+            if page==first and page>1 and not position.get('page') and not set(previous.get('boundary',[])).intersection(parsed.posts):
                 # Deleted or moved pages can shift the end of a thread. Rebuild our place.
                 page=first=1
                 continue
-            if page==first:
-                src['from_page']=page
+            progress.page(src,page,getattr(parsed,'total_pages',None) if parsed.next else page,first)
+            update()
             mark['boundary']=mark.get('last',parsed.posts)
             mark['last']=parsed.posts
             mark['page']=page
-            src['other_links']+=parsed.unsupported
-            yield from parsed.rows
+            if not paused():
+                position['page']=page
+                if page>position.get('last_counted_page',0):
+                    src['other_links']+=parsed.unsupported
+                    position['last_counted_page']=page
+            for row in parsed.rows:
+                yield dict(row,page=page,pages=src.get('page_total'))
             if not parsed.next:
                 break
             page+=1
@@ -245,9 +268,17 @@ def listing(src,install,update,mode,directory,paused,previous,mark):
                 raise ValueError('Thread page limit reached.')
 
 
-def sync(queue,install,src,archives,mode,update,paused):
+def sync(queue,install,src,archives,mode,update,paused,token=''):
     url=src['url']
     queue.auto_source=url
+    resume=progress.restore(queue,token,url) if token else {}
+    if resume:
+        src.update(resume['stats'])
+        src.pop('resumed_listing',None)
+    elif src['phase'] in ('Checking','Paused'):
+        src.update(checked=0,saved=0,known=0,filtered=0,failed=0,silent=0,other_links=0,posts=0,photos=0,videos=0,seconds=0)
+        src['restart_note']='Rechecking from the start. Saved files are kept.'
+    src.update(since=time.time(),prior_seconds=src.get('seconds',0))
     archive=set()
     for path in archives:
         archive.update(read_archive(path))
@@ -256,9 +287,15 @@ def sync(queue,install,src,archives,mode,update,paused):
     social=src['kind']=='Instagram'
     if social:
         ig.install_tables(queue)
-    seen=set()
+    position=resume.get('position',{})
+    seen=set(resume.get('seen',[]))
+    posts=set(resume.get('posts',[]))
     pending=[]
     retries=[]
+    for group in resume.get('retries',[]):
+        user=ig.account(url)
+        retries.append([ig.row_from(f'WB|{user}|{post}|{media}|{num}|{day}|{ext}|',user,feed)
+                        for post,media,num,day,ext,feed in group])
     issues={}
     def flush(retrying=False):
         if not pending or paused():
@@ -286,8 +323,6 @@ def sync(queue,install,src,archives,mode,update,paused):
         else:
             outcomes=[]
             for row in pending:
-                if paused():
-                    break
                 result=dict(key=row['key'],position=row['num'])
                 try:
                     result['status']=queue.receive(row['key'],lambda folder:feeds.transfer(row,folder),validate_media)
@@ -319,77 +354,118 @@ def sync(queue,install,src,archives,mode,update,paused):
         update()
     with closing(queue.connect()) as db, db:
         previous=previous_scan(db,url,mode,src.get('full_scan',False))
-    mark={}
+    mark=resume.get('mark',{})
     src['scan']='Quick check' if previous else 'Full scan'
     update()
-    with closing(listing(src,install,update,mode,queue.directory,paused,previous,mark)) as rows:
-        for row in rows:
-            if paused():
-                return
-            if social:
-                src['detail']='Checking Instagram '+row.get('feed','posts')
-            if pending and (pending[0]['post']!=row['post'] or len(pending)>=12):
-                flush()
-            if paused():
-                return
-            key=row['key']
-            if key in seen and src['kind']!='FamousBoard':
-                continue
-            repeated=key in seen
-            seen.add(key)
-            src['checked']+=int(not repeated)
-            if mode=='photos' and row['ext'] not in feeds.PHOTOS:
-                src['filtered']+=1
-            else:
-                with closing(queue.connect()) as db, db:
-                    old=db.execute('SELECT status FROM media WHERE media_key=?',(key,)).fetchone()
-                    initial='archive_review' if key in archive and (not old or old[0] in ('queued','failed')) else 'queued'
-                    queue.observe_in(db,key,post_url=row['url'],post_id=row['post'],post_date=row['date'],
-                        position=row['num'],child='[]',source_url=row.get('link',row['url']),initial=initial,
-                        original_name=row.get('name') or f"{row['media']}_{row['num']}.{row['ext']}",entry_url=url)
-                    if social:
-                        db.execute('INSERT OR IGNORE INTO ig_items VALUES(?,?,?,?,?,?)',
-                            tuple(row[k] for k in ('user','post','media','num','date','ext')))
-                    state=queue.stored_in(db,key)
-                if repeated:
-                    continue
-                if state in ('queued','failed'):
-                    pending.append(row)
-                    if not social:
+    def finish_post():
+        if position.get('last_post') and not pending:
+            posts.add(position['last_post'])
+            src['posts']=len(posts)
+    def save_position():
+        progress.timing(src)
+        if token:
+            progress.save(queue,token,src,position,seen,posts,mark,retries)
+    checkpoint=time.monotonic()
+    try:
+        if not position.get('listing_done'):
+            with closing(listing(src,install,update,mode,queue.directory,paused,previous,mark,position)) as rows:
+                for row in rows:
+                    if paused():
+                        return
+                    if pending and (pending[0]['post']!=row['post'] or len(pending)>=12):
                         flush()
-                else:
-                    src['known']+=1
-            if src['checked']%10==0:
-                update()
-    flush()
-    # One extra pass over failed items only. Preserve the original attempt in the journal.
-    for retry in retries:
+                    if paused():
+                        return
+                    if social:
+                        src['detail']='Checking Instagram '+row.get('feed','posts')
+                    if position.get('last_post')!=row['post']:
+                        finish_post()
+                        if not pending and time.monotonic()-checkpoint>=20:
+                            save_position()
+                            checkpoint=time.monotonic()
+                    position['last_post']=row['post']
+                    progress.observe(src,row,previous,mark,position)
+                    key=row['key']
+                    if key in seen and src['kind']!='FamousBoard':
+                        continue
+                    repeated=key in seen
+                    seen.add(key)
+                    src['checked']+=int(not repeated)
+                    if not repeated:
+                        media='photos' if row['ext'] in feeds.PHOTOS else 'videos'
+                        src[media]=src.get(media,0)+1
+                    if mode=='photos' and row['ext'] not in feeds.PHOTOS:
+                        src['filtered']+=int(not repeated)
+                    else:
+                        with closing(queue.connect()) as db, db:
+                            old=db.execute('SELECT status FROM media WHERE media_key=?',(key,)).fetchone()
+                            initial='archive_review' if key in archive and (not old or old[0] in ('queued','failed')) else 'queued'
+                            queue.observe_in(db,key,post_url=row['url'],post_id=row['post'],post_date=row['date'],
+                                position=row['num'],child='[]',source_url=row.get('link',row['url']),initial=initial,
+                                original_name=row.get('name') or f"{row['media']}_{row['num']}.{row['ext']}",entry_url=url)
+                            if social:
+                                db.execute('INSERT OR IGNORE INTO ig_items VALUES(?,?,?,?,?,?)',
+                                    tuple(row[k] for k in ('user','post','media','num','date','ext')))
+                            state=queue.stored_in(db,key)
+                        if repeated:
+                            continue
+                        if state in ('queued','failed'):
+                            pending.append(row)
+                            if not social:
+                                flush()
+                        else:
+                            src['known']+=1
+                    if src['checked']==1 or src['checked']%10==0:
+                        update()
+            flush()
+            if paused():
+                return
+            finish_post()
+            position['listing_done']=True
+        while retries and not paused():
+            src['retrying']=True
+            pending.extend(retries[0])
+            flush(retrying=True)
+            if not pending:
+                retries.pop(0)
+    finally:
         if paused():
-            return
-        pending.extend(retry)
-        flush(retrying=True)
-    if not seen and src['kind']!='FamousBoard':
+            # A pause can happen between two carousel photos, before the post transfers.
+            if not src.get('retrying'):
+                if pending:
+                    position.pop('last_post',None)
+                for row in pending:
+                    seen.discard(row['key'])
+                    src['checked']-=1
+                    src['photos' if row['ext'] in feeds.PHOTOS else 'videos']-=1
+            if not pending:
+                finish_post()
+            save_position()
+        src.pop('retrying',None)
+    if not seen and src['kind']!='FamousBoard' and not paused():
         raise ValueError('No verified posts returned. Check the saved session.')
     if paused():
         return
     if not src['failed'] and mark:
         with closing(queue.connect()) as db, db:
             remember(db,url,mode,mark)
-    if 'from_page' in src:
+    if 'from_page' in src and 'page' in mark:
         detail=(f"Pages {src['from_page']}–{mark['page']}" if src['from_page']!=mark['page'] else f"Page {mark['page']}")
     elif src.get('overlap'):
         detail=f"Reached {src['overlap']} familiar posts"
     else:
         detail='Reached end of feed'
+    progress.timing(src)
+    src.pop('eta',None)
     src.update(phase='Finished' if not src['failed'] else 'Needs attention',detail=detail)
 
 
-def forum(queue,install,src,archives,mode,update,token,collection,current):
+def forum(queue,install,src,archives,mode,update,token,collection,current,continuing=False):
     from download_pilot import DownloadPilot
     from download_intake import archive_preview
     from download_thread import thread_status
     from archive_post_review import apply_decisions
-    src.update(phase='Checking',detail='Checking archive and thread',
+    src.update(phase='Checking',detail='Checking archive and thread',since=time.time(),prior_seconds=src.get('seconds',0),
                scan='Full scan' if src.get('full_scan') else 'Automatic')
     update()
     states={}
@@ -408,16 +484,20 @@ def forum(queue,install,src,archives,mode,update,token,collection,current):
     args=[str(install/'.gallery-dl-patched'/'Scripts'/'python.exe'),'-B',str(Path(__file__).with_name('download_post.py')),
           '--state',str(queue.directory),'--collection',collection,'--cookies',str(install/'cookies.txt'),
           '--preview-stdin','--auto-mode',mode,'--thread-token',token,src['url']]
-    if src.get('full_scan'):
+    if src.get('full_scan') and not continuing:
         args.append('--full-scan')
     result=subprocess.run(args,input=json.dumps(states),text=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
                           creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
     with closing(queue.connect()) as db:
-        src['saved']=db.execute('SELECT count(*) FROM auto_review WHERE url=?',(src['url'],)).fetchone()[0]-before
+        src['saved']+=db.execute('SELECT count(*) FROM auto_review WHERE url=?',(src['url'],)).fetchone()[0]-before
         for row in thread_status(db):
             if row['url']==src['url']:
-                src.update(checked=row['images']['found'],detail=f"Page {row['page']} · {row['posts']} posts",
+                src.update(checked=row['images']['found'],detail=f"{row['posts']} posts indexed",
+                           page=row['page'],page_total=row.get('page_total'),from_page=row.get('from_page') or 1,
                            failed=row['images']['attention'])
+                progress.timing(src)
+                if row['phase']=='paused':
+                    return
     if result.returncode:
         raise ValueError('Forum stopped. Check the session and download failure report.')
     src.update(phase='Finished' if not src['failed'] else 'Needs attention')
@@ -425,16 +505,29 @@ def forum(queue,install,src,archives,mode,update,token,collection,current):
 
 def start(pilot,current,collection,body):
     directory=pilot.directory(collection)
-    mode=body.get('mode')
+    resume=body.get('resume')
+    mode='photos' if resume else body.get('mode')
     if mode not in ('photos','both'):
         raise ValueError('Choose photos or photos and videos.')
-    check_only=body.get('check_only') is True
-    install=None if check_only else installation(SourceMove.read(pilot.state))
+    check_only=body.get('check_only') is True and not resume
     with pilot.lock:
         if pilot.active:
             raise ValueError('A download is already running.')
-        sources=status(directory).get('sources',[])
-        if check_only:
+        state=status(directory)
+        sources=state.get('sources',[])
+        previous=state.get('batch') or {}
+        if resume:
+            if (not isinstance(resume,str) or not re.fullmatch('[0-9a-f]{32}',resume)
+                    or previous.get('token')!=resume or not (previous.get('paused') or previous.get('running'))):
+                raise ValueError('Refresh Downloads to resume the last run.')
+            mode=previous['mode']
+            check_only=previous.get('check_only',False)
+            saved={s['url']:s for s in sources}
+            remaining=[r for r in previous['rows'] if r['phase'] in ('Checking','Paused','Waiting')]
+            if not check_only and any(r['url'] not in saved for r in remaining):
+                raise ValueError('Restore the missing source or start a new download.')
+            selected=[] if check_only else [saved[r['url']] for r in remaining]
+        elif check_only:
             selected=[]
         elif 'urls' in body:
             urls=body['urls']
@@ -444,20 +537,26 @@ def start(pilot,current,collection,body):
             selected=[s for s in sources if s['url'] in urls]
         else:
             selected=[s for s in sources if body.get('url') in ('all',s['url'])]
-        if not selected and not check_only:
+        if not selected and not check_only and not resume:
             raise ValueError('Save a source first.')
+        install=installation(SourceMove.read(pilot.state)) if selected else None
         queue=DownloadQueue(directory,collection)
         setup(queue)
-        token=uuid.uuid4().hex
+        token=resume or uuid.uuid4().hex
         marker=directory/('pause-'+token)
-        batch=dict(mode=mode,token=token,running=True,rows=[
+        if resume:
+            marker.unlink(missing_ok=True)
+        else:
+            with closing(queue.connect()) as db,db:
+                db.execute('DELETE FROM auto_positions')
+        batch=dict(mode=mode,token=token,check_only=check_only,running=True,rows=[
             dict(url=s['url'],kind=s['kind'],phase='Waiting',detail='',full_scan=body.get('full_scan') is True,
                  saved=0,checked=0,known=0,filtered=0,
                  failed=0,silent=0,other_links=0) for s in selected])
-        if check_only:
-            old=status(directory).get('batch') or {}
-            batch['rows']=old.get('rows',[])
-            batch['mode']=old.get('mode',mode)
+        if resume or check_only:
+            batch['rows']=previous.get('rows',[])
+            batch['mode']=previous.get('mode',mode)
+        todo=remaining if resume else batch['rows']
         def update():
             persist(queue,batch)
         update()
@@ -473,15 +572,16 @@ def start(pilot,current,collection,body):
                         keepers[item['path']]=item['sha']
                         keepers.update({c['path']:c['sha'] for c in item.get('copies',[]) if not c['quarantine']})
                 queue.index_keepers((d,p) for p,d in keepers.items())
-            for src,config in zip(batch['rows'],selected):
+            for src,config in zip(todo,selected):
                 if marker.exists():
                     break
+                continuing=bool(resume and src['phase'] in ('Checking','Paused'))
                 try:
                     if src['kind']=='SocialMediaGirls':
-                        forum(queue,install,src,config['archives'],mode,update,token,collection,current)
+                        forum(queue,install,src,config['archives'],mode,update,token,collection,current,continuing)
                     else:
                         with single_worker(directory):
-                            sync(queue,install,src,config['archives'],mode,update,marker.exists)
+                            sync(queue,install,src,config['archives'],mode,update,marker.exists,token)
                 except Exception as exc:
                     stop_on_storage_error(exc)
                     issue='Source unavailable. Check the session or connection.'
@@ -492,17 +592,17 @@ def start(pilot,current,collection,body):
                     elif isinstance(exc,ValueError):
                         issue=str(exc)[:160]
                     src.update(phase='Stopped',detail=issue)
-                if marker.exists():
-                    src.update(phase='Paused',detail='Run again to check remaining items.')
+                if marker.exists() and src['phase'] not in ('Finished','Needs attention'):
+                    src.update(phase='Paused',detail='Position saved')
                 update()
             if not marker.exists():
                 import auto_duplicates
-                def progress(message):
+                def screen_progress(message):
                     batch['screen']=message
                     update()
                 with single_worker(directory):
                     try:
-                        auto_duplicates.scan(queue,current,getattr(pilot,'engine',None),progress,marker.exists)
+                        auto_duplicates.scan(queue,current,getattr(pilot,'engine',None),screen_progress,marker.exists)
                         if 'screen' in batch:
                             batch['screen']='Paused' if marker.exists() else 'Complete'
                     except Exception as exc:
@@ -515,6 +615,9 @@ def start(pilot,current,collection,body):
             batch.update(running=False,paused=marker.exists())
             try:
                 update()
+                if not batch['paused']:
+                    with closing(queue.connect()) as db,db:
+                        db.execute('DELETE FROM auto_positions WHERE token=?',(token,))
                 marker.unlink(missing_ok=True)
             finally:
                 with pilot.lock:
