@@ -4,8 +4,12 @@ let historyData=null,historyState=null,historyConfig={};
 let historyPage=0,historyTarget=null,historyLoadedJob=null,historyListOffset=0,regularMatching=null;
 const historyHidden=new Map();
 function historyModeActive(){return $('reviewQueue').value==='history'}
-function reviewPreview(r,size){return (historyModeActive()?'/api/bulk/image?id='+encodeURIComponent(r.origin_id):'/api/preview?id='+r.id)+'&size='+size+'&token='+token}
-function openReviewFile(r,reveal=false){return api(historyModeActive()?'/api/history/'+(reveal?'reveal':'open'):'/api/'+(reveal?'reveal':'open'),{id:historyModeActive()?r.origin_id:r.id})}
+function reviewPreview(r,size){
+ if(autoJob)return '/api/organizer/auto-file?'+new URLSearchParams({job:autoJob,token,id:r.sha,pair:r.pair});
+ return (historyModeActive()?'/api/bulk/image?id='+encodeURIComponent(r.origin_id):'/api/preview?id='+r.id)+'&size='+size+'&token='+token}
+function openReviewFile(r,reveal=false){
+ if(autoJob)return window.open(reviewPreview(r,0),'_blank','noopener,noreferrer');
+ return api(historyModeActive()?'/api/history/'+(reveal?'reveal':'open'):'/api/'+(reveal?'reveal':'open'),{id:historyModeActive()?r.origin_id:r.id})}
 function historyLabel(s){return ({pending:'Unresolved',deferred:'Deferred',discarded:'Intentionally discarded',no_counterpart:'Previously marked no counterpart — unresolved'})[s]||s}
 function historyControls(){
  const running=!!historyState?.running||!!snapshot?.status.running,locked=busy||running;

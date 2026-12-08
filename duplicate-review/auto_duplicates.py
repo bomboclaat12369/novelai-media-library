@@ -167,19 +167,94 @@ def checked_path(directory,current,engine,f):
     return p
 
 
+def groups(db,directory):
+    """Group only pending edges. A shared file is not proof that all versions match."""
+    origins={}
+    for sha,name,post,day,num in db.execute("""SELECT m.digest,s.original_name,o.post_id,o.post_date,o.link_position
+            FROM media m JOIN occurrences o USING(media_key)
+            LEFT JOIN source_details s USING(post_url,link_position,child_position,media_key)
+            WHERE m.digest IS NOT NULL ORDER BY o.rowid"""):
+        origins.setdefault(sha,(name,post,day,num))
+    incoming={r[0] for r in db.execute("SELECT digest FROM auto_review WHERE decision='duplicate'")}
+    records={}
+    neighbors={}
+    edges={}
+    for key,raw in db.execute('SELECT id,evidence FROM auto_pairs WHERE decision IS NULL ORDER BY rowid'):
+        pair=json.loads(raw)
+        a,b=pair['files']
+        edges[key]=dict(id=key,a=a['sha'],b=b['sha'],kind=pair['kind'])
+        for f in (a,b):
+            sha=f['sha']
+            neighbors.setdefault(sha,[]).append(key)
+            if sha in records:
+                continue
+            p=Path(f['path'])
+            local=p.parent==directory/'files'
+            original,post,day,num=origins.get(sha,(None,)*4)
+            label='Media Library' if f['library_id'] else 'Download' if local else 'Workbench'
+            caption=' · '.join(filter(None,[day,'Post '+post if post else '',f'#{num}' if num else '']))
+            title=original if local and original else p.name
+            records[sha]=dict(sha=sha,w=f['w'],h=f['h'],size=f['size'],pair=key,
+                path=(caption or label)+'/'+title,source=label,date=day,caption=caption or (label if local else p.parent.name),
+                reference=sha not in incoming,protected=sha not in incoming)
+    visited=set()
+    result=[]
+    for sha in records:
+        if sha in visited:
+            continue
+        todo=[sha]
+        files=[]
+        links={}
+        while todo:
+            d=todo.pop()
+            if d in visited:
+                continue
+            visited.add(d)
+            files.append(records[d])
+            for key in neighbors[d]:
+                edge=links[key]=edges[key]
+                todo.append(edge['b'] if d==edge['a'] else edge['a'])
+        files.sort(key=lambda f:(not f['reference'],-f['w']*f['h']))
+        for i,f in enumerate(files,1):
+            f['id']=i
+        result.append(dict(id=next(iter(links)),count=len(files),duplicates=len(files)-1,
+            kind=next(iter(links.values()))['kind'] if len(links)==1 else 'Possible visual matches',
+            name=Path(files[0]['path']).name,folder=files[0]['caption'],files=files,edges=list(links.values())))
+    return dict(groups=result,count=len(edges))
+
+
+def verify_files(queue,current,engine,files):
+    for f in files:
+        if not verified_file(checked_path(queue.directory,current,engine,f),f['sha'],f['size']):
+            raise ValueError('A comparison photo changed. Recheck duplicates.')
+
+
+def dismiss_links(queue,db,current,engine,keys,choice):
+    if choice not in ('different','both') or not isinstance(keys,list) or not keys or not all(isinstance(k,str) for k in keys):
+        raise ValueError('Select the comparisons to resolve.')
+    pairs={key:info(db,key) for key in keys}
+    verify_files(queue,current,engine,{f['sha']:f for pair in pairs.values() for f in pair['files']}.values())
+    db.execute('BEGIN IMMEDIATE')
+    for key,pair in pairs.items():
+        if info(db,key)!=pair:
+            raise ValueError('Refresh duplicate review.')
+        db.execute('UPDATE auto_pairs SET decision=? WHERE id=?',(choice,key))
+    release(db)
+
+
 @tracking.journal().action('manual')
 def review(queue,current,engine,body):
     with closing(queue.connect()) as db, db:
         choice=body.get('choice')
-        if choice:
+        if 'pairs' in body:
+            dismiss_links(queue,db,current,engine,body['pairs'],choice)
+        elif choice:
             key=body.get('pair')
             pair=info(db,key)
             files=pair['files']
             if choice not in ('different','first','second','both'):
                 raise ValueError('Choose how to review this pair.')
-            for f in files:
-                if not verified_file(checked_path(queue.directory,current,engine,f),f['sha'],f['size']):
-                    raise ValueError('A comparison photo changed. Recheck duplicates.')
+            verify_files(queue,current,engine,files)
             selected=None
             if choice in ('first','second'):
                 selected=files[1 if choice=='second' else 0]['sha']
@@ -192,7 +267,11 @@ def review(queue,current,engine,body):
                 if db.execute("UPDATE auto_review SET decision='skipped' WHERE digest=? AND decision='duplicate'",(other,)).rowcount:
                     db.execute("UPDATE auto_pairs SET decision='skipped' WHERE (a=? OR b=?) AND decision IS NULL",(other,other))
             release(db)
+        if body.get('view')=='groups':
+            return groups(db,queue.directory)
         count=db.execute('SELECT count(*) FROM auto_pairs WHERE decision IS NULL').fetchone()[0]
+        if body.get('view')=='count':
+            return dict(count=count)
         if not count:
             return dict(count=0)
         offset=int(body.get('offset',0))%count

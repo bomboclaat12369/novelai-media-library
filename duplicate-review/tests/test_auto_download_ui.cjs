@@ -78,10 +78,23 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES + '/pl
     await page.getByRole('button',{name:'Download new',exact:true}).click();
     await page.getByRole('button',{name:'Review duplicates (1)',exact:true}).click();
     const pairs=page.getByRole('dialog',{name:'Auto-download duplicates',exact:true});
-    await page.waitForFunction(()=>document.querySelectorAll('.ad-versions img').length===2 &&
-      [...document.querySelectorAll('.ad-versions img')].every(img=>img.naturalWidth>0));
+    const review=pairs.frameLocator('iframe');
+    await review.locator('#grid .card img').nth(1).waitFor({timeout:10000});
+    assert.equal(await review.locator('#groupList .group-button').count(),1);
+    assert.equal(await review.locator('#grid .card').count(),2);
+    assert.ok(await review.locator('#grid img').evaluateAll(images=>Promise.all(images.map(i=>i.decode())).then(()=>images.every(i=>i.naturalWidth>0))));
+    for(const id of ['moveSelected','quarantineGroup','fileActions','undo','finishGroup'])
+      assert.equal(await review.locator('#'+id).isVisible(),false,id);
+    await review.getByRole('button',{name:'Compare large'}).click();
+    await review.getByLabel('Zoom both previews').selectOption('150');
+    assert.equal(await review.locator('#leftImage').evaluate(el=>el.src.includes('/auto-file?')),true);
+    await review.locator('#closeCompare').click();
+    await review.getByRole('button',{name:'Back to Downloads'}).click();
+    await pairs.waitFor({state:'detached'});
+    await page.getByRole('button',{name:'Review duplicates (1)',exact:true}).click();
     assert.ok(await page.getByText('Auto-download review (0)',{exact:true}).isVisible());
-    await pairs.getByRole('button',{name:'Different photos'}).click();
+    await review.getByRole('button',{name:'Different photos'}).click();
+    await pairs.waitFor({state:'detached'});
     await page.getByRole('button',{name:'Auto-download review (1)',exact:true}).waitFor();
     assert.deepEqual(errors,[]);
     console.log('Auto-download source persistence, one/all, repeat, preview, skip, restore, accept passed.');

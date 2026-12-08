@@ -72,6 +72,30 @@ class AutoScreen(unittest.TestCase):
         with self.main.db() as db:
             self.assertFalse(db.execute('SELECT 1 FROM files').fetchone())
 
+    def test_grouped_review_splits_only_selected_links_and_protects_regular_queue(self):
+        hashes={self.photo(701),self.photo(702,90),self.photo(703,80)}
+        self.scan()
+        initial=self.pair(view='groups')
+        self.assertEqual(len(initial['groups']),1)
+        group=initial['groups'][0]
+        self.assertEqual({f['sha'] for f in group['files']},hashes)
+        self.assertEqual((group['count'],len(group['edges'])),(3,3))
+        self.assertTrue(all('Post 70' in f['caption'] for f in group['files']))
+        self.assertNotIn(str(self.root),str(group))
+        chosen=group['files'][0]['sha']
+        split=[e['id'] for e in group['edges'] if chosen in (e['a'],e['b'])]
+        with self.assertRaises(ValueError):
+            self.pair(pairs=split+['stale'],choice='different',view='count')
+        self.assertEqual(self.pair(view='groups')['count'],3)
+        self.assertEqual(self.pair(pairs=split,choice='different',view='count'),{'count':1})
+        self.assertEqual([r['id'] for r in auto.review(self.q,{})['rows']],[chosen])
+        last=self.pair(view='groups')['groups'][0]
+        self.assertEqual(last['count'],2)
+        self.assertEqual(self.pair(pairs=[last['id']],choice='both',view='count'),{'count':0})
+        self.assertEqual({r['id'] for r in auto.review(self.q,{})['rows']},hashes)
+        with self.main.db() as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM files').fetchone()[0],0)
+
     def test_old_pending_and_existing_collection(self):
         digest=self.photo(201,85,(320,420))
         p=self.root/'reference.jpg'

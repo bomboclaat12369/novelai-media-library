@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "id": "workbench-pause-progress-2.0.111",
+  "id": "workbench-shared-duplicate-review-2.0.112",
   "components": [
     "workbench"
   ],
   "publish": true,
-  "workbench_notes": "See posts or pages checked for each Auto-download source, with progress and time estimates when available. Pause and resume later with your selected sources, media choice and saved position."
+  "workbench_notes": "Review Auto-download matches in the regular duplicate review screen with grouped copies, resolution badges, side-by-side zoom and quick version choices. Return to Downloads without replacing your regular scan."
 }

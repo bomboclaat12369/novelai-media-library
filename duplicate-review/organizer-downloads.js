@@ -507,7 +507,7 @@
   const autoPause=button('Pause',()=>autoAction('download-pause',{}));
   autoResume.hidden=autoPause.hidden=true;
   const autoReview=button('Auto-download review',()=>openInbox('pending'));
-  const pairReview=button('Review duplicates',()=>loadPair(),'primary');
+  const pairReview=button('Review duplicates',openDuplicateReview,'primary');
   const runChecks=()=>autoAction('auto-start',{check_only:true,mode:autoMedia.value});
   const screenAgain=button('Check duplicates',runChecks);
   const reviewActions=el('div',undefined,'dl-actions');
@@ -681,42 +681,24 @@
     ].filter(Boolean).join(' · '),'dl-note'));
     updateBadge(state);
   }
-  const pairs=el('dialog',undefined,'downloads ad-compare');
-  pairs.setAttribute('aria-label','Auto-download duplicates');
-  const compareTop=el('header',undefined,'dl-header'),compareBody=el('div',undefined,'dl-body');
-  const compareHint=el('p','','dl-caption'),compareGrid=el('div',undefined,'ad-versions');
-  const compareTools=el('div',undefined,'dl-actions');
-  let activePair=null,pairRequest=0;
-  compareTop.append(el('h2','Auto-download duplicates'),button('Close',()=>pairs.close()));
-  compareBody.append(compareHint,compareGrid,compareTools);
-  pairs.append(compareTop,compareBody);
-  pairs.onclose=()=>{pairRequest++;pairs.remove();compareGrid.replaceChildren();activePair=null;refreshDownloads()};
-  async function loadPair(choice,offset=0){
-    if(!pairs.open){document.body.append(pairs);pairs.showModal()}
-    const request=++pairRequest;
-    for(const b of pairs.querySelectorAll('.dl-body button'))b.disabled=true;
-    try{
-      const r=await api('auto-pairs',{job,choice,offset,pair:activePair?.id});
-      if(!pairs.open||request!==pairRequest)return;
-      if(!r.count){pairs.close();toast('Duplicate review complete. Kept downloads are ready for review.');return}
-      activePair=r;
-      compareHint.textContent=(r.offset+1)+' of '+r.count+' · '+r.kind+' · Open either photo for full size. These decisions keep the original files and leave Media Library unchanged.';
-      compareGrid.replaceChildren();compareTools.replaceChildren();
-      for(const [i,f] of r.files.entries()){
-        const card=el('article'),link=el('a'),img=el('img');
-        const caption=[f.source,f.date,f.post&&'Post '+f.post,f.position&&'#'+f.position].filter(Boolean).join(' · ');
-        link.href='/api/organizer/auto-file?'+new URLSearchParams({job,token:TOKEN,id:f.sha,pair:r.id});
-        link.target='_blank';link.rel='noopener noreferrer';img.src=link.href;img.alt=caption;
-        img.onerror=()=>{compareHint.textContent='A photo could not be opened. Check the collection and retry.'};
-        link.append(img);
-        const choose=button('Same photo · prefer this version',()=>loadPair(i?'second':'first',r.offset),'primary');
-        card.append(el('strong',caption),link,el('span',f.w+' × '+f.h+' · '+(f.size/1048576).toFixed(2)+' MB','dl-caption'),choose);
-        compareGrid.append(card);
-      }
-      compareTools.append(button('Different photos',()=>loadPair('different',r.offset)),button('Keep both',()=>loadPair('both',r.offset)));
-      if(r.count>1)compareTools.append(button('Later →',()=>loadPair(null,r.offset+1)));
-      compareTools.append(el('span','Unchosen downloads go to Skipped. Kept photos go to regular review after all their comparisons.','dl-caption'));
-    }catch(e){compareHint.textContent=e.message;compareTools.replaceChildren(button('Refresh pairs',()=>loadPair()))}
+  function openDuplicateReview(){
+    const modal=el('dialog',undefined,'ad-duplicate-review');
+    modal.setAttribute('aria-label','Auto-download duplicates');
+    const frame=el('iframe');
+    frame.title='Auto-download duplicate review';
+    frame.src='/auto-review?'+new URLSearchParams({job,token:TOKEN});
+    function onMessage(event){
+      if(event.origin!==location.origin||event.source!==frame.contentWindow)return;
+      if(event.data==='auto-review-complete')toast('Duplicate review complete. Kept downloads are ready for review.');
+      if(['auto-review-complete','auto-review-close'].includes(event.data))modal.close();
+    }
+    modal.onclose=()=>{
+      window.removeEventListener('message',onMessage);
+      modal.remove();
+      refreshDownloads();
+    };
+    window.addEventListener('message',onMessage);
+    modal.append(frame);document.body.append(modal);modal.showModal();frame.focus();
   }
   const inbox=el('dialog',undefined,'downloads ad-inbox');
   inbox.setAttribute('aria-label','Auto-download review');

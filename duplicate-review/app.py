@@ -163,7 +163,8 @@ def make_server(engine, port=0, token=None):
     organizer_html = (Path(__file__).parent / 'organizer.html').read_text(encoding='utf-8')
     update_js = (Path(__file__).parent / 'update-ui.js').read_text(encoding='utf-8')
     update_tag = '<script nonce="__TOKEN__">'+update_js+'</script>'
-    html = html.replace('</body>',update_tag+'</body>')
+    auto_html = html.replace('__AUTO_REVIEW__',(Path(__file__).parent/'auto-review.js').read_text(encoding='utf-8'))
+    html = html.replace('__AUTO_REVIEW__','').replace('</body>',update_tag+'</body>')
     bulk_review_js = (Path(__file__).parent/'bulk'/'set-review.js').read_text(encoding='utf-8')
     bulk_html = bulk_html.replace('</body>','<script nonce="__TOKEN__">'+bulk_review_js+'</script>'+update_tag+'</body>')
     organizer_html = organizer_html.replace('__UPDATER__',update_js)
@@ -194,7 +195,7 @@ def make_server(engine, port=0, token=None):
         def log_message(self, *_):
             pass
 
-        def send(self, status, data, kind='application/json'):
+        def send(self, status, data, kind='application/json', *, embedded_review=False):
             if kind == 'application/json':
                 data = json.dumps(data, ensure_ascii=False).encode('utf-8')
             self.send_response(status)
@@ -204,7 +205,8 @@ def make_server(engine, port=0, token=None):
             self.send_header('X-Content-Type-Options', 'nosniff')
             self.send_header('Referrer-Policy', 'no-referrer')
             scripts = "'nonce-"+token+"'" if kind.startswith('text/html') else "'none'"
-            self.send_header('Content-Security-Policy', "default-src 'self'; script-src "+scripts+"; style-src 'unsafe-inline'; img-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+            ancestors = "'self'" if embedded_review else "'none'"
+            self.send_header('Content-Security-Policy', "default-src 'self'; script-src "+scripts+"; style-src 'unsafe-inline'; img-src 'self' blob:; connect-src 'self'; frame-ancestors "+ancestors+"; base-uri 'none'; form-action 'none'")
             try:
                 self.end_headers()
                 self.wfile.write(data)
@@ -236,6 +238,10 @@ def make_server(engine, port=0, token=None):
             if self.headers.get('X-Review-Token') != token and params.get('token', [''])[0] != token:
                 return self.send(403, {'error': 'Reopen the app using its launcher.'})
             try:
+                if url.path == '/auto-review':
+                    stream_directory(params['job'][0])
+                    page=auto_html.replace('__TOKEN__',token).replace('__VERSION__',VERSION)
+                    return self.send(200,page.encode(),'text/html; charset=utf-8',embedded_review=True)
                 if url.path == '/api/organizer/archive-review-image':
                     values = {k:v[0] for k,v in params.items()}
                     view = current_review(values['job'],values['snapshot'])

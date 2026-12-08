@@ -215,6 +215,13 @@ with tempfile.TemporaryDirectory() as temp:
         if '--auto-download' in sys.argv:
             import auto_download
             def listing(src,*args):
+                if src['url'].endswith('/groupdemo'):
+                    for i in range(5):
+                        post=str(829010+i)
+                        yield dict(url=src['url']+'/status/'+post,post=post,date='2026-01-03',
+                                   key=f'twitter{post}_0_1',num=1,name=post+'.jpg',ext='jpg',
+                                   seed=235 if i<3 else 532,quality=74+i*5)
+                    return
                 if src['url'].endswith('/pausedemo'):
                     import time
                     resuming=bool(args[-1].get('last_post'))
@@ -236,7 +243,7 @@ with tempfile.TemporaryDirectory() as temp:
                 yield dict(url=src['url']+'/status/123456',post='123456',date='2026-01-01',
                            key='twitter123456_0_1',num=1,name='test.jpg',ext='jpg')
             def transfer(row,path):
-                artwork(126).save(path/'test.jpg','JPEG',quality=90 if row['post']=='99999' else 75)
+                artwork(row.get('seed',126)).save(path/'test.jpg','JPEG',quality=row.get('quality',90 if row['post']=='99999' else 75))
                 return path/'test.jpg'
             auto_download.listing=listing
             auto_download.feeds.transfer=transfer
