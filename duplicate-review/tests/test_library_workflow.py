@@ -20,8 +20,8 @@ RUNTIME=runpy.run_path(str(SOURCE)) if SOURCE.exists() else None
 
 @unittest.skipUnless(RUNTIME,'Companion source required for integration tests')
 class LibraryWorkflowTests(unittest.TestCase):
-    old_quality=70
-    def setUp(self):
+    def setUp(self,old_quality=70):
+        self.old_quality=old_quality
         self.temp=tempfile.TemporaryDirectory();self.base=Path(self.temp.name);self.source=self.base/'downloads';self.source.mkdir()
         self.store=RUNTIME['LibraryStore'](self.base/'library');self.store._queue_image_thumbnail=lambda *a:None
         self.owner=self.store.add_character('Nikki');im=artwork();old=io.BytesIO();im.resize((320,420)).save(old,'JPEG',quality=self.old_quality)
@@ -211,8 +211,8 @@ class LibraryWorkflowTests(unittest.TestCase):
 
 @unittest.skipUnless(RUNTIME,'Companion source required for integration tests')
 class VerifiedUpgrades(unittest.TestCase):
-    old_quality=98
-    setUp=LibraryWorkflowTests.setUp
+    def setUp(self):
+        LibraryWorkflowTests.setUp(self,old_quality=98)
     tearDown=LibraryWorkflowTests.tearDown
     scan=LibraryWorkflowTests.scan
     choices=LibraryWorkflowTests.choices
