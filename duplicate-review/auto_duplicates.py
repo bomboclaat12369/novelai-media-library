@@ -12,11 +12,13 @@ from engine import Engine, EXTENSIONS, QUARANTINE, canonical, delete_exact, insi
 from download_queue import verified_file
 import tracking
 import discard_matches
+import reference_swap
 
 review_lock=threading.RLock()
 
 
 def install(db):
+    reference_swap.install(db)
     legacy=not db.execute("SELECT 1 FROM sqlite_schema WHERE name='auto_pairs'").fetchone()
     db.execute("""CREATE TABLE IF NOT EXISTS auto_pairs(
         id TEXT PRIMARY KEY,a TEXT,b TEXT,evidence TEXT,decision TEXT,chosen TEXT)""")
@@ -26,6 +28,7 @@ def install(db):
         seq INTEGER PRIMARY KEY,action TEXT UNIQUE,created REAL,label TEXT,state TEXT,payload TEXT)""")
     db.execute("CREATE TABLE IF NOT EXISTS auto_quarantine(digest TEXT PRIMARY KEY,action TEXT,filename TEXT)")
     tracking.journal().install(db,{
+        'source_replacements':(['original'],['original','preferred','evidence'],'download.source_replacement.v1'),
         'discard_upgrades':(['original'],['original','preferred','evidence'],'download.discard_upgrade.v1'),
         'auto_actions':(['action'],['action','created','label','state','payload'],'download.duplicate_action.v1'),
         'auto_keeps':(['digest'],['digest'],'download.keep.v1'),
@@ -42,7 +45,10 @@ def inputs(queue,current):
     root=queue.directory/'files'
     files={}
     targets={}
-    for item in current.get('source_catalog',{}).values():
+    catalog=dict(current.get('source_catalog',{}))
+    with closing(queue.connect()) as db:
+        reference_swap.project(db,catalog)
+    for item in catalog.values():
         if item.get('quarantine_only') or item.get('media_type','image')!='image':
             continue
         for record in (item,*item.get('copies',[])):
@@ -208,6 +214,13 @@ def checked_path(directory,current,engine,f,catalog=None):
     else:
         allowed=any(r['path']==str(p) and r['sha']==f['sha'] for item in current.get('source_catalog',{}).values()
                     for r in (item,*item.get('copies',[])) if not r.get('quarantine') and not item.get('quarantine_only'))
+        if not allowed and (directory/'downloads.sqlite3').is_file():
+            from download_posts import reader
+            with reader(directory/'downloads.sqlite3') as db:
+                if db.execute("SELECT 1 FROM sqlite_schema WHERE name='source_replacements'").fetchone():
+                    row=db.execute("SELECT evidence FROM source_replacements WHERE preferred=?",(f['sha'],)).fetchone()
+                    allowed=row and json.loads(row[0])['new']['path']==str(p) and any(
+                        p.is_relative_to(Path(r)) for r in current.get('config',{}).get('roots',[]))
     if not allowed or not p.is_file() or linked(p) or p.resolve()!=p or stat_key(p)!=f['stamp']:
         raise ValueError('A comparison photo changed. Recheck duplicates.')
     return p
@@ -364,7 +377,64 @@ def restore_library(db,directory,engine,operation,rep):
         db.execute('UPDATE auto_pairs SET evidence=? WHERE id=?',(json.dumps(evidence),key))
 
 
-def replace_library(queue,db,current,engine,body):
+def replace_reference(queue,db,current,engine,keys,records,movable,sha,target):
+    """Keep only this is an explicit version choice, including protected originals."""
+    pairs={k:info(db,k) for k in keys}
+    source=records[sha]
+    key=next((k for k,p in pairs.items() if {f['sha'] for f in p['files']}=={sha,target['sha']}),None)
+    if not key:
+        raise ValueError('Split unrelated photos before replacing a protected reference.')
+    extras=movable-{sha}
+    if not extras and target['library_id']:
+        return replace_library(queue,db,current,engine,dict(pair=key,sha=sha))
+    verify_files(queue,current,engine,records.values())
+    for d in movable:
+        row=db.execute("""SELECT o.filename FROM objects o JOIN object_sites s USING(digest)
+                          WHERE o.digest=? AND s.external_path IS NULL""",(d,)).fetchone()
+        if row!=(Path(records[d]['path']).name,):
+            raise ValueError('The download is no longer in this intake.')
+    if target['library_id']:
+        return replace_library(queue,db,current,engine,dict(pair=key,sha=sha),pairs=pairs,extras=extras)
+    op=uuid.uuid4().hex
+    rep=reference_swap.prepare(queue,current,source,target,op)
+    payload=replacement_payload(key,sha,pairs,extras)
+    payload['source_swap']=rep
+    begin_replacement(db,op,payload)
+    reference_swap.apply(db,op,rep)
+    finish_replacement(db,queue.directory,op,payload)
+
+
+def replacement_payload(key,sha,pairs,extras):
+    decisions={}
+    files={}
+    for k,p in pairs.items():
+        for f in p['files']:
+            if f['sha'] in extras:
+                files[f['sha']]=Path(f['path']).name
+        decisions[k]=['replace',sha] if k==key else ['quarantined',sha if any(f['sha']==sha for f in p['files']) else None]
+    return dict(focus=key,pairs=decisions,marks={},files=files,after={sha:'accepted',**{d:'quarantined' for d in extras}})
+
+
+def begin_replacement(db,op,payload):
+    db.execute("INSERT INTO auto_actions(action,created,label,state,payload) VALUES(?,?,'replace','moving',?)",
+               (op,time.time(),json.dumps(payload)))
+    db.commit()
+    db.execute('BEGIN IMMEDIATE')
+
+
+def finish_replacement(db,directory,op,payload):
+    files=payload['files']
+    if files:
+        relocate(directory,op,files)
+        db.executemany('INSERT INTO auto_quarantine VALUES(?,?,?)',((d,op,n) for d,n in files.items()))
+    db.executemany('UPDATE auto_pairs SET decision=?,chosen=? WHERE id=?',
+                   ((choice,keeper,k) for k,(choice,keeper) in payload['pairs'].items()))
+    db.executemany('UPDATE auto_review SET decision=? WHERE digest=?',((v,d) for d,v in payload['after'].items()))
+    db.execute("UPDATE auto_actions SET state='done',payload=? WHERE action=?",(json.dumps(payload),op))
+    release(db)
+
+
+def replace_library(queue,db,current,engine,body,*,pairs=None,extras=()):
     key=body.get('pair')
     pair=info(db,key)
     source,target=sorted(pair['files'],key=lambda f:bool(f['library_id']))
@@ -373,7 +443,7 @@ def replace_library(queue,db,current,engine,body):
             or Path(source['path']).parent!=queue.directory/'files' or source['size']>256*1024*1024
             or db.execute('SELECT decision FROM auto_review WHERE digest=?',(sha,)).fetchone()!=('duplicate',)):
         raise ValueError('Select an incoming photo and its matching Library image.')
-    if db.execute('SELECT 1 FROM auto_pairs WHERE decision IS NULL AND id!=? AND (a IN (?,?) OR b IN (?,?))',
+    if not pairs and db.execute('SELECT 1 FROM auto_pairs WHERE decision IS NULL AND id!=? AND (a IN (?,?) OR b IN (?,?))',
                   (key,sha,target['sha'],sha,target['sha'])).fetchone():
         raise ValueError('Resolve or split the other matches for this pair before replacing the Library original.')
     verify_files(queue,current,engine,pair['files'])
@@ -382,10 +452,9 @@ def replace_library(queue,db,current,engine,body):
     rep=dict(library=catalog['library_id'],id=target['library_id'],old=target['sha'],new=sha,
              name=source_path.name,size=source['size'])
     operation=uuid.uuid4().hex
-    payload=dict(focus=key,pairs={key:['replace',sha]},marks={},files={},after={sha:'accepted'},replacement=rep)
-    db.execute("INSERT INTO auto_actions(action,created,label,state,payload) VALUES(?,?,'replace','moving',?)",
-               (operation,time.time(),json.dumps(payload)))
-    db.commit()
+    payload=replacement_payload(key,sha,pairs or {key:pair},extras)
+    payload['replacement']=rep
+    begin_replacement(db,operation,payload)
     data=source_path.read_bytes()
     if hashlib.sha256(data).hexdigest()!=sha:
         raise ValueError('The incoming photo changed.')
@@ -396,11 +465,8 @@ def replace_library(queue,db,current,engine,body):
     if (result.get('state')!='applied' or result.get('new_sha')!=sha or result.get('media_id')!=rep['id']
             or not inside(keeper,canonical(catalog['root']))):
         raise ValueError('Could not verify the Library replacement.')
-    db.execute('BEGIN IMMEDIATE')
-    db.execute("UPDATE auto_pairs SET decision='replace',chosen=? WHERE id=?",(sha,key))
-    db.execute("UPDATE auto_review SET decision='accepted' WHERE digest=?",(sha,))
     db.execute('UPDATE object_sites SET external_path=?,stamp=? WHERE digest=?',(str(keeper),stat_key(keeper),sha))
-    db.execute("UPDATE auto_actions SET state='done' WHERE action=?",(operation,))
+    finish_replacement(db,queue.directory,operation,payload)
     delete_exact(source_path,keeper,sha)
 
 
@@ -408,12 +474,19 @@ def recover(db,directory,engine):
     for action,state,raw in db.execute("SELECT action,state,payload FROM auto_actions WHERE state IN ('moving','restoring')").fetchall():
         data=json.loads(raw)
         files=data['files']
-        if 'replacement' in data:
-            restore_library(db,directory,engine,action,data['replacement'])
+        if 'source_swap' in data or 'replacement' in data:
+            if 'source_swap' in data:
+                reference_swap.restore(db,data['source_swap'])
+            else:
+                restore_library(db,directory,engine,action,data['replacement'])
             if state=='restoring':
-                db.execute("UPDATE auto_pairs SET decision=NULL,chosen=NULL WHERE id=?",(data['focus'],))
-                db.execute("UPDATE auto_review SET decision='duplicate' WHERE digest=?",(data['replacement']['new'],))
+                relocate(directory,action,files,restore=True,recover=True)
+                restamp(db,directory,files)
+                db.execute('DELETE FROM auto_quarantine WHERE action=?',(action,))
+                db.executemany("UPDATE auto_pairs SET decision=NULL,chosen=NULL WHERE id=?",((k,) for k in data['pairs']))
+                db.executemany("UPDATE auto_review SET decision='duplicate' WHERE digest=?",((d,) for d in data['after']))
                 db.execute("UPDATE auto_actions SET state='undone' WHERE action=?",(action,))
+                release(db)
                 continue
         relocate(directory,action,files,restore=state=='moving',recover=True)
         if state=='moving':
@@ -441,23 +514,25 @@ def undo_action(db,directory,engine,action):
         if db.execute('SELECT decision,chosen FROM auto_pairs WHERE id=?',(key,)).fetchone()!=tuple(values):
             raise ValueError('A comparison has changed. Refresh duplicate review.')
     files=data['files']
+    if 'source_swap' in data:
+        reference_swap.restore(db,data['source_swap'],preflight=True)
     if 'replacement' in data:
-        rep=data['replacement']
-        src=directory/'files'/rep['name']
+        src=directory/'files'/data['replacement']['name']
         if src.exists() or src.is_symlink():
             raise ValueError('Original path occupied. Nothing was overwritten.')
-        db.execute("UPDATE auto_actions SET state='restoring' WHERE action=?",(action,))
-        db.commit()
-        restore_library(db,directory,engine,action,rep)
-    if files:
-        # Check before committing the intent so an occupied restore path stays retryable.
-        for digest,name in files.items():
-            src,dst=paths(directory,action,digest,name)
-            if src.exists() or src.is_symlink() or not dst.is_file() or not verified_file(dst,digest,dst.stat().st_size):
-                raise ValueError('Original path occupied or Quarantine copy changed. Nothing was overwritten.')
+    for digest,name in files.items():
+        src,dst=paths(directory,action,digest,name)
+        if src.exists() or src.is_symlink() or not dst.is_file() or not verified_file(dst,digest,dst.stat().st_size):
+            raise ValueError('Original path occupied or Quarantine copy changed. Nothing was overwritten.')
+    if files or 'replacement' in data or 'source_swap' in data:
         db.execute("UPDATE auto_actions SET state='restoring' WHERE action=?",(action,))
         db.commit()
         db.execute('BEGIN IMMEDIATE')
+    if 'source_swap' in data:
+        reference_swap.restore(db,data['source_swap'])
+    if 'replacement' in data:
+        restore_library(db,directory,engine,action,data['replacement'])
+    if files:
         relocate(directory,action,files,restore=True)
         restamp(db,directory,files)
         db.execute('DELETE FROM auto_quarantine WHERE action=?',(action,))
@@ -544,6 +619,11 @@ def apply_action(queue,db,current,engine,body):
                 keeper=body.get('sha')
                 if keeper not in records:
                     raise ValueError('Choose a keeper.')
+                protected=set(records)-movable
+                if keeper in movable and protected:
+                    if len(protected)!=1:
+                        raise ValueError('Multiple protected originals. Use Different image to isolate the one to replace.')
+                    return replace_reference(queue,db,current,engine,keys,records,movable,keeper,records[next(iter(protected))])
                 targets=movable-{keeper}
                 preferences={d:keeper for d in records if d!=keeper}
             else:

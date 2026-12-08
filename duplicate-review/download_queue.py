@@ -2,6 +2,7 @@
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -42,9 +43,18 @@ def verified_file(path, digest, size):
 def reviewed_move(directory, source, digest):
     # The duplicate checker owns manual move/Undo state. A missing intake file
     # on its own is never evidence of a deliberate discard.
-    if source.parent == directory/'files' and source.stem == digest and (directory/'downloads.sqlite3').is_file():
+    intake=source.parent==directory/'files' and source.stem==digest
+    if (directory/'downloads.sqlite3').is_file():
         with closing(sqlite3.connect((directory/'downloads.sqlite3').as_uri()+'?mode=ro',uri=True)) as db:
-            if db.execute("SELECT 1 FROM sqlite_schema WHERE name='auto_quarantine'").fetchone():
+            if db.execute("SELECT 1 FROM sqlite_schema WHERE name='source_replacements'").fetchone():
+                row=db.execute('SELECT evidence FROM source_replacements WHERE original=?',(digest,)).fetchone()
+                if row:
+                    rep=json.loads(row[0])
+                    if intake or source==Path(rep['old']['path']):
+                        if verified_file(Path(rep['backup']),digest,rep['old']['size']):
+                            return (rep['backup'],rep['new']['path'],rep['new']['sha'])
+                        return None
+            if intake and db.execute("SELECT 1 FROM sqlite_schema WHERE name='auto_quarantine'").fetchone():
                 row=db.execute('SELECT action FROM auto_quarantine WHERE digest=? AND filename=?',(digest,source.name)).fetchone()
                 if row:
                     from engine import QUARANTINE
@@ -182,7 +192,6 @@ class DownloadQueue:
             yield db
 
     def record_attempt(self, url, outcomes):
-        import json
         with closing(self.connect()) as db, db:
             db.execute("INSERT INTO attempts(post_url,outcomes) VALUES(?,?)", (url, json.dumps(outcomes)))
 

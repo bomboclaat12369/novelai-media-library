@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "id": "workbench-discarded-copies-2.0.116",
+  "id": "workbench-keep-only-this-2.0.117",
   "components": [
     "workbench"
   ],
   "publish": true,
-  "workbench_notes": "Auto-download recognizes discarded photos. Verified equal or smaller visual copies go to Quarantine. A verified larger version stays discarded with its original paths and post history. Exact extras and uncertain matches keep their existing safeguards."
+  "workbench_notes": "Auto-download duplicate review now uses Keep only this to confirm the same photo. Choosing the incoming version replaces the protected Workbench or Library original in one step, preserves post history and supports Undo. Different image separates unrelated photos."
 }

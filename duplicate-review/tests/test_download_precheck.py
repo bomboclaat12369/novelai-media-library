@@ -353,6 +353,119 @@ class AutoScreen(unittest.TestCase):
         self.assertEqual(undo['undo'],decision['undo'])
         self.assertEqual(self.pair(choice='undo',expected=undo['undo'])['count'],1)
 
+    def protected_pair(self,another=False):
+        folder=self.root/'collection'
+        folder.mkdir()
+        p=folder/'reference.jpg'
+        artwork(42).resize((320,420)).save(p,quality=86)
+        old=hashlib.sha256(p.read_bytes()).hexdigest()
+        origin=dict(key='forum:smg:962632',kind='forum',path=str(p),post_id='962632')
+        self.current=dict(config=dict(roots=[str(folder)]),source_catalog={
+            old:dict(id=old,path=str(p),sha=old,copies=[],origins=[origin],sources={origin['key']:origin})})
+        new=self.photo(501)
+        if another:
+            self.photo(502,85)
+        self.scan()
+        return p,old,new
+
+    def only(self,d):
+        group,=self.pair(view='groups')['groups']
+        return self.pair(choice='only',sha=d,pairs=[e['id'] for e in group['edges']],view='groups')
+
+    def test_only_promotes_download_with_source_history_and_undo(self):
+        p,old,new=self.protected_pair()
+        src=self.q.directory/'files'/(new+'.jpg')
+        result=self.only(new)
+        self.assertEqual(result['count'],0)
+        self.assertFalse(src.exists())
+        self.assertEqual(hashlib.sha256(p.read_bytes()).hexdigest(),new)
+        self.assertEqual(self.q.stored('photo501'),'complete')
+        self.assertEqual(self.photo(508,86,(320,420)),old)
+        self.assertEqual(self.q.stored('photo508'),'quarantined')
+        self.assertFalse(auto.review(self.q,{})['rows'])
+        for catalog in ({},dict(self.current['source_catalog'])):
+            attach(catalog,self.q.database,{})
+            attach_versions(catalog,self.main,self.q.directory)
+            self.assertEqual(set(catalog),{old})
+            self.assertEqual(catalog[old]['sha'],new)
+            self.assertEqual({o['post_id'] for o in catalog[old]['origins']},{'962632','501','508'})
+        self.q=DownloadQueue(self.q.directory)
+        auto.setup(self.q)
+        src.write_bytes(b'not ours')
+        with self.assertRaises(ValueError):
+            self.pair(choice='undo',expected=result['undo'])
+        self.assertEqual(src.read_bytes(),b'not ours')
+        src.unlink()
+        self.assertEqual(self.pair(choice='undo',expected=result['undo'])['count'],1)
+        self.assertEqual(hashlib.sha256(p.read_bytes()).hexdigest(),old)
+        self.assertEqual(hashlib.sha256(src.read_bytes()).hexdigest(),new)
+        self.assertEqual(self.q.stored('photo508'),'complete')
+        result=self.only(old)
+        self.assertEqual(result['count'],0)
+        self.assertEqual(self.q.stored('photo501'),'quarantined')
+        self.assertEqual(hashlib.sha256(p.read_bytes()).hexdigest(),old)
+
+    def test_only_upgrades_different_extension_without_overwriting(self):
+        p,old,new=self.protected_pair()
+        self.only(old)
+        data=io.BytesIO()
+        artwork(42).save(data,'PNG')
+        receive(self.q,'photo510',510,4,'photo.png',data.getvalue())
+        better=hashlib.sha256(data.getvalue()).hexdigest()
+        self.scan()
+        destination=p.with_suffix('.png')
+        destination.write_bytes(b'other')
+        with self.assertRaisesRegex(ValueError,'occupied'):
+            self.only(better)
+        self.assertEqual(destination.read_bytes(),b'other')
+        self.assertTrue(p.exists())
+        destination.unlink()
+        result=self.only(better)
+        self.assertEqual(hashlib.sha256(destination.read_bytes()).hexdigest(),better)
+        self.assertFalse(p.exists())
+        self.pair(choice='undo',expected=result['undo'])
+        self.assertTrue(p.exists())
+        self.assertFalse(destination.exists())
+
+    def test_only_rolls_back_failure_after_file_swap(self):
+        from unittest.mock import patch
+        p,old,new=self.protected_pair()
+        with patch.object(dup,'finish_replacement',side_effect=OSError('interrupted')):
+            with self.assertRaises(OSError):
+                self.only(new)
+        self.assertEqual(hashlib.sha256(p.read_bytes()).hexdigest(),old)
+        self.assertTrue((self.q.directory/'files'/(new+'.jpg')).is_file())
+        self.assertEqual(self.pair()['count'],1)
+        self.assertEqual(self.only(new)['count'],0)
+
+    def test_only_quarantines_remaining_incoming_as_one_undo(self):
+        p,old,new=self.protected_pair(True)
+        result=self.only(new)
+        self.assertEqual(result['count'],0)
+        self.assertEqual(result['moved'],2)
+        self.assertEqual(self.q.stored('photo502'),'quarantined')
+        self.assertEqual(hashlib.sha256(p.read_bytes()).hexdigest(),new)
+        self.pair(choice='undo',expected=result['undo'])
+        self.assertEqual(hashlib.sha256(p.read_bytes()).hexdigest(),old)
+        self.assertEqual(self.q.stored('photo502'),'complete')
+        self.assertEqual(len(self.pair(view='groups')['groups'][0]['files']),3)
+
+    def test_only_promotes_previous_intake_and_restores_both(self):
+        old=self.photo(503,85,(320,420))
+        self.scan()
+        auto.review(self.q,dict(decision='accepted',ids=[old]))
+        new=self.photo(504)
+        self.scan()
+        result=self.only(new)
+        catalog={}
+        attach(catalog,self.q.database,{})
+        self.assertEqual(set(catalog),{old})
+        self.assertEqual(catalog[old]['sha'],new)
+        self.assertEqual(self.q.stored('photo503'),'quarantined')
+        self.assertEqual(self.q.stored('photo504'),'complete')
+        self.assertEqual(self.pair(choice='undo',expected=result['undo'])['count'],1)
+        self.assertEqual(self.q.stored('photo503'),'complete')
+
     def test_old_pending_and_existing_collection(self):
         digest=self.photo(201,85,(320,420))
         p=self.root/'reference.jpg'

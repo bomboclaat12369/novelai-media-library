@@ -88,6 +88,20 @@ def current_library_paths(catalog, engine, directory):
             mid = 'library:'+op['meta']['id']
             first.setdefault(mid,op['target']['sha'])
             latest[mid] = op
+    path=directory/'downloads.sqlite3'
+    if path.is_file():
+        with reader(path) as db:
+            if db.execute("SELECT 1 FROM sqlite_schema WHERE name='auto_actions'").fetchone():
+                for raw, in db.execute("SELECT payload FROM auto_actions WHERE label='replace' AND state='done' ORDER BY seq"):
+                    rep=json.loads(raw).get('replacement')
+                    if not rep:
+                        continue
+                    site=db.execute('SELECT external_path,stamp FROM object_sites WHERE digest=?',(rep['new'],)).fetchone()
+                    if not site or not site[0]:
+                        continue
+                    mid='library:'+rep['id']
+                    first.setdefault(mid,rep['old'])
+                    latest[mid]=dict(current_file=dict(path=site[0],stamp=site[1],sha=rep['new']))
     if not latest:
         return
     for ident,item in list(catalog.items()):
@@ -119,6 +133,9 @@ def attach(catalog, database, legacy_stamps, *, only_versions=None):
         db.execute('BEGIN')
         by_sha = {}
         by_path = {}
+        if 'source_replacements' in tables:
+            from reference_swap import project as project_sources
+            by_sha.update(project_sources(db,catalog))
         if 'discard_upgrades' in tables:
             from discard_matches import project
             by_sha.update(project(db,catalog,database.parent))

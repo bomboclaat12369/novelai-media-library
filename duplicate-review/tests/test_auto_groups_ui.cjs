@@ -84,7 +84,8 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES + '/pl
     await review.locator('#compare').click();
     await review.locator('#keepRight').click();
     await review.locator('#groupCount').filter({hasText:/^1$/}).waitFor();
-    await cards.first().getByRole('button',{name:'Same photo · prefer this version'}).click();
+    assert.equal(await review.getByRole('button',{name:/prefer this version/i}).count(),0);
+    await cards.first().getByRole('button',{name:'Keep only this',exact:true}).click();
     await review.getByText('No pending groups',{exact:true}).waitFor();
     await review.getByRole('button',{name:'Back to Downloads'}).click();
     await modal.waitFor({state:'detached'});

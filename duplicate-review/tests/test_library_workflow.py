@@ -79,6 +79,19 @@ class LibraryWorkflowTests(unittest.TestCase):
         self.assertEqual(restored['count'],1)
         self.assertEqual(self.item['sha256'],self.oldsha)
         self.assertEqual(sha256(original),digest)
+        selected=review(choice='only',pairs=[group['id']],sha=digest)
+        self.assertEqual(self.item['sha256'],digest)
+        self.assertEqual(self.group['media_ids'],[self.item['id']])
+        self.assertTrue(self.item['favorite'])
+        from download_posts import current_library_paths,attach
+        cached={self.oldsha:dict(id=self.oldsha,sha=self.oldsha,origins=[],copies=[],
+                                 sources={'library:'+self.item['id']:{}},path='old')}
+        current_library_paths(cached,self.engine,queue.directory)
+        attach(cached,queue.database,{})
+        self.assertEqual(cached[self.oldsha]['sha'],digest)
+        self.assertEqual(cached[self.oldsha]['origins'][0]['post_id'],'123')
+        review(choice='undo',expected=selected['undo'])
+        self.assertEqual(self.item['sha256'],self.oldsha)
         review(choice='both',pair=group['id'])
 
     def check_verified_upgrade(self):

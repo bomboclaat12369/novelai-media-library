@@ -60,10 +60,6 @@ function startAutoReview(){
     $('verifiedDialog').close();
     dialog('Apply approved moves?',moves.length+' copies will move to Quarantine. Undo restores this batch.',()=>autoMove(moves,false,afterMoves));
   };
-  for(const side of ['left','right']){
-    const prefer=button('Same photo · prefer this version',()=>autoChooseVersion(...[side,side==='left'?'right':'left'].map(s=>members.find(r=>r.id===Number($(s+'Choice').value)))));
-    prefer.id=side+'Prefer';$(side+'KeepChoice').after(prefer);
-  }
   parent.postMessage('auto-review-ready',window.origin);
   task(()=>loadAutoGroups())
 }
@@ -77,7 +73,7 @@ function autoReviewControls(){
   $('autoDifferent').classList.toggle('hidden',members.length!==2);
   for(const id of ['autoDifferent','autoRefresh','history','quit'])$(id).disabled=busy;
   $('undo').disabled=busy||!autoUndo;
-  $('reviewHelp').textContent='Mark the photos to keep, then finish the group. Only incoming copies can move. Confirmed versions keep their post history.';
+  $('reviewHelp').textContent='Keep only this confirms the same photo and replaces the protected original if you choose an incoming copy. Undo restores it. Use Different image for a separate photo.';
   $('movedLabel').textContent='in Quarantine';
   $('files').textContent=knownFiles.size.toLocaleString();
   $('files').nextElementSibling.textContent='images in review';
@@ -91,12 +87,10 @@ function autoReviewControls(){
 
 function autoCard(r,row,badge){
   badge.textContent=r.source==='Media Library'?'In library · protected':r.reference?'Protected reference':'Incoming copy';
-  if(members.length===2)row.append(button('Same photo · prefer this version',()=>autoChooseVersion(r,members.find(o=>o.id!==r.id))));
-  else row.append(button('Compare two versions…',()=>openCompare(r.id)));
-}
-
-function autoCompareControls(a,b){
-  for(const side of ['left','right'])$(side+'Prefer').disabled=busy||!autoLink(a,b)
+  if(!r.protected&&members.some(f=>f.protected)){
+    const original=members.find(f=>f.protected);
+    row.querySelector('button').title=original.library_info?'Replace the Library photo and preserve its Sets and ratings':'Replace the protected photo and keep its post history. Undo restores the original.';
+  }
 }
 
 function sortAutoGroups(){
@@ -137,11 +131,6 @@ async function showAutoGroup(prepared){
 
 function autoLink(a,b,g=groups[groupIndex]){
   return g?.edges.find(e=>(e.a===a.sha&&e.b===b.sha)||(e.a===b.sha&&e.b===a.sha))
-}
-
-function autoChooseVersion(a,b){
-  const edge=autoLink(a,b);
-  if(edge)return autoResolve({pair:edge.id,choice:edge.a===a.sha?'first':'second'})
 }
 
 function autoGroupAction(choice,extra={}){
