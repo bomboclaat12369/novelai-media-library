@@ -202,6 +202,86 @@ def info(db,key):
     return json.loads(row[0])
 
 
+def resolve_library_copies(db,current,engine,body):
+    """A group may have been represented by the folder copy of a Library file.
+
+    Upgrade pending evidence in place. The pair key, source occurrence and all
+    finished decisions stay intact. Never infer a Library target from a visual
+    match, a shared filename or an unconfirmed Set association.
+    """
+    cfg=current.get('config',{})
+    owner=cfg.get('character_id')
+    if not owner or not current.get('source_catalog'):
+        return
+    if body.get('view')=='groups' or body.get('plan') or not body.get('choice'):
+        rows=db.execute("SELECT id,evidence FROM auto_pairs WHERE decision IS NULL").fetchall()
+    elif body.get('choice') in ('only','replace'):
+        keys=body.get('pairs',[body.get('pair')])
+        if not isinstance(keys,list) or not all(isinstance(k,str) for k in keys):
+            return
+        rows=[row for k in keys for row in db.execute(
+            'SELECT id,evidence FROM auto_pairs WHERE id=? AND decision IS NULL',(k,))]
+    else:
+        return
+    pending={}
+    for key,raw in rows:
+        pair=json.loads(raw)
+        if not any(f.get('library_id') for f in pair['files']):
+            pending[key]=(raw,pair)
+    if not pending:
+        return
+    incoming={d for d, in db.execute("SELECT digest FROM auto_review WHERE decision IN ('checking','pending','duplicate')")}
+    wanted={(f['sha'],f['path']) for _,pair in pending.values() for f in pair['files'] if f['sha'] not in incoming}
+    if not wanted:
+        return
+    digests={sha for sha,_ in wanted}
+    possible={}
+    for item in current['source_catalog'].values():
+        if item['sha'] not in digests or not item.get('reference') or item.get('quarantine_only'):
+            continue
+        ids=[k.split(':',1)[1] for k in item.get('sources',{}) if k.startswith('library:')]
+        for c in (item,*item.get('copies',())):
+            if c.get('quarantine') or c['sha']!=item['sha']:
+                continue
+            if (c['sha'],c['path']) in wanted:
+                possible.setdefault((c['sha'],c['path']),[]).extend((mid,item) for mid in ids)
+    candidates=[]
+    for key,(raw,pair) in pending.items():
+        for f in pair['files']:
+            hits=possible.get((f['sha'],f['path']),())
+            if len(hits)==1:
+                candidates.append((key,raw,pair,f,*hits[0]))
+    if not candidates:
+        return
+    try:
+        if cfg.get('library_instance') and engine.library.request('/api/tracking/status')['instance']!=cfg['library_instance']:
+            return
+        catalog=engine.library.catalog(owner)
+    except (OSError,ValueError):
+        return  # Leave the protected reference intact until the companion reconnects.
+    live={(r['id'],r['sha']):r for r in catalog['files']}
+    for key,raw,pair,f,mid,item in candidates:
+        hit=live.get((mid,f['sha']))
+        if not hit or hit.get('character_id',owner)!=owner:
+            continue
+        path=Path(hit['path'])
+        try:
+            if (path!=Path(item['path']) or not inside(path,canonical(catalog['root']))
+                    or path.resolve()!=path or linked(path) or stat_key(path)!=item.get('stamp')
+                    or path.stat().st_size!=f['size']):
+                continue
+        except OSError:
+            continue
+        # The normal replacement path verifies the live Library ID and hashes
+        # both files again at the moment of the click.
+        f.update(source_caption=Path(f['path']).parent.name,library_id=mid,
+                 path=str(path),stamp=item['stamp'])
+        db.execute("UPDATE auto_pairs SET evidence=? WHERE id=? AND decision IS NULL AND evidence=?",
+                   (json.dumps(pair),key,raw))
+    db.commit()
+    return catalog
+
+
 def checked_path(directory,current,engine,f,catalog=None):
     p=Path(f['path'])
     if p.parent==directory/'files':
@@ -255,7 +335,7 @@ def groups(db,directory):
             caption=' · '.join(filter(None,[day,'Post '+post if post else '',f'#{num}' if num else '']))
             title=original if local and original else p.name
             records[sha]=dict(sha=sha,w=f['w'],h=f['h'],size=f['size'],pair=key,
-                path=(caption or label)+'/'+title,source=label,date=day,caption=caption or (label if local else p.parent.name),
+                path=(caption or label)+'/'+title,source=label,date=day,caption=caption or f.get('source_caption') or (label if local else p.parent.name),
                 reference=sha not in incoming,protected=sha not in incoming,keep=sha not in incoming or sha in marked,
                 pixel=f.get('pixel'),id=len(records)+1,library_info={'name':title} if f['library_id'] else None)
     visited=set()
@@ -446,6 +526,9 @@ def replace_library(queue,db,current,engine,body,*,pairs=None,extras=()):
     if not pairs and db.execute('SELECT 1 FROM auto_pairs WHERE decision IS NULL AND id!=? AND (a IN (?,?) OR b IN (?,?))',
                   (key,sha,target['sha'],sha,target['sha'])).fetchone():
         raise ValueError('Resolve or split the other matches for this pair before replacing the Library original.')
+    instance=current['config'].get('library_instance')
+    if instance and engine.library.request('/api/tracking/status')['instance']!=instance:
+        raise ValueError('Reconnect the Media Library linked to this collection before replacing the photo.')
     verify_files(queue,current,engine,pair['files'])
     catalog=engine.library.catalog(current['config']['character_id'])
     source_path=Path(source['path'])
@@ -725,6 +808,9 @@ def plan_moves(queue,db,body):
 def review(queue,current,engine,body):
     with review_lock, closing(queue.connect()) as db, db:
         recover(db,queue.directory,engine)
+        resolved=None
+        if body.get('view') not in ('count','history'):
+            resolved=resolve_library_copies(db,current,engine,body)
         focus=None
         if body.get('plan'):
             return plan_moves(queue,db,body)
@@ -744,7 +830,7 @@ def review(queue,current,engine,body):
             library_files=[r for g in result['groups'] for r in g['files'] if r['library_info']]
             if library_files and current.get('config',{}).get('character_id'):
                 try:
-                    catalog=engine.library.catalog(current['config']['character_id'])
+                    catalog=resolved or engine.library.catalog(current['config']['character_id'])
                     indexed={(m['id'],m['sha']):m for m in catalog['files']}
                     for r in library_files:
                         f=next(f for f in info(db,r['pair'])['files'] if f['sha']==r['sha'])

@@ -44,6 +44,68 @@ class LibraryWorkflowTests(unittest.TestCase):
         return group['id'],next(r for r in files if not r['reference']),next(r for r in files if r['library'])
     def replace(self):
         group,source,target=self.choices();return self.engine.replace_library(group,source['id'],target['id'],self.engine.revision)
+    def test_existing_workbench_copy_routes_to_exact_library_item(self):
+        from contextlib import closing
+        from engine import stat_key
+        from download_queue import DownloadQueue
+        from download_posts import current_library_paths,attach,attach_versions
+        from test_download_posts import receive
+        import auto_download,auto_duplicates,json
+        queue=DownloadQueue(self.engine.state_dir/'download-intake'/'linked')
+        queue.auto_source='https://x.com/fixture'
+        auto_download.setup(queue)
+        library=next(r for r in self.catalog['files'] if r['id']==self.item['id'])
+        original=Path(library['path'])
+        copy=self.base/'Post 894151'/'source.jpg'
+        copy.parent.mkdir()
+        copy.write_bytes(original.read_bytes())
+        mid='library:'+self.item['id']
+        origin=dict(key='forum:smg:894151',kind='forum',post_id='894151',path=str(copy))
+        item=dict(id=self.oldsha,sha=self.oldsha,path=str(original),stamp=stat_key(original),reference=True,
+                  existing_sets=[self.group['id']],origins=[origin],sources={mid:{'kind':'library'},origin['key']:origin},
+                  copies=[dict(path=str(copy),sha=self.oldsha,quarantine=False,reference=False)])
+        current=dict(config=dict(character_id=self.owner['id'],roots=[str(copy.parent)]),source_catalog={self.oldsha:item})
+        receive(queue,'incoming',123,1,'better.png',self.new.read_bytes())
+        auto_duplicates.scan(queue,current,self.engine,lambda _:None,lambda:False)
+        # Reproduce a 2.0.117 pair where a folder copy won the scanner's tie.
+        with closing(queue.connect()) as db,db:
+            key,raw=db.execute('SELECT id,evidence FROM auto_pairs WHERE decision IS NULL').fetchone()
+            pair=json.loads(raw)
+            target=next(f for f in pair['files'] if f['sha']==self.oldsha)
+            target.update(library_id=None,path=str(copy),stamp=stat_key(copy))
+            db.execute('UPDATE auto_pairs SET evidence=? WHERE id=?',(json.dumps(pair),key))
+        def review(**body):
+            return auto_duplicates.review(queue,current,self.engine,dict(view='groups',**body))
+        item['sources']['library:ambiguous']={}
+        self.assertFalse(review()['groups'][0]['files'][0]['library_info'])
+        del item['sources']['library:ambiguous']
+        item['copies'][0]['sha']='different-hash'
+        self.assertFalse(review()['groups'][0]['files'][0]['library_info'])
+        item['copies'][0]['sha']=self.oldsha
+        group,=review()['groups']
+        protected=next(r for r in group['files'] if r['reference'])
+        self.assertEqual(protected['source'],'Media Library')
+        self.assertEqual(protected['caption'],'Post 894151')
+        self.assertEqual(protected['library_info']['sets'],['Blue Dress'])
+        digest=sha256(self.new)
+        result=review(choice='only',pairs=[key],sha=digest)
+        self.assertEqual(result['count'],0)
+        self.assertEqual(self.item['sha256'],digest)
+        self.assertTrue(self.item['favorite'])
+        self.assertEqual(self.group['media_ids'],[self.item['id']])
+        self.assertEqual(sha256(copy),self.oldsha)
+        catalog=dict(current['source_catalog'])
+        current_library_paths(catalog,self.engine,queue.directory)
+        attach(catalog,queue.database,{})
+        attach_versions(catalog,self.engine,queue.directory)
+        self.assertEqual(catalog[self.oldsha]['sha'],digest)
+        self.assertEqual({o['post_id'] for o in catalog[self.oldsha]['origins']},{'894151','123'})
+        reopened=review(choice='undo',expected=result['undo'])
+        self.assertEqual(reopened['count'],1)
+        self.assertEqual(self.item['sha256'],self.oldsha)
+        self.assertEqual(sha256(queue.directory/'files'/(digest+'.png')),digest)
+        self.assertEqual(sha256(copy),self.oldsha)
+
     def test_auto_download_replace_and_restore(self):
         import auto_download, auto_duplicates
         from download_queue import DownloadQueue

@@ -67,6 +67,10 @@ def prepare(queue,current,source,target,operation):
     catalog=dict(current.get('source_catalog',{}))
     attach(catalog,queue.database,{})
     item=next((r for r in catalog.values() if r['sha']==target['sha'] and r['path']==target['path']),None)
+    if not item and any(r.get('reference') and any(
+            c.get('path')==target['path'] and c.get('sha')==target['sha'] for c in r.get('copies',()))
+            for r in catalog.values()):
+        raise ValueError('This copy has no unique, verified Library original. Check the Library connection and item before replacing it.')
     if (not item or not item.get('id') or item.get('quarantine_only') or item.get('reference')
             or item.get('existing_sets') or any(k.startswith('library:') for k in item.get('sources',{}))):
         raise ValueError('This reference is linked to a Library item or changed. Refresh the collection before replacing it.')
