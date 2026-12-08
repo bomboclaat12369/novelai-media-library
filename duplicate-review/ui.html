@@ -51,7 +51,7 @@
 'use strict';
 const token='__TOKEN__',$=id=>document.getElementById(id),name=p=>p.split(/[\\/]/).pop(),folder=p=>p.replace(/[\\/][^\\/]+$/,'');
 const bytes=n=>n>=1048576?(n/1048576).toFixed(2)+' MB':(n/1024).toFixed(1)+' KB';
-const autoJob=location.pathname==='/auto-review'?new URLSearchParams(location.search).get('job'):null;
+const autoJob=window.frameElement?.dataset.autoReviewJob||null;
 let snapshot=null,groups=[],members=[],groupIndex=0,listOffset=0,busy=false,polling=false,closed=false,seenRevision=-1,confirmAction=null,toastTimer,loadSerial=0;
 const selected=new Map(),knownFiles=new Map();
 let verifiedPreview=null,verifiedIndex=0,verifiedExcluded=new Set(),verifiedOpenedToken=null;

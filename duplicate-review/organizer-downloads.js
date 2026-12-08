@@ -681,24 +681,44 @@
     ].filter(Boolean).join(' · '),'dl-note'));
     updateBadge(state);
   }
-  function openDuplicateReview(){
+  async function openDuplicateReview(){
+    const requested=job;
     const modal=el('dialog',undefined,'ad-duplicate-review');
     modal.setAttribute('aria-label','Auto-download duplicates');
     const frame=el('iframe');
     frame.title='Auto-download duplicate review';
-    frame.src='/auto-review?'+new URLSearchParams({job,token:TOKEN});
+    frame.dataset.autoReviewJob=requested;
+    const loading=el('div',undefined,'dl-header');
+    const message=el('p','Opening duplicate review…');
+    loading.append(message,button('Back to Downloads',()=>modal.close()));
+    let timer;
     function onMessage(event){
       if(event.origin!==location.origin||event.source!==frame.contentWindow)return;
+      if(event.data==='auto-review-ready'){
+        clearTimeout(timer);loading.remove();frame.focus();
+      }
       if(event.data==='auto-review-complete')toast('Duplicate review complete. Kept downloads are ready for review.');
       if(['auto-review-complete','auto-review-close'].includes(event.data))modal.close();
     }
     modal.onclose=()=>{
+      clearTimeout(timer);
       window.removeEventListener('message',onMessage);
       modal.remove();
       refreshDownloads();
     };
     window.addEventListener('message',onMessage);
-    modal.append(frame);document.body.append(modal);modal.showModal();frame.focus();
+    modal.append(loading);document.body.append(modal);modal.showModal();
+    timer=setTimeout(()=>{message.textContent='Review is taking longer than expected. Return to Downloads to retry.'},12000);
+    try{
+      // The Suite proxy only permits the shell to frame a Workbench URL.
+      // Use the trusted local template in this document's origin and CSP.
+      const {screen}=await api('auto-review-screen',{job:requested});
+      if(!modal.open)return;
+      if(requested!==job||requested!==data?.job){modal.close();return}
+      if(!screen)throw Error('Reopen Downloads and try again.');
+      frame.srcdoc=screen;
+      modal.append(frame);
+    }catch(e){clearTimeout(timer);message.textContent=e.message}
   }
   const inbox=el('dialog',undefined,'downloads ad-inbox');
   inbox.setAttribute('aria-label','Auto-download review');

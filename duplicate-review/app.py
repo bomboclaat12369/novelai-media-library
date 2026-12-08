@@ -195,7 +195,7 @@ def make_server(engine, port=0, token=None):
         def log_message(self, *_):
             pass
 
-        def send(self, status, data, kind='application/json', *, embedded_review=False):
+        def send(self, status, data, kind='application/json'):
             if kind == 'application/json':
                 data = json.dumps(data, ensure_ascii=False).encode('utf-8')
             self.send_response(status)
@@ -205,8 +205,7 @@ def make_server(engine, port=0, token=None):
             self.send_header('X-Content-Type-Options', 'nosniff')
             self.send_header('Referrer-Policy', 'no-referrer')
             scripts = "'nonce-"+token+"'" if kind.startswith('text/html') else "'none'"
-            ancestors = "'self'" if embedded_review else "'none'"
-            self.send_header('Content-Security-Policy', "default-src 'self'; script-src "+scripts+"; style-src 'unsafe-inline'; img-src 'self' blob:; connect-src 'self'; frame-ancestors "+ancestors+"; base-uri 'none'; form-action 'none'")
+            self.send_header('Content-Security-Policy', "default-src 'self'; script-src "+scripts+"; style-src 'unsafe-inline'; img-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
             try:
                 self.end_headers()
                 self.wfile.write(data)
@@ -238,10 +237,6 @@ def make_server(engine, port=0, token=None):
             if self.headers.get('X-Review-Token') != token and params.get('token', [''])[0] != token:
                 return self.send(403, {'error': 'Reopen the app using its launcher.'})
             try:
-                if url.path == '/auto-review':
-                    stream_directory(params['job'][0])
-                    page=auto_html.replace('__TOKEN__',token).replace('__VERSION__',VERSION)
-                    return self.send(200,page.encode(),'text/html; charset=utf-8',embedded_review=True)
                 if url.path == '/api/organizer/archive-review-image':
                     values = {k:v[0] for k,v in params.items()}
                     view = current_review(values['job'],values['snapshot'])
@@ -473,6 +468,7 @@ def make_server(engine, port=0, token=None):
                         return self.send(200,view.report)
                 if path in ('/api/organizer/download-test', '/api/organizer/download-status','/api/organizer/download-failures',
                             '/api/organizer/auto-save','/api/organizer/auto-start','/api/organizer/auto-review','/api/organizer/auto-pairs',
+                            '/api/organizer/auto-review-screen',
                             '/api/organizer/download-thread','/api/organizer/download-pause',
                             '/api/organizer/source-preview-start','/api/organizer/source-preview-report','/api/organizer/source-preview-stop'):
                     with bulk.lock:
@@ -481,6 +477,9 @@ def make_server(engine, port=0, token=None):
                             raise ValueError('Reopen Downloads for the current collection.')
                         roots = tuple(current['config']['roots'])
                         collection = str(current.get('collection_id') or current['id'])
+                    if path.endswith('/auto-review-screen'):
+                        # Only the bundled template goes into the document. Collection data stays in the JSON API.
+                        return self.send(200,{'screen':auto_html.replace('__TOKEN__',token).replace('__VERSION__',VERSION)})
                     if path.endswith('/auto-start'):
                         return self.send(200,auto_download.start(downloads,current,collection,body))
                     if path.endswith('/auto-save'):

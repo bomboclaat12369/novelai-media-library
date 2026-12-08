@@ -26,11 +26,12 @@ function startAutoReview(){
   $('empty').querySelector('.eyebrow').textContent='AUTO-DOWNLOAD';
   const retry=button('Refresh',()=>task(()=>loadAutoGroups()));
   retry.id='autoRefresh';$('selectionCount').after(retry);
+  parent.postMessage('auto-review-ready',window.origin);
   task(()=>loadAutoGroups())
 }
 
 function autoExit(complete){
-  if(window.parent!==window)parent.postMessage(complete?'auto-review-complete':'auto-review-close',location.origin);
+  if(window.parent!==window)parent.postMessage(complete?'auto-review-complete':'auto-review-close',window.origin);
   else location.assign('/organizer')
 }
 

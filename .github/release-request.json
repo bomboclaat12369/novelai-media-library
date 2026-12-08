@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "id": "workbench-shared-duplicate-review-2.0.112",
+  "id": "workbench-suite-duplicate-review-2.0.113",
   "components": [
     "workbench"
   ],
   "publish": true,
-  "workbench_notes": "Review Auto-download matches in the regular duplicate review screen with grouped copies, resolution badges, side-by-side zoom and quick version choices. Return to Downloads without replacing your regular scan."
+  "workbench_notes": "Fix the refused connection when opening Review duplicates from Auto-download inside Media Suite. Reopen your existing matches without rescanning."
 }

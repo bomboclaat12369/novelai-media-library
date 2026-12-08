@@ -15,19 +15,37 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES + '/pl
     const page = await browser.newPage({viewport:{width:1500,height:950}});
     const errors = [];
     page.on('pageerror',error => errors.push(error.message));
-    await page.goto(info.url);
-    await page.waitForFunction(() => typeof data !== 'undefined' && data?.job);
-    await page.getByRole('button',{name:'Downloads…',exact:true}).click();
+    // ApplicationProxy assigns each app a separate origin. Only the Suite
+    // shell can frame a Workbench HTTP response, including nested ones.
+    const shell='http://127.0.0.1:8764';
+    await page.route(shell+'/test-suite',route=>route.fulfill({
+      contentType:'text/html',body:'<iframe width="1400" height="900" src="'+info.url+'"></iframe>'
+    }));
+    await page.route(new URL(info.url).origin+'/**',async route=>{
+      if(!route.request().isNavigationRequest())return route.continue();
+      const response=await route.fetch();
+      const headers=response.headers();
+      headers['content-security-policy']=headers['content-security-policy'].replace(/frame-ancestors [^;]+/,'frame-ancestors '+shell);
+      await route.fulfill({response,headers});
+    });
+    await page.goto(shell+'/test-suite');
+    const workbench=page.frameLocator('iframe');
+    await workbench.getByRole('button',{name:'Downloads…',exact:true}).click();
     const actions=[];
     page.on('request',r=>{if(r.method()==='POST')actions.push(new URL(r.url()).pathname)});
-    await page.getByLabel('Auto-download link').fill('https://x.com/groupdemo');
-    await page.getByRole('button',{name:'Save source',exact:true}).click();
-    await page.getByRole('checkbox',{name:'X · groupdemo'}).waitFor();
-    await page.getByRole('button',{name:'Download new',exact:true}).click();
-    await page.getByRole('button',{name:'Review duplicates (4)',exact:true}).click();
-    const modal=page.getByRole('dialog',{name:'Auto-download duplicates'});
+    await workbench.getByLabel('Auto-download link').fill('https://x.com/groupdemo');
+    await workbench.getByRole('button',{name:'Save source',exact:true}).click();
+    await workbench.getByRole('checkbox',{name:'X · groupdemo'}).waitFor();
+    await workbench.getByRole('button',{name:'Download new',exact:true}).click();
+    await workbench.getByRole('button',{name:'Review duplicates (4)',exact:true}).click();
+    const modal=workbench.getByRole('dialog',{name:'Auto-download duplicates'});
     const review=modal.frameLocator('iframe');
     const cards=review.locator('#grid .card');
+    await cards.nth(2).waitFor();
+    await cards.first().locator('img').evaluate(image=>image.decode());
+    await review.getByRole('button',{name:'Back to Downloads'}).click();
+    await modal.waitFor({state:'detached'});
+    await workbench.getByRole('button',{name:'Review duplicates (4)',exact:true}).click();
     await cards.nth(2).waitFor();
     assert.equal(await review.locator('#groupList .group-button').count(),2);
     await review.locator('#columns').selectOption('2');
@@ -42,7 +60,7 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES + '/pl
     await review.getByText('1 group to review',{exact:true}).waitFor();
     await cards.first().getByRole('button',{name:'Same photo · prefer this version'}).click();
     await modal.waitFor({state:'detached'});
-    await page.getByRole('button',{name:'Auto-download review (3)',exact:true}).waitFor();
+    await workbench.getByRole('button',{name:'Auto-download review (3)',exact:true}).waitFor();
     assert.deepEqual(actions.filter(p=>!p.startsWith('/api/organizer/')),[]);
     assert.deepEqual(errors,[]);
     console.log('Grouped Auto-download split, sort, navigation and choice from grid and large comparison passed.');
