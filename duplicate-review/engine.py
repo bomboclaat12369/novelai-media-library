@@ -2,7 +2,7 @@
 from __future__ import annotations
 import tracking
 import hashlib
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import json
 import re
 from datetime import date
@@ -26,7 +26,7 @@ import crop_match
 import same_photo
 from search_index import SearchIndexes
 
-VERSION = '2.0.109'
+VERSION = '2.0.110'
 ALGORITHM = 1
 QUARANTINE = '_Duplicate_Review_Quarantine'
 EXTENSIONS = {'.jpg', '.jpeg', '.jpe', '.jfif', '.png', '.webp', '.bmp', '.tif', '.tiff', '.avif', '.gif'}
@@ -465,7 +465,8 @@ class Engine:
         done = reused = prepared = failed = 0
         self.set_status(phase='Reading images', total=len(files), done=0, workers=0,
                         read_workers=workers, read_cached=0, read_prepared=0, read_failed=0)
-        with self.db() as db, ThreadPoolExecutor(max_workers=workers, thread_name_prefix='prepare') as pool:
+        source=getattr(self,'feature_source',None)
+        with self.db() as db, (source.db() if source else nullcontext()) as prior, ThreadPoolExecutor(max_workers=workers, thread_name_prefix='prepare') as pool:
             pending = {}
             committed = time.monotonic()
             def progress():
@@ -520,6 +521,13 @@ class Engine:
                                             (str(path), stamp, ALGORITHM)).fetchone()
                         feature = db.execute('SELECT data FROM features WHERE path=? AND stamp=? AND version=?',
                                              (str(path), stamp, crop_match.FEATURE_VERSION)).fetchone()
+                        if prior is not None:
+                            if not cached:
+                                cached=prior.execute('SELECT * FROM cache WHERE path=? AND stamp=? AND algorithm=?',
+                                                     (str(path),stamp,ALGORITHM)).fetchone()
+                            if not feature:
+                                feature=prior.execute('SELECT data FROM features WHERE path=? AND stamp=? AND version=?',
+                                                      (str(path),stamp,crop_match.FEATURE_VERSION)).fetchone()
                         data = feature[0] if feature else None
                         if cached and cached['pixel'] and data is not None:
                             r = dict(cached); r['features'] = data

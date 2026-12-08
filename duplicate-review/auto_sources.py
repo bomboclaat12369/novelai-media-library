@@ -2,6 +2,7 @@
 from datetime import date, datetime
 from html.parser import HTMLParser
 import re
+import os
 import shutil
 import subprocess
 import time
@@ -61,7 +62,8 @@ def x_feed(install,url):
             '-o','extractor.cookies-update=false','-o','cache.file=:memory:','-o','extractor.twitter.retweets=false',
             '-o','extractor.twitter.videos=true','--retries','0','--http-timeout','25','--print',
             'WB|{author[name]}|{tweet_id}|{retweet_id}|{num}|{date:%Y-%m-%d}|{extension}|{_url}',url+'/media']
-    with subprocess.Popen(args,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True,encoding='utf-8') as child:
+    with subprocess.Popen(args,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True,encoding='utf-8',
+                          env=dict(os.environ,PYTHONUNBUFFERED='1')) as child:
         try:
             for line in child.stdout:
                 if line.strip() and (row:=x_row(line,user)):
@@ -81,6 +83,7 @@ class Board(HTMLParser):
         self.post = self.day = None
         self.depth = self.quote = self.position = self.count = 0
         self.rows = []
+        self.posts = []
         self.next = self.read_date = False
         self.unsupported = 0
 
@@ -89,6 +92,7 @@ class Board(HTMLParser):
         ident = attrs.get('id') or ''
         if tag=='li' and (m:=re.fullmatch(r'post_(\d+)',ident)):
             self.post,self.day,self.position = m[1],None,0
+            self.posts.append(self.post)
             self.depth = self.quote = 0
             self.count += 1
         if tag=='a' and attrs.get('rel')=='next':

@@ -65,6 +65,7 @@ def make_server(engine, port=0, token=None):
     from download_pilot import DownloadPilot
     from source_relocation import installation
     downloads = DownloadPilot(engine.state_dir)
+    downloads.engine=engine
     import auto_download
     import archive_post_review
     import download_source_preview as source_preview
@@ -263,7 +264,17 @@ def make_server(engine, port=0, token=None):
                     if url.path.endswith('/auto-file'):
                         directory = stream_directory(params['job'][0])
                         with source_preview.readonly(directory/'downloads.sqlite3') as db:
-                            path = auto_download.preview_path(directory,db,params['id'][0])
+                            if 'pair' in params:
+                                import auto_duplicates
+                                with bulk.lock:
+                                    current=bulk.current or {}
+                                    if current.get('id')!=params['job'][0]:
+                                        raise ValueError('Reopen Downloads for this collection.')
+                                pair=auto_duplicates.info(db,params['pair'][0])
+                                f=next(f for f in pair['files'] if f['sha']==params['id'][0])
+                                path=auto_duplicates.checked_path(directory,current,engine,f)
+                            else:
+                                path = auto_download.preview_path(directory,db,params['id'][0])
                     if url.path.endswith('/held-video'):
                         directory = stream_directory(params['job'][0])
                         with source_preview.readonly(directory/'downloads.sqlite3') as db:
@@ -455,7 +466,7 @@ def make_server(engine, port=0, token=None):
                                 link_results(view,latest['token'],picked)
                         return self.send(200,view.report)
                 if path in ('/api/organizer/download-test', '/api/organizer/download-status','/api/organizer/download-failures',
-                            '/api/organizer/auto-save','/api/organizer/auto-start','/api/organizer/auto-review',
+                            '/api/organizer/auto-save','/api/organizer/auto-start','/api/organizer/auto-review','/api/organizer/auto-pairs',
                             '/api/organizer/download-thread','/api/organizer/download-pause',
                             '/api/organizer/source-preview-start','/api/organizer/source-preview-report','/api/organizer/source-preview-stop'):
                     with bulk.lock:
@@ -473,6 +484,11 @@ def make_server(engine, port=0, token=None):
                             auto_download.save(DownloadQueue(downloads.directory(collection),collection),body.get('url'),
                                                body.get('archives',[]),body.get('remove') is True)
                         return self.send(200,downloads.status(collection))
+                    if path.endswith('/auto-pairs'):
+                        import auto_duplicates
+                        queue=DownloadQueue(downloads.directory(collection),collection)
+                        auto_download.setup(queue)
+                        return self.send(200,auto_duplicates.review(queue,current,engine,body))
                     if path.endswith('/auto-review'):
                         return self.send(200,auto_download.review(DownloadQueue(downloads.directory(collection),collection),body))
                     if path.endswith('/download-failures'):

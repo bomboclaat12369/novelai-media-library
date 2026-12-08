@@ -616,6 +616,7 @@ if __name__ == "__main__":
     parser.add_argument("--collection")
     parser.add_argument("--thread-token", type=lambda value: uuid.UUID(value).hex)
     parser.add_argument("--auto-mode",choices=('photos','both'))
+    parser.add_argument("--full-scan",action="store_true")
     parser.add_argument("--archive", type=Path, action="append", default=[])
     parser.add_argument("--preview-stdin", action="store_true")
     parser.add_argument("--cookies", type=Path, required=True)
@@ -639,6 +640,7 @@ if __name__ == "__main__":
             index = ThreadIndex(queue, args.post)
             if args.auto_mode:
                 queue.auto_source=index.url
+                queue.full_scan=args.full_scan
                 queue.photos_only=args.auto_mode=='photos'
             pacing = ImagePondPacing(queue.directory)
             def process(post, link=None):

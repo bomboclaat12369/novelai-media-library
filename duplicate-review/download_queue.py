@@ -201,6 +201,9 @@ class DownloadQueue:
         db.execute("INSERT OR IGNORE INTO occurrences VALUES(?,?,?,?,?,?,?)",
                    (post_url, post_id, post_date, position, child, source_url, key))
         slot = (post_url,position,child,key)
+        if post_date:
+            db.execute("""UPDATE occurrences SET post_date=? WHERE post_url=? AND link_position=?
+                AND child_position=? AND media_key=? AND post_date IS NULL""",(post_date,*slot))
         if child == "[]" and source_url != post_url:
             db.execute("""UPDATE occurrences SET source_url=? WHERE post_url=? AND link_position=? AND child_position=?
                 AND media_key=? AND source_url=post_url""",(source_url,*slot))
@@ -357,8 +360,9 @@ class DownloadQueue:
                 status = 'review_streams' if review else 'complete'
                 if getattr(self,'auto_source',None) and not external and not db.execute(
                         "SELECT 1 FROM media WHERE digest=? AND status IN ('complete','review_streams') LIMIT 1",(digest,)).fetchone():
-                    db.execute("INSERT OR IGNORE INTO auto_review VALUES(?,?,?,'pending',CURRENT_TIMESTAMP)",
-                               (digest,key,self.auto_source))
+                    decision='pending' if extension in ('.mp4','.webm','.mov','.mkv','.m4v','.avi','.wmv','.ts') else 'checking'
+                    db.execute("INSERT OR IGNORE INTO auto_review VALUES(?,?,?,?,CURRENT_TIMESTAMP)",
+                               (digest,key,self.auto_source,decision))
                 db.execute("UPDATE media SET status=?,digest=?,size=?,error=? WHERE media_key=?",
                            (status, digest, size, review, key))
                 if retained is not None:

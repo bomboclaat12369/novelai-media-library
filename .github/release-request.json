@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "id": "workbench-instagram-retries-2.0.109",
+  "id": "workbench-quick-checks-2.0.110",
   "components": [
     "workbench"
   ],
   "publish": true,
-  "workbench_notes": "Choose any combination of saved Auto-download sources with checkboxes. Instagram continues past individual post failures, retries eligible files once and reports access or rate limits."
+  "workbench_notes": "Repeat Auto-download runs check recent posts with overlap. Full rescan checks older posts too. Exact copies reuse their files. Compare possible duplicates before regular review, with post links and positions preserved."
 }

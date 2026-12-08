@@ -2,6 +2,7 @@ from contextlib import closing
 from pathlib import Path
 import sys, sqlite3, subprocess, tempfile, time, unittest
 from unittest.mock import patch
+from PIL import Image
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import auto_download as auto
@@ -28,8 +29,8 @@ class AutoDownloads(unittest.TestCase):
             db.execute('CREATE TABLE archive(entry TEXT PRIMARY KEY)')
             db.execute("INSERT INTO archive VALUES('twitter123456_0_1')")
 
-    def run_batch(self,url='all',mode='photos'):
-        auto.start(self.pilot,{'source_catalog':{}},'test',dict(url=url,mode=mode))
+    def run_batch(self,url='all',mode='photos',full=False):
+        auto.start(self.pilot,{'source_catalog':{}},'test',dict(url=url,mode=mode,full_scan=full))
         for _ in range(250):
             if not self.pilot.active:
                 break
@@ -50,7 +51,7 @@ class AutoDownloads(unittest.TestCase):
         def transfer(row,folder):
             calls.append(row['key'])
             path=folder/'a.jpg'
-            path.write_bytes(b'same photo')
+            Image.new('RGB',(180,240),'blue').save(path)
             return path
         with patch.object(feeds,'x_feed',listing),patch.object(feeds,'transfer',transfer),patch.object(auto,'validate_media',lambda p:'.jpg'):
             first=self.run_batch(self.url)
@@ -68,7 +69,7 @@ class AutoDownloads(unittest.TestCase):
         r=auto.review(self.q,{})['rows'][0]
         digest=r['id']
         with closing(self.q.connect()) as db:
-            self.assertEqual(auto.preview_path(self.q.directory,db,digest).read_bytes(),b'same photo')
+            self.assertTrue(auto.preview_path(self.q.directory,db,digest).is_file())
         auto.review(self.q,dict(ids=[digest],decision='skipped'))
         self.assertFalse(auto.review(self.q,{})['rows'])
         auto.review(self.q,dict(ids=[digest],decision='pending',tab='skipped'))
@@ -87,7 +88,7 @@ class AutoDownloads(unittest.TestCase):
         def listing(install,user,feed,cursor,limited):
             yield ig.row_from('WB|example|abcdef|11111|1|2026-01-01|jpg|',user,feed)
         def transfer(install,path,rows):
-            (path/'11111_1.jpg').write_bytes(b'new')
+            Image.new('RGB',(180,240),'red').save(path/'11111_1.jpg')
             return True
         with patch.object(ig,'discover',listing),patch.object(ig,'transfer_post',transfer),patch.object(ig,'validate_media',lambda p:'.jpg'):
             state=self.run_batch()
@@ -114,7 +115,7 @@ class AutoDownloads(unittest.TestCase):
             if rows[0]['post']=='first' and errors:
                 raise subprocess.CalledProcessError(4,['gallery-dl-instagram.exe'],stderr=errors.pop(0))
             for r in rows:
-                (path/f"{r['media']}_{r['num']}.jpg").write_bytes(r['media'].encode())
+                Image.new('RGB',(160,200),((int(r['media'])-11110)*30,80,110)).save(path/f"{r['media']}_{r['num']}.jpg")
             return True
         with patch.object(ig,'discover',listing),patch.object(ig,'transfer_post',transfer),patch.object(ig,'validate_media',lambda p:'.jpg'):
             state=self.run_batch()
@@ -167,6 +168,81 @@ class AutoDownloads(unittest.TestCase):
             state=self.run_batch()
         self.assertTrue(state['batch']['paused'])
         self.assertEqual([s['phase'] for s in state['batch']['rows']],['Paused','Waiting'])
+
+    def test_quick_overlap_requires_distinct_complete_posts(self):
+        def rows(posts):
+            for p in posts:
+                for i in range(20 if p==0 else 1):
+                    yield dict(post=str(p),key=f'{p}-{i}')
+        before={}
+        def check(posts,feed='media'):
+            return list(auto.recent(rows(posts),feed,before,{}, {},lambda:False))
+        list(auto.recent(rows(range(80)),'media',{},before,{},lambda:False))
+        result=check([0,81,1,2,3,4,82,*range(5,80)])
+        self.assertEqual(len([r for r in result if r['post']=='0']),20)
+        self.assertEqual(result[-1]['post'],'16')
+        self.assertTrue({'81','82'}<={r['post'] for r in result})
+        self.assertEqual(len(check(range(80),'reels')),99)
+        self.assertEqual(len(check(range(111,171))),60)
+
+    def test_upgrade_needs_proof_of_a_completed_listing(self):
+        auto.save(self.q,self.url,[])
+        for i in range(16):
+            post=str(123456+i)
+            link=self.url+'/status/'+post
+            self.q.observe('twitter'+post+'_0_1',post_url=link,post_id=post,position=1,child='[]',
+                           source_url=link,entry_url=self.url,initial='archive_review',post_date='2026-01-01')
+        row=dict(kind='X',url=self.url,checked=16,filtered=0,failed=0,phase='Finished')
+        for paused,expected in [(True,False),(False,True)]:
+            auto.persist(self.q,dict(mode='photos',rows=[row],paused=paused,running=False))
+            with closing(self.q.connect()) as db,db:
+                db.execute('DROP TABLE auto_checkpoints')
+            auto.setup(self.q)
+            with closing(self.q.connect()) as db:
+                self.assertEqual(bool(auto.previous_scan(db,self.url,'photos',False)),expected)
+                self.assertFalse(auto.previous_scan(db,self.url,'both',False))
+
+    def test_quick_runs_and_media_scope(self):
+        auto.save(self.q,self.url,[])
+        def feed(*args):
+            for n in range(35):
+                yield feeds.x_row(f'WB|Test_User|{123456+n}|0|1|2026-01-01|mp4|https://pbs.twimg.com/a','test_user')
+        with patch.object(feeds,'x_feed',feed):
+            def check(full=False):
+                return self.run_batch(full=full)['batch']['rows'][0]['checked']
+            self.assertEqual(check(),35)
+            self.assertEqual(check(),12)
+            with closing(self.q.connect()) as db:
+                self.assertFalse(auto.previous_scan(db,self.url,'both',False))
+            self.assertEqual(check(True),35)
+            self.assertEqual(check(),12)
+            def incomplete(*args):
+                yield from list(feed())[:4]
+                raise ValueError('lost connection')
+            with patch.object(feeds,'x_feed',incomplete):
+                self.assertEqual(self.run_batch()['batch']['rows'][0]['phase'],'Stopped')
+            self.assertEqual(check(),12)
+
+    def test_forum_rechecks_last_two_pages_and_falls_back_if_shifted(self):
+        from types import SimpleNamespace
+        src=dict(url='https://www.famousboard.com/threads/123-Example',kind='FamousBoard',other_links=0)
+        calls=[]
+        def fetch(url,n):
+            calls.append(n)
+            return SimpleNamespace(rows=[],posts=[str(n)],next=n<6,unsupported=0)
+        def run(old):
+            mark={}
+            with patch.object(feeds,'board_page',fetch):
+                list(auto.listing(src,None,lambda:None,'photos',None,lambda:False,old,mark))
+            return mark
+        saved=run({})
+        self.assertEqual(calls,[1,2,3,4,5,6])
+        calls.clear()
+        run(saved)
+        self.assertEqual(calls,[5,6])
+        calls.clear()
+        run(dict(saved,boundary=['deleted']))
+        self.assertEqual(calls,[5,1,2,3,4,5,6])
 
     def test_readers(self):
         for bad in ('https://x.com.attacker.test/u','https://www.instagram.com/p/abc','https://www.twpornstars.com/p/1','file:///a'):

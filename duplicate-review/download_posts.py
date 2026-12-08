@@ -109,7 +109,7 @@ def current_library_paths(catalog, engine, directory):
         catalog[stable] = dict(item, **rec, id=stable)
 
 
-def attach(catalog, database, legacy_stamps):
+def attach(catalog, database, legacy_stamps, *, only_versions=None):
     if not database.is_file():
         return
     by_sha = {}
@@ -142,7 +142,7 @@ def attach(catalog, database, legacy_stamps):
         touched = set()
         withheld = {r[0] for r in db.execute("SELECT digest FROM auto_review WHERE decision!='accepted'")} if 'auto_review' in tables else set()
         for key,status,digest,size,filename,post,url,date,pos,child,source,name,entry in rows:
-            if digest in withheld:
+            if (digest in withheld if only_versions is None else digest not in only_versions):
                 continue
             user = account(entry)
             if user:
@@ -262,6 +262,20 @@ def version_records(db, directory):
 def attach_versions(catalog, engine, directory):
     with engine.db() as db:
         records = version_records(db, directory)
+    # Rebuild from the original occurrences so later reposts of a skipped version
+    # follow the confirmed photo too. Never expose a held download as a new item.
+    path=directory/'downloads.sqlite3'
+    if path.is_file():
+        with reader(path) as db:
+            choices=db.execute("""SELECT a,b,chosen FROM auto_pairs WHERE chosen IS NOT NULL
+                                  ORDER BY rowid""").fetchall() if db.execute(
+                "SELECT 1 FROM sqlite_schema WHERE name='auto_pairs'").fetchone() else []
+        if choices:
+            projection=dict(catalog)
+            attach(projection,path,{},only_versions={sha for a,b,_ in choices for sha in (a,b)})
+            origins={item['sha']:item.get('origins',[]) for item in projection.values()}
+            records=[dict(preferred=chosen,files=[dict(sha=sha,origins=origins.get(sha,[])) for sha in (a,b)])
+                     for a,b,chosen in choices]+records
     if not records:
         return
     families = version_families(records)

@@ -215,13 +215,17 @@ with tempfile.TemporaryDirectory() as temp:
         if '--auto-download' in sys.argv:
             import auto_download
             def listing(src,*args):
+                if src['kind']=='FamousBoard':
+                    yield dict(url=src['url']+'#post99999',post='99999',date='2026-01-03',
+                               key='imagetwistabcdef123456',num=1,name='other.jpg',ext='jpg')
+                    return
                 if src['kind']=='Instagram':
                     yield auto_download.ig.row_from('WB|example|Post_1|987654321|1|2026-01-01|mp4|','example','posts')
                     return
                 yield dict(url=src['url']+'/status/123456',post='123456',date='2026-01-01',
                            key='twitter123456_0_1',num=1,name='test.jpg',ext='jpg')
             def transfer(row,path):
-                artwork(126).save(path/'test.jpg','JPEG')
+                artwork(126).save(path/'test.jpg','JPEG',quality=90 if row['post']=='99999' else 75)
                 return path/'test.jpg'
             auto_download.listing=listing
             auto_download.feeds.transfer=transfer

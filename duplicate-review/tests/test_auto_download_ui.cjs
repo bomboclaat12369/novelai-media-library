@@ -35,9 +35,15 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES + '/pl
     await all.uncheck();
     assert.ok(await page.getByRole('button',{name:'Download new',exact:true}).isDisabled());
     await x.check();
+    const scan=page.getByLabel('How far to check');
+    assert.equal(await scan.inputValue(),'auto');
+    await scan.selectOption('full');
     await page.getByLabel('Media to download').selectOption('both');
     await page.getByRole('button',{name:'Download new',exact:true}).click();
     await page.getByText('1 checked · 1 new',{exact:true}).waitFor();
+    await scan.waitFor();
+    assert.equal(await scan.inputValue(),'auto');
+    await page.locator('.ad-source').getByText(/Full scan/).waitFor();
     const inboxButton=page.getByRole('button',{name:'Auto-download review (1)'});
     await inboxButton.click();
     const inbox=page.getByRole('dialog',{name:'Auto-download review',exact:true});
@@ -69,6 +75,14 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES + '/pl
     assert.ok(await x.isChecked() && await instagram.isChecked() && !await third.isChecked());
     await all.check();
     assert.ok(await third.isChecked());
+    await page.getByRole('button',{name:'Download new',exact:true}).click();
+    await page.getByRole('button',{name:'Review duplicates (1)',exact:true}).click();
+    const pairs=page.getByRole('dialog',{name:'Auto-download duplicates',exact:true});
+    await page.waitForFunction(()=>document.querySelectorAll('.ad-versions img').length===2 &&
+      [...document.querySelectorAll('.ad-versions img')].every(img=>img.naturalWidth>0));
+    assert.ok(await page.getByText('Auto-download review (0)',{exact:true}).isVisible());
+    await pairs.getByRole('button',{name:'Different photos'}).click();
+    await page.getByRole('button',{name:'Auto-download review (1)',exact:true}).waitFor();
     assert.deepEqual(errors,[]);
     console.log('Auto-download source persistence, one/all, repeat, preview, skip, restore, accept passed.');
   } finally {

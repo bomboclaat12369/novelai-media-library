@@ -12,6 +12,28 @@ URL = "https://forums.socialmediagirls.com/threads/example.123/"
 
 
 class ThreadCheckpointTests(unittest.TestCase):
+    def test_auto_tail_and_manual_full_scan(self):
+        pages,posts=[],[]
+        def fetch(url,page):
+            pages.append(page)
+            return [str(100+page)],page+1 if page<5 else None
+        with tempfile.TemporaryDirectory() as root:
+            q=DownloadQueue(root)
+            q.auto_source=URL
+            def run():
+                ThreadIndex(q,URL).download('test',fetch,lambda post:posts.append(post) or [],lambda:False)
+            run()
+            pages.clear()
+            posts.clear()
+            run()
+            self.assertEqual(pages,[4,5])
+            self.assertFalse(posts)
+            q.full_scan=True
+            pages.clear()
+            run()
+            self.assertEqual(pages,[1,2,3,4,5])
+            self.assertEqual(len(posts),5)
+
     def test_pause_resume_and_retry_only_unsuccessful_posts(self):
         fetched, processed = [], []
         def read(root, page):

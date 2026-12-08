@@ -1,5 +1,6 @@
 """User-started, per-collection sync. First and subsequent passes use the same ID gate."""
 from contextlib import closing
+from itertools import groupby
 import json
 from pathlib import Path
 import re
@@ -19,16 +20,23 @@ import tracking
 
 
 def setup(queue):
+    import auto_duplicates
     with closing(queue.connect()) as db, db:
+        upgrade=not db.execute("SELECT 1 FROM sqlite_schema WHERE name='auto_checkpoints'").fetchone()
         db.executescript("""
             CREATE TABLE IF NOT EXISTS auto_sources(url TEXT PRIMARY KEY, archives TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS auto_review(digest TEXT PRIMARY KEY, media_key TEXT, url TEXT, decision TEXT, added TEXT);
             CREATE TABLE IF NOT EXISTS auto_status(id INTEGER PRIMARY KEY, payload TEXT);
             CREATE TABLE IF NOT EXISTS auto_deferred(url TEXT,post TEXT,PRIMARY KEY(url,post));
+            CREATE TABLE IF NOT EXISTS auto_checkpoints(url TEXT,mode TEXT,marker TEXT,updated TEXT,PRIMARY KEY(url,mode));
         """)
         tracking.journal().install(db,{
             'auto_sources':(['url'],['url','archives'],'download.auto_source'),
+            'auto_checkpoints':(['url','mode'],['url','mode','marker','updated'],'download.auto_checkpoint.v1'),
             'auto_review':(['digest'],['digest','media_key','url','decision','added'],'download.auto_review')})
+        auto_duplicates.install(db)
+        if upgrade:
+            restore_last_scan(db)
 
 
 def save(queue,url,archives,remove=False):
@@ -44,6 +52,8 @@ def save(queue,url,archives,remove=False):
         previous=db.execute('SELECT archives FROM auto_sources WHERE url=?',(url,)).fetchone()
         if previous and not remove and not archives and json.loads(previous[0]):
             raise ValueError('This source already has download history. Edit its archives or remove the source first.')
+        if remove or not previous or json.loads(previous[0])!=archives:
+            db.execute('DELETE FROM auto_checkpoints WHERE url=?',(url,))
         if remove:
             db.execute('DELETE FROM auto_sources WHERE url=?',(url,))
         else:
@@ -62,7 +72,11 @@ def status(directory):
         last=db.execute('SELECT payload FROM auto_status WHERE id=1').fetchone()
         counts=dict(db.execute("""SELECT decision,count(*) FROM auto_review r JOIN media m USING(media_key)
                                   WHERE m.status='complete' AND m.digest=r.digest GROUP BY decision"""))
-        return dict(sources=sources,counts=counts,batch=json.loads(last[0]) if last else None)
+        legacy=not db.execute("SELECT 1 FROM sqlite_schema WHERE name='auto_pairs'").fetchone()
+        if legacy and counts.get('pending'):
+            counts['checking']=counts.pop('pending')
+        pairs=0 if legacy else db.execute('SELECT count(*) FROM auto_pairs WHERE decision IS NULL').fetchone()[0]
+        return dict(sources=sources,counts=counts,batch=json.loads(last[0]) if last else None,pairs=pairs,legacy=legacy)
 
 
 def preview_path(directory,db,digest):
@@ -110,28 +124,118 @@ def persist(queue,batch):
         db.execute('INSERT OR REPLACE INTO auto_status VALUES(1,?)',(json.dumps(batch),))
 
 
-def listing(src,install,update,mode,directory,paused):
+# Checkpoints are only an optimization. All actual files still go through the queue.
+def remember(db,url,mode,mark):
+    db.execute("""INSERT OR REPLACE INTO auto_checkpoints VALUES(?,?,?,CURRENT_TIMESTAMP)""",
+               (url,mode,json.dumps(mark,separators=(',',':'))))
+
+
+def restore_last_scan(db):
+    """Older versions kept only the latest batch. Never guess from an archive alone."""
+    last=db.execute('SELECT payload FROM auto_status WHERE id=1').fetchone()
+    if not last:
+        return
+    batch=json.loads(last[0])
+    if batch.get('running') or batch.get('paused') or batch.get('error') or batch.get('mode')!='photos':
+        return
+    for row in batch.get('rows',[]):
+        feed={'Instagram':'posts','X':'media'}.get(row['kind'])
+        if not feed or row['phase']!='Finished' or row['failed']:
+            continue
+        items=db.execute("""SELECT o.post_id,o.media_key,m.status FROM occurrences o
+            JOIN source_details s USING(post_url,link_position,child_position,media_key)
+            JOIN media m USING(media_key) WHERE s.entry_url=? AND o.post_date IS NOT NULL
+            ORDER BY o.post_date DESC,o.rowid""",(row['url'],)).fetchall()
+        if len(items)!=row['checked']-row['filtered'] or any(s in ('queued','failed') for _,_,s in items):
+            continue
+        head={}
+        for post,key,_ in items:
+            if post not in head and len(head)>=48:
+                break
+            head.setdefault(post,[]).append(key)
+        if len(head)>=12:
+            remember(db,row['url'],'photos',{feed:head})
+
+
+def previous_scan(db,url,mode,full):
+    if full:
+        db.execute('DELETE FROM auto_checkpoints WHERE url=? AND mode=?',(url,mode))
+        return {}
+    row=db.execute('SELECT marker FROM auto_checkpoints WHERE url=? AND mode=?',(url,mode)).fetchone()
+    return json.loads(row[0]) if row else {}
+
+
+def recent(rows,feed,previous,mark,src,paused):
+    """Read whole posts. A pinned item or one large carousel cannot satisfy the overlap."""
+    before=previous.get(feed,{})
+    order={post:i for i,post in enumerate(before)}
+    last=-1
+    head=mark[feed]={}
+    overlap=set()
+    limit=32 if feed=='gallery' else 12
+    with closing(rows):
+        for post,items in groupby(rows,lambda row:None if paused() else row['post']):
+            if post is None:
+                return
+            keys=[]
+            for item in items:
+                if paused():
+                    return
+                keys.append(item['key'])
+                yield item
+            if len(head)<48 and post not in head:
+                head[post]=keys
+            if order.get(post,-1)<=last:
+                overlap.clear()
+            last=order.get(post,-1)
+            if keys and before.get(post)==keys:
+                overlap.add(post)
+            else:
+                overlap.clear()
+            if len(overlap)>=limit:
+                src['overlap']=src.get('overlap',0)+len(overlap)
+                return
+
+
+def listing(src,install,update,mode,directory,paused,previous,mark):
     url=src['url']
     if src['kind']=='Instagram':
         for feed in (('posts',) if mode=='photos' else ('posts','reels')):
             src['detail']='Waiting for Instagram to list '+feed
             update()
-            yield from ig.discover(install,ig.account(url),feed,None,False)
+            rows=ig.discover(install,ig.account(url),feed,None,False)
+            yield from recent(rows,feed,previous,mark,src,paused)
     elif src['kind']=='X':
-        yield from feeds.x_feed(install,url)
+        yield from recent(feeds.x_feed(install,url),'media',previous,mark,src,paused)
     elif src['kind']=='TWPornstars':
         from auto_gallery import gallery
         def note(message):
             if src['detail']!=message:
                 src['detail']=message
                 update()
-        yield from gallery(directory,url,mode,paused,note)
+        yield from recent(gallery(directory,url,mode,paused,note),'gallery',previous,mark,src,paused)
     else:
-        page=1
-        while True:
+        page=max(1,previous.get('page',1)-1)
+        first=page
+        while not paused():
             src['detail']=f'Reading page {page}'
             update()
-            parsed=feeds.board_page(url,page)
+            try:
+                parsed=feeds.board_page(url,page)
+            except HTTPError as error:
+                if page!=first or page==1 or error.code not in (404,410):
+                    raise
+                page=first=1
+                continue
+            if page==first and page>1 and not set(previous.get('boundary',[])).intersection(parsed.posts):
+                # Deleted or moved pages can shift the end of a thread. Rebuild our place.
+                page=first=1
+                continue
+            if page==first:
+                src['from_page']=page
+            mark['boundary']=mark.get('last',parsed.posts)
+            mark['last']=parsed.posts
+            mark['page']=page
             src['other_links']+=parsed.unsupported
             yield from parsed.rows
             if not parsed.next:
@@ -213,7 +317,12 @@ def sync(queue,install,src,archives,mode,update,paused):
                 src.pop('issue',None)
         src['detail']=listing_detail
         update()
-    with closing(listing(src,install,update,mode,queue.directory,paused)) as rows:
+    with closing(queue.connect()) as db, db:
+        previous=previous_scan(db,url,mode,src.get('full_scan',False))
+    mark={}
+    src['scan']='Quick check' if previous else 'Full scan'
+    update()
+    with closing(listing(src,install,update,mode,queue.directory,paused,previous,mark)) as rows:
         for row in rows:
             if paused():
                 return
@@ -261,8 +370,18 @@ def sync(queue,install,src,archives,mode,update,paused):
         flush(retrying=True)
     if not seen and src['kind']!='FamousBoard':
         raise ValueError('No verified posts returned. Check the saved session.')
-    src.update(phase='Finished' if not src['failed'] else 'Needs attention',
-               detail=src['detail'] if src['kind'] in ('FamousBoard','TWPornstars') else '')
+    if paused():
+        return
+    if not src['failed'] and mark:
+        with closing(queue.connect()) as db, db:
+            remember(db,url,mode,mark)
+    if 'from_page' in src:
+        detail=(f"Pages {src['from_page']}–{mark['page']}" if src['from_page']!=mark['page'] else f"Page {mark['page']}")
+    elif src.get('overlap'):
+        detail=f"Reached {src['overlap']} familiar posts"
+    else:
+        detail='Reached end of feed'
+    src.update(phase='Finished' if not src['failed'] else 'Needs attention',detail=detail)
 
 
 def forum(queue,install,src,archives,mode,update,token,collection,current):
@@ -270,7 +389,8 @@ def forum(queue,install,src,archives,mode,update,token,collection,current):
     from download_intake import archive_preview
     from download_thread import thread_status
     from archive_post_review import apply_decisions
-    src.update(phase='Checking',detail='Checking archive and thread')
+    src.update(phase='Checking',detail='Checking archive and thread',
+               scan='Full scan' if src.get('full_scan') else 'Automatic')
     update()
     states={}
     if archives:
@@ -288,6 +408,8 @@ def forum(queue,install,src,archives,mode,update,token,collection,current):
     args=[str(install/'.gallery-dl-patched'/'Scripts'/'python.exe'),'-B',str(Path(__file__).with_name('download_post.py')),
           '--state',str(queue.directory),'--collection',collection,'--cookies',str(install/'cookies.txt'),
           '--preview-stdin','--auto-mode',mode,'--thread-token',token,src['url']]
+    if src.get('full_scan'):
+        args.append('--full-scan')
     result=subprocess.run(args,input=json.dumps(states),text=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
                           creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
     with closing(queue.connect()) as db:
@@ -306,12 +428,15 @@ def start(pilot,current,collection,body):
     mode=body.get('mode')
     if mode not in ('photos','both'):
         raise ValueError('Choose photos or photos and videos.')
-    install=installation(SourceMove.read(pilot.state))
+    check_only=body.get('check_only') is True
+    install=None if check_only else installation(SourceMove.read(pilot.state))
     with pilot.lock:
         if pilot.active:
             raise ValueError('A download is already running.')
         sources=status(directory).get('sources',[])
-        if 'urls' in body:
+        if check_only:
+            selected=[]
+        elif 'urls' in body:
             urls=body['urls']
             if (not isinstance(urls,list) or not urls or not all(isinstance(u,str) for u in urls)
                     or not set(urls).issubset({s['url'] for s in sources})):
@@ -319,15 +444,20 @@ def start(pilot,current,collection,body):
             selected=[s for s in sources if s['url'] in urls]
         else:
             selected=[s for s in sources if body.get('url') in ('all',s['url'])]
-        if not selected:
+        if not selected and not check_only:
             raise ValueError('Save a source first.')
         queue=DownloadQueue(directory,collection)
         setup(queue)
         token=uuid.uuid4().hex
         marker=directory/('pause-'+token)
         batch=dict(mode=mode,token=token,running=True,rows=[
-            dict(url=s['url'],kind=s['kind'],phase='Waiting',detail='',saved=0,checked=0,known=0,filtered=0,
+            dict(url=s['url'],kind=s['kind'],phase='Waiting',detail='',full_scan=body.get('full_scan') is True,
+                 saved=0,checked=0,known=0,filtered=0,
                  failed=0,silent=0,other_links=0) for s in selected])
+        if check_only:
+            old=status(directory).get('batch') or {}
+            batch['rows']=old.get('rows',[])
+            batch['mode']=old.get('mode',mode)
         def update():
             persist(queue,batch)
         update()
@@ -365,6 +495,20 @@ def start(pilot,current,collection,body):
                 if marker.exists():
                     src.update(phase='Paused',detail='Run again to check remaining items.')
                 update()
+            if not marker.exists():
+                import auto_duplicates
+                def progress(message):
+                    batch['screen']=message
+                    update()
+                with single_worker(directory):
+                    try:
+                        auto_duplicates.scan(queue,current,getattr(pilot,'engine',None),progress,marker.exists)
+                        if 'screen' in batch:
+                            batch['screen']='Paused' if marker.exists() else 'Complete'
+                    except Exception as exc:
+                        stop_on_storage_error(exc)
+                        batch['screen']='Incomplete'
+                        batch['screen_error']=str(exc)[:170] if isinstance(exc,ValueError) else 'Check the collection and Library connection. '+type(exc).__name__
         except Exception as exc:
             batch['error']='Download stopped. Check storage and other active downloads. '+type(exc).__name__
         finally:

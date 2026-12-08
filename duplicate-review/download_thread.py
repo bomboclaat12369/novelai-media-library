@@ -187,11 +187,15 @@ class ThreadIndex:
             if not getattr(self.queue,'photos_only',False) and db.execute("SELECT 1 FROM sqlite_schema WHERE name='auto_deferred'").fetchone():
                 db.execute("UPDATE thread_results SET result='retry' WHERE url=? AND post IN (SELECT post FROM auto_deferred WHERE url=?)",(self.url,self.url))
                 db.execute("DELETE FROM auto_deferred WHERE url=?",(self.url,))
-            if previous == ("finished",):
+            if getattr(self.queue,'full_scan',False):
+                db.execute("UPDATE download_threads SET next_page=1 WHERE url=?",(self.url,))
+                db.execute("UPDATE thread_results SET result='retry_failed' WHERE url=? AND result IN ('checked','failed')",(self.url,))
+            elif previous == ("finished",):
                 failures=0 if getattr(self.queue,'auto_source',None) else db.execute("UPDATE thread_results SET result='retry_failed' WHERE url=? AND result='failed'",(self.url,)).rowcount
                 if not failures:
-                    db.execute("""UPDATE download_threads SET next_page=MAX(1,last_page)
-                        WHERE url=? AND next_page IS NULL""",(self.url,))
+                    overlap=int(bool(getattr(self.queue,'auto_source',None)))
+                    db.execute("""UPDATE download_threads SET next_page=MAX(1,last_page-?)
+                        WHERE url=? AND next_page IS NULL""",(overlap,self.url))
             db.execute("UPDATE thread_runs SET phase='interrupted' WHERE phase='running'")
             db.execute("UPDATE thread_links SET state='queued' WHERE url=? AND state='active'",(self.url,))
             db.execute("DELETE FROM thread_link_progress WHERE url=?", (self.url,))

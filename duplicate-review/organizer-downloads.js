@@ -494,9 +494,18 @@
   autoMedia.append(new Option('Photos only','photos'),new Option('Photos and videos','both'));
   const autoAlert=el('p','','dl-note');
   autoAlert.setAttribute('role','status');
-  const autoRun=button('Download new',()=>autoAction('auto-start',{urls:selectedUrls(),mode:autoMedia.value}),'primary');
+  const scanMode=el('select');
+  scanMode.setAttribute('aria-label','How far to check');
+  scanMode.append(new Option('New posts · automatic','auto'),new Option('Full rescan','full'));
+  scanMode.title='Automatic checks all posts the first time, then overlaps the previous check. Full rescan checks older posts too. Known files stay skipped.';
+  const autoRun=button('Download new',()=>autoAction('auto-start',{urls:selectedUrls(),mode:autoMedia.value,full_scan:scanMode.value==='full'}),'primary');
   const autoPause=button('Pause',()=>autoAction('download-pause',{}));
   const autoReview=button('Auto-download review',()=>openInbox('pending'));
+  const pairReview=button('Review duplicates',()=>loadPair(),'primary');
+  const runChecks=()=>autoAction('auto-start',{check_only:true,mode:autoMedia.value});
+  const screenAgain=button('Check duplicates',runChecks);
+  const reviewActions=el('div',undefined,'dl-actions');
+  reviewActions.append(screenAgain,pairReview,autoReview);
   const autoControls=el('div',undefined,'dl-actions');
   const autoSummary=el('div'),autoSources=el('details'),savedList=el('div'),autoEdit=el('div',undefined,'dl-actions');
   const autoUrl=el('input'),autoPaths=el('textarea');
@@ -513,8 +522,8 @@
   });
   autoEdit.append(autoUrl,pickOld,autoAdd);
   autoSources.append(el('summary','Manage sources'),savedList,el('p','Instagram, X or TWPornstars profiles · FamousBoard (ImageTwist) or SocialMediaGirls threads','dl-caption'),autoEdit,autoPaths);
-  autoHeading.append(autoPhase,autoReview);
-  autoControls.append(autoMedia,autoRun,autoPause);
+  autoHeading.append(autoPhase,reviewActions);
+  autoControls.append(autoMedia,scanMode,autoRun,autoPause);
   autoBox.append(autoHeading,autoSelect,autoControls,autoSummary,autoAlert,autoSources);
   let autoKey,autoBusy=false,badgeTimer,autoSeq=0;
   async function autoAction(action,fields){
@@ -525,6 +534,7 @@
     try{
       const result=await api(action,{job,...fields});
       if(requested!==job)return;
+      if(action==='auto-start')scanMode.value='auto';
       if(action==='auto-save'){autoUrl.value=autoPaths.value='';autoAlert.textContent=fields.remove?'Removed source. History kept.':'Source saved.';}
       else autoAlert.textContent=action==='download-pause'?'Pausing after the current transfer…':'';
       present(result);
@@ -532,9 +542,11 @@
     finally{autoBusy=false}
   }
   function updateBadge(state){
-    const batch=state.auto?.batch,pending=state.auto?.counts?.pending||0;
+    const batch=state.auto?.batch,pending=state.auto?.counts?.pending||0,dupes=state.auto?.pairs||0;
     const active=batch?.rows.find(r=>r.phase==='Checking');
-    open.textContent=batch?.running?'↓ '+(active?.kind||'Starting')+' · '+(active?.checked||0)+' checked · '+pending+' to review':
+    open.textContent=batch?.running&&batch.screen?'Checking duplicates · '+batch.screen:
+      batch?.running?'↓ '+(active?.kind||'Starting')+' · '+(active?.checked||0)+' checked · '+pending+' to review':
+      dupes?'Downloads · '+dupes+' possible duplicates':
       pending?'Downloads · '+pending+' to review':'Downloads…';
   }
   function autoPresent(state){
@@ -571,13 +583,20 @@
       if(initial){autoSources.open=!sources.length&&!state.running&&!state.threads?.length;autoMedia.value=batch?.mode||'photos'}
     }
     autoBox.dataset.phase=batch?.running?'running':batch?.paused?'paused':'idle';
-    autoPhase.textContent='Auto-download'+(batch?.running?' · Running':batch?.paused?' · Paused':batch?' · Last run':'');
+    autoPhase.textContent='Auto-download'+(batch?.running?(batch.screen?' · Checking duplicates':' · Running'):batch?.paused?' · Paused':batch?' · Last run':'');
     autoPause.hidden=!batch?.running;
     autoRun.hidden=!!batch?.running;
-    autoAdd.disabled=allSources.disabled=autoMedia.disabled=state.running;
+    autoAdd.disabled=allSources.disabled=autoMedia.disabled=scanMode.disabled=state.running;
+    scanMode.hidden=!!batch?.running;
     for(const box of sourceChecks())box.disabled=state.running;
     setChecks();
     autoReview.textContent='Auto-download review ('+(a.counts?.pending||0)+')';
+    const checking=a.counts?.checking||0;
+    pairReview.hidden=!a.pairs;
+    pairReview.textContent='Review duplicates ('+(a.pairs||0)+')';
+    screenAgain.hidden=!!state.running||!checking;
+    screenAgain.textContent='Check duplicates ('+checking+')';
+    if(a.legacy&&checking&&!state.running&&!autoBusy&&dialog.open&&!autoAlert.textContent)runChecks();
     autoSummary.replaceChildren();
     if(batch){
       const sums=k=>batch.rows.reduce((n,r)=>n+r[k],0);
@@ -591,13 +610,54 @@
         const label=el('strong',r.kind);label.title=r.url;
         const phase=el('span',r.phase,'dl-phase');
         phase.dataset.state=r.phase;
-        text.append(label,el('p',[detail,r.issue,r.filtered&&r.filtered+' filtered',r.silent&&r.silent+' for audio review',r.other_links&&r.other_links+' other links'].filter(Boolean).join(' · '),'dl-caption'));
+        text.append(label,el('p',[r.scan,detail,r.issue,r.filtered&&r.filtered+' filtered',r.silent&&r.silent+' for audio review',r.other_links&&r.other_links+' other links'].filter(Boolean).join(' · '),'dl-caption'));
         row.append(text,el('span',r.checked+' checked · '+r.saved+' new'+(r.failed?' · '+r.failed+' failed':'')),phase);
         autoSummary.append(row);
       }
       if(batch.error)autoSummary.append(el('p',batch.error,'dl-note'));
-    }else autoSummary.append(el('p','First run checks the full source. Later runs skip known IDs. New files wait here for review before they enter Posts.','dl-caption'));
+    }else autoSummary.append(el('p','First run checks all posts. Repeat runs overlap the last check. Possible duplicates are held for comparison.','dl-caption'));
+    if(batch?.screen||checking)autoSummary.append(el('p',[
+      batch?.screen?'Duplicate check · '+batch.screen:'',
+      checking?checking+' photos waiting for comparison':'',batch?.screen_error
+    ].filter(Boolean).join(' · '),'dl-note'));
     updateBadge(state);
+  }
+  const pairs=el('dialog',undefined,'downloads ad-compare');
+  pairs.setAttribute('aria-label','Auto-download duplicates');
+  const compareTop=el('header',undefined,'dl-header'),compareBody=el('div',undefined,'dl-body');
+  const compareHint=el('p','','dl-caption'),compareGrid=el('div',undefined,'ad-versions');
+  const compareTools=el('div',undefined,'dl-actions');
+  let activePair=null,pairRequest=0;
+  compareTop.append(el('h2','Auto-download duplicates'),button('Close',()=>pairs.close()));
+  compareBody.append(compareHint,compareGrid,compareTools);
+  pairs.append(compareTop,compareBody);
+  pairs.onclose=()=>{pairRequest++;pairs.remove();compareGrid.replaceChildren();activePair=null;refreshDownloads()};
+  async function loadPair(choice,offset=0){
+    if(!pairs.open){document.body.append(pairs);pairs.showModal()}
+    const request=++pairRequest;
+    for(const b of pairs.querySelectorAll('.dl-body button'))b.disabled=true;
+    try{
+      const r=await api('auto-pairs',{job,choice,offset,pair:activePair?.id});
+      if(!pairs.open||request!==pairRequest)return;
+      if(!r.count){pairs.close();toast('Duplicate review complete. Kept downloads are ready for review.');return}
+      activePair=r;
+      compareHint.textContent=(r.offset+1)+' of '+r.count+' · '+r.kind+' · Open either photo for full size. These decisions keep the original files and leave Media Library unchanged.';
+      compareGrid.replaceChildren();compareTools.replaceChildren();
+      for(const [i,f] of r.files.entries()){
+        const card=el('article'),link=el('a'),img=el('img');
+        const caption=[f.source,f.date,f.post&&'Post '+f.post,f.position&&'#'+f.position].filter(Boolean).join(' · ');
+        link.href='/api/organizer/auto-file?'+new URLSearchParams({job,token:TOKEN,id:f.sha,pair:r.id});
+        link.target='_blank';link.rel='noopener noreferrer';img.src=link.href;img.alt=caption;
+        img.onerror=()=>{compareHint.textContent='A photo could not be opened. Check the collection and retry.'};
+        link.append(img);
+        const choose=button('Same photo · prefer this version',()=>loadPair(i?'second':'first',r.offset),'primary');
+        card.append(el('strong',caption),link,el('span',f.w+' × '+f.h+' · '+(f.size/1048576).toFixed(2)+' MB','dl-caption'),choose);
+        compareGrid.append(card);
+      }
+      compareTools.append(button('Different photos',()=>loadPair('different',r.offset)),button('Keep both',()=>loadPair('both',r.offset)));
+      if(r.count>1)compareTools.append(button('Later →',()=>loadPair(null,r.offset+1)));
+      compareTools.append(el('span','Unchosen downloads go to Skipped. Kept photos go to regular review after all their comparisons.','dl-caption'));
+    }catch(e){compareHint.textContent=e.message;compareTools.replaceChildren(button('Refresh pairs',()=>loadPair()))}
   }
   const inbox=el('dialog',undefined,'downloads ad-inbox');
   inbox.setAttribute('aria-label','Auto-download review');
@@ -769,7 +829,7 @@
     failureRequest++;
     dashboardKey=undefined;
     if (job !== data.job) {
-      autoKey=undefined;autoUrl.value=autoPaths.value=autoAlert.textContent='';
+      autoKey=undefined;scanMode.value='auto';autoUrl.value=autoPaths.value=autoAlert.textContent='';
       autoSelect.replaceChildren();savedList.replaceChildren();autoSummary.replaceChildren();autoRun.disabled=true;
       job = data.job;
       archiveEdited=false;
