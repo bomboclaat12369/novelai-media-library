@@ -10,7 +10,7 @@ from tracking import collection_alias
 
 
 def photo_hashes(item):
-    return {h for h in [item.get('sha'), *(c.get('sha') for c in item.get('copies', ()))] if h}
+    return {h for h in [item.get('sha'), *item.get('retired_hashes', ()), *(c.get('sha') for c in item.get('copies', ()))] if h}
 
 
 def focus_photo(catalog, members, photo):

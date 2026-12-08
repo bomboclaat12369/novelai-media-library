@@ -112,21 +112,24 @@ def current_library_paths(catalog, engine, directory):
 def attach(catalog, database, legacy_stamps, *, only_versions=None):
     if not database.is_file():
         return
-    by_sha = {}
-    by_path = {}
-    for ident, item in catalog.items():
-        for c in item.get('copies', []):
-            by_sha.setdefault(c['sha'], ident)
-            if not c['quarantine']:
-                by_path[c['path']] = (c['sha'], ident)
-        by_sha[item['sha']] = ident
-        if not item.get('quarantine_only'):
-            by_path[item['path']] = (item['sha'], ident)
     with reader(database) as db:
         tables = {name for name, in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
         if not {'occurrences','media','objects','source_details'} <= tables:
             return
         db.execute('BEGIN')
+        by_sha = {}
+        by_path = {}
+        if 'discard_upgrades' in tables:
+            from discard_matches import project
+            by_sha.update(project(db,catalog,database.parent))
+        for ident, item in catalog.items():
+            for c in item.get('copies', []):
+                by_sha.setdefault(c['sha'], ident)
+                if not c['quarantine']:
+                    by_path[c['path']] = (c['sha'], ident)
+            by_sha[item['sha']] = ident
+            if not item.get('quarantine_only'):
+                by_path[item['path']] = (item['sha'], ident)
         sites = {d:(p,s) for d,p,s in db.execute('SELECT * FROM object_sites')} if 'object_sites' in tables else {}
         archives = defaultdict(set)
         if 'archive_locations' in tables:
@@ -239,7 +242,14 @@ def attach(catalog, database, legacy_stamps, *, only_versions=None):
                 'post_id':str(post),'post_date':date,'post_url':url,'source_url':source,'entry_url':entry,
                 'media_key':key,'position':[pos,*json.loads(child)],'original_name':name,
                 'path':item['path'],'quarantine':False}
-            item['origins'].append(origin)
+            if digest in item.get('retired_hashes',()):
+                origin['matched_version_sha']=digest
+            if digest in item.get('retired_hashes',()) and any(
+                    o.get('media_key')==key and o.get('post_url')==url and o.get('position')==origin['position']
+                    for o in item['origins']):
+                continue
+            if origin not in item['origins']:
+                item['origins'].append(origin)
             item['sources'].setdefault(sid, origin)
 
 
@@ -289,6 +299,9 @@ def attach_versions(catalog, engine, directory):
             preferred = families[version['sha']][0]
             if version['sha'] != preferred:
                 grouped[preferred].append(version)
+    for ident,item in catalog.items():
+        for retired in item.get('retired_hashes',()):
+            by_sha.setdefault(retired,ident)
     for preferred, versions in grouped.items():
         if preferred not in by_sha:
             continue

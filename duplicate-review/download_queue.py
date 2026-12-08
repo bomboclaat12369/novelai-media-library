@@ -236,6 +236,15 @@ class DownloadQueue:
                 path = Path(site[0])
             if verified_file(path, digest, size):
                 return status
+            if db.execute("SELECT 1 FROM sqlite_schema WHERE name='discard_upgrades'").fetchone():
+                replacement = db.execute('''WITH RECURSIVE newer(d) AS (
+                    SELECT preferred FROM discard_upgrades WHERE original=?
+                    UNION SELECT preferred FROM discard_upgrades JOIN newer ON original=d)
+                    SELECT d,filename,size FROM newer JOIN objects ON objects.digest=d
+                    JOIN media ON media.digest=d WHERE media.status='complete' ''',(digest,))
+                if any(Path(name).name==name and verified_file(self.directory/'files'/name,d,size)
+                       for d,name,size in replacement):
+                    return 'quarantined'
             if reviewed_move(self.directory, path, digest):
                 return 'quarantined'
             db.execute("UPDATE media SET status='recovery',error='Stored copy changed or missing' WHERE media_key=?", (key,))
@@ -366,7 +375,12 @@ class DownloadQueue:
                 db.execute("INSERT OR REPLACE INTO object_sites VALUES(?,?,?)",
                            (digest, str(external) if external else None, file_stamp(external or target)))
                 status = 'review_streams' if review else 'complete'
-                if getattr(self,'auto_source',None) and not external and not db.execute(
+                if getattr(self,'auto_source',None) and not external and db.execute(
+                        "SELECT 1 FROM discard_upgrades WHERE original=?",(digest,)).fetchone():
+                    db.execute("INSERT OR IGNORE INTO auto_review VALUES(?,?,?,'checking',CURRENT_TIMESTAMP)",
+                               (digest,key,self.auto_source))
+                    db.execute("UPDATE auto_review SET decision='checking' WHERE digest=?",(digest,))
+                elif getattr(self,'auto_source',None) and not external and not db.execute(
                         "SELECT 1 FROM media WHERE digest=? AND status IN ('complete','review_streams') LIMIT 1",(digest,)).fetchone():
                     decision='pending' if extension in ('.mp4','.webm','.mov','.mkv','.m4v','.avi','.wmv','.ts') else 'checking'
                     db.execute("INSERT OR IGNORE INTO auto_review VALUES(?,?,?,?,CURRENT_TIMESTAMP)",

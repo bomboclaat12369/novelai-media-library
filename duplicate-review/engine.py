@@ -27,7 +27,7 @@ import crop_match
 import same_photo
 from search_index import SearchIndexes
 
-VERSION = '2.0.115'
+VERSION = '2.0.116'
 ALGORITHM = 1
 QUARANTINE = '_Duplicate_Review_Quarantine'
 EXTENSIONS = {'.jpg', '.jpeg', '.jpe', '.jfif', '.png', '.webp', '.bmp', '.tif', '.tiff', '.avif', '.gif'}
@@ -284,6 +284,7 @@ class Engine:
                 CREATE TABLE IF NOT EXISTS download_version_choices(pair TEXT PRIMARY KEY, collection TEXT, evidence TEXT);
                 CREATE INDEX IF NOT EXISTS version_first ON download_version_choices(collection,json_extract(evidence,'$.files[0].sha'));
                 CREATE INDEX IF NOT EXISTS version_second ON download_version_choices(collection,json_extract(evidence,'$.files[1].sha'));
+                CREATE TABLE IF NOT EXISTS exact_cleanup(id TEXT PRIMARY KEY,previous TEXT,original TEXT,removed TEXT,survivor TEXT,survivor_id TEXT);
                 CREATE TABLE IF NOT EXISTS keeps(path TEXT, sha TEXT, PRIMARY KEY(path,sha));
                 CREATE TABLE IF NOT EXISTS library_cleanups(operation TEXT PRIMARY KEY, payload TEXT, state TEXT, created REAL);
                 CREATE TABLE IF NOT EXISTS replacements(operation TEXT PRIMARY KEY, payload TEXT, state TEXT, created REAL);
@@ -1055,6 +1056,9 @@ class Engine:
 
     def _restore(self, db, row):
         src, dst = Path(row['src']), Path(row['dst'])
+        cleanup = db.execute('SELECT original,survivor_id FROM exact_cleanup WHERE id=?',(row['id'],)).fetchone()
+        if cleanup:
+            src = Path(cleanup['original'])
         if src.exists() or src.is_symlink():
             raise ValueError('Cannot restore: the original path is occupied. Move that file elsewhere first. Nothing was overwritten.')
         exact = not row['dst'] and row['keeper_sha'] == row['sha'] and row['keeper_path']
@@ -1069,7 +1073,14 @@ class Engine:
         # Windows rename fails if destination exists. POSIX use atomic hard-link + unlink.
         try:
             if exact:
-                restore_exact(src, Path(row['keeper_path']), row['sha'])
+                survivor = Path(row['keeper_path'])
+                if cleanup and cleanup['survivor_id'] and not survivor.exists():
+                    # The only surviving copy may already have been restored by Undo.
+                    other = db.execute("SELECT src FROM moves WHERE id=? AND sha=? AND state='restored'",
+                                       (cleanup['survivor_id'],row['sha'])).fetchone()
+                    if other:
+                        survivor = Path(other['src'])
+                restore_exact(src, survivor, row['sha'])
             elif os.name == 'nt':
                 dst.rename(src)
             else:

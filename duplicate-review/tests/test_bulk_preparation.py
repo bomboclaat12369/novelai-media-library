@@ -417,6 +417,28 @@ class WorkbenchChecks(unittest.TestCase):
                 self.assertEqual(w.current['inventory']['newly_verified_links'],1)
                 w.identities(w.inventory(config));self.assertEqual(verify.call_count,1)
 
+    def test_cleaned_quarantine_preserves_folder_posts_and_undo(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp)
+            incoming=root/'incoming'
+            engine=Engine(root/'state')
+            survivor=incoming/'Post 1'/'original.png'
+            create(survivor,(10,20,30))
+            old=incoming/'Post 2'/'removed.png'
+            sha=hashlib.sha256(survivor.read_bytes()).hexdigest()
+            with engine.db() as db:
+                db.execute("INSERT INTO moves(id,src,dst,sha,state,created,keeper_sha,keeper_path) VALUES ('m',?,'',?,'moved',1,?,?)",
+                           (str(old),sha,sha,str(survivor)))
+                db.execute("INSERT INTO exact_cleanup VALUES ('m','{}',?,'gone',?,NULL)",(str(old),str(survivor)))
+            config={'roots':[str(incoming)],'forum':'smg','person':'Test','character_id':''}
+            work=Workbench(engine,lambda _:FakeEncoder())
+            work.current={'config':config,'issues':[]}
+            item,=work.identities(work.inventory(config))
+            self.assertEqual(set(item['sources']),{'forum:smg:1','forum:smg:2'})
+            with engine.db() as db:
+                engine._restore(db,db.execute('SELECT * FROM moves').fetchone())
+            self.assertEqual(old.read_bytes(),survivor.read_bytes())
+
     def test_visual_alias_requires_direct_verified_relationship(self):
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp);incoming=root/'incoming';engine=Engine(root/'state')

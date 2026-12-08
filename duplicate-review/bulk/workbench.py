@@ -353,6 +353,16 @@ class Workbench:
             edges={}
             for target,keeper in old.execute("SELECT sha,keeper_sha FROM moves WHERE state='moved' AND keeper_sha IS NOT NULL"):
                 if target!=keeper:edges.setdefault(target,set()).add(keeper)
+            # Preserve source links after historical exact-copy cleanup without
+            # representing deleted files as readable Quarantine items.
+            roots=[Path(p) for p in self.current['config'].get('roots',[])]
+            for src,target,keeper in old.execute("SELECT e.original,m.sha,json_extract(e.previous,'$.keeper_sha') FROM exact_cleanup e JOIN moves m USING(id) WHERE m.state='moved'"):
+                if keeper and target!=keeper:edges.setdefault(target,set()).add(keeper)
+                if target in live_sha and any(Path(src).is_relative_to(root) for root in roots):
+                    source=source_of(src,self.current['config']['forum'],self.current['config']['person'],self.engine.source_move)
+                    source.update(quarantine=True,original_path=src,removed_exact=True)
+                    live_sha[target]['origins'].append(source)
+                    live_sha[target]['sources'].setdefault(source['key'],source)
         with self.db() as db:
             for target,keeper in db.execute('SELECT target,keeper FROM confirmed_origins'):
                 if target!=keeper:edges.setdefault(target,set()).add(keeper)

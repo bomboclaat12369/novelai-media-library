@@ -18,6 +18,7 @@ ENGINE = {
     'errors': (['path'], ['path','message'], 'analysis.failure'),
     'pairs': (['key'], ['key','kind','score','decision'], 'relationship.review'),
     'ignored': (['key'], ['key'], 'decision.ignored_pair'),
+    'exact_cleanup': (['id'], ['id','previous','original','removed','survivor','survivor_id'], 'file.exact_cleanup.v1'),
     'moves': (['id'], ['id','src','dst','sha','state','created','batch','keeper_sha','keeper_path'], 'file.move'),
     'download_version_choices': (['pair'], ['pair','collection','evidence'], 'decision.download_photo_version'),
     'verified_copies': (['key'], ['key','accepted'], 'relationship.verified_copy'),

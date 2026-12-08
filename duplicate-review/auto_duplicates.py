@@ -11,6 +11,7 @@ from pathlib import Path
 from engine import Engine, EXTENSIONS, QUARANTINE, canonical, delete_exact, inside, linked, restore_exact, stat_key
 from download_queue import verified_file
 import tracking
+import discard_matches
 
 review_lock=threading.RLock()
 
@@ -19,11 +20,13 @@ def install(db):
     legacy=not db.execute("SELECT 1 FROM sqlite_schema WHERE name='auto_pairs'").fetchone()
     db.execute("""CREATE TABLE IF NOT EXISTS auto_pairs(
         id TEXT PRIMARY KEY,a TEXT,b TEXT,evidence TEXT,decision TEXT,chosen TEXT)""")
+    db.execute("CREATE TABLE IF NOT EXISTS discard_upgrades(original TEXT PRIMARY KEY,preferred TEXT UNIQUE,evidence TEXT)")
     db.execute("CREATE TABLE IF NOT EXISTS auto_keeps(digest TEXT PRIMARY KEY)")
     db.execute("""CREATE TABLE IF NOT EXISTS auto_actions(
         seq INTEGER PRIMARY KEY,action TEXT UNIQUE,created REAL,label TEXT,state TEXT,payload TEXT)""")
     db.execute("CREATE TABLE IF NOT EXISTS auto_quarantine(digest TEXT PRIMARY KEY,action TEXT,filename TEXT)")
     tracking.journal().install(db,{
+        'discard_upgrades':(['original'],['original','preferred','evidence'],'download.discard_upgrade.v1'),
         'auto_actions':(['action'],['action','created','label','state','payload'],'download.duplicate_action.v1'),
         'auto_keeps':(['digest'],['digest'],'download.keep.v1'),
         'auto_quarantine':(['digest'],['digest','action','filename'],'download.quarantine.v1'),
@@ -83,6 +86,8 @@ def scan(queue,current,main,progress,paused):
     with closing(queue.connect()) as db:
         if not db.execute("SELECT 1 FROM auto_review WHERE decision='checking'").fetchone():
             return
+    with review_lock, closing(queue.connect()) as db:
+        recover(db,queue.directory,main)
     progress('Preparing duplicate check')
     files,targets=inputs(queue,current)
     if not targets:
@@ -120,11 +125,14 @@ def scan(queue,current,main,progress,paused):
             raise ValueError('A downloaded photo changed during comparison. Check the intake folder.')
         matches=[(records[a],records[b],kind,score) for a,b,kind,score in db.execute(
             'SELECT a,b,kind,score FROM pairs WHERE decision IS NULL')]
+    plans=discard_matches.plan(queue,current,main,matches,paused)
+    if paused():
+        return
     with review_lock:
-        publish(queue,targets,matches)
+        publish(queue,targets,matches,current,main,plans)
 
 
-def publish(queue,targets,matches):
+def publish(queue,targets,matches,current=None,main=None,plans=()):
     with closing(queue.connect()) as db, db:
         db.execute('BEGIN IMMEDIATE')
         decisions=dict(db.execute('SELECT digest,decision FROM auto_review'))
@@ -151,12 +159,24 @@ def publish(queue,targets,matches):
                 f['library_id']=json.loads(r['library'])['id'] if r['library'] else None
                 f['pixel']=r.get('pixel')
                 evidence['files'].append(f)
-            db.execute("""INSERT INTO auto_pairs VALUES(?,?,?,?,NULL,NULL)
-                ON CONFLICT(id) DO UPDATE SET evidence=excluded.evidence,a=excluded.a,b=excluded.b
-                WHERE auto_pairs.decision IS NULL""",(key,a['sha'],b['sha'],json.dumps(evidence)))
+            if db.execute("SELECT 1 FROM auto_pairs WHERE id=? AND decision='discard_upgrade'",(key,)).fetchone():
+                key=hashlib.sha256(('repost:'+key).encode()).hexdigest()
+            db.execute("INSERT OR IGNORE INTO auto_pairs VALUES(?,?,?,?,NULL,NULL)",
+                       (key,a['sha'],b['sha'],json.dumps(evidence)))
+            db.execute("UPDATE auto_pairs SET evidence=?,a=?,b=? WHERE id=? AND decision IS NULL AND evidence!=?",
+                       (json.dumps(evidence),a['sha'],b['sha'],key,json.dumps(evidence)))
         db.executemany("UPDATE auto_review SET decision='pending' WHERE digest=? AND decision='checking'",
                        ((d,) for d in targets.values()))
         release(db)
+        if plans:
+            try:
+                discard_matches.apply(queue,current,main,db,plans,
+                    lambda body:apply_action(queue,db,current,main,body))
+                release(db)
+            except Exception:
+                db.rollback()
+                recover(db,queue.directory,main)
+                raise
     # Persist the keeper and every post before removing a redundant intake file.
     for path,digest in targets.items():
         if digest in exact and path.parent==queue.directory/'files' and path.stem==digest:
@@ -446,6 +466,7 @@ def undo_action(db,directory,engine,action):
             raise ValueError('A newer review decision was preserved.')
     db.executemany("UPDATE auto_pairs SET decision=?,chosen=NULL WHERE id=?",
                    ((data.get('previous',{}).get(k),k) for k in data['pairs']))
+    discard_matches.relink_restored(db,data['pairs'])
     change_marks(db,data['marks'])
     db.execute("UPDATE auto_actions SET state='undone' WHERE action=?",(action,))
     release(db)

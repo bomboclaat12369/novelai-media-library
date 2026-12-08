@@ -42,6 +42,158 @@ class AutoScreen(unittest.TestCase):
     def pair(self,**body):
         return dup.review(self.q,self.current,self.main,body)
 
+    def discard(self,sha):
+        import sqlite3
+        with closing(sqlite3.connect(self.main.state_dir/'organizer.sqlite3')) as db, db:
+            db.execute("CREATE TABLE IF NOT EXISTS discarded(hash TEXT PRIMARY KEY,batch TEXT,data TEXT)")
+            db.execute("INSERT INTO discarded VALUES(?,'batch','{}')",(sha,))
+
+    def png(self,post,small=False):
+        data=io.BytesIO()
+        img=artwork()
+        if small:
+            img=img.resize((320,420))
+        img.save(data,'PNG')
+        receive(self.q,'photo'+str(post),post,4,'photo.png',data.getvalue())
+        return hashlib.sha256(data.getvalue()).hexdigest()
+
+    def saved_discard(self,small=False):
+        h=self.png(1001,small)
+        self.scan()
+        auto.review(self.q,dict(decision='accepted',ids=[h]))
+        self.discard(h)
+        return h
+
+    def test_discard_keeps_original_on_tie_or_lower_and_undo(self):
+        h=self.saved_discard()
+        self.assertEqual(self.png(1002),h)
+        data=io.BytesIO()
+        artwork().save(data,'JPEG',quality=100,subsampling=0)
+        receive(self.q,'photo1003',1003,4,'photo.jpg',data.getvalue())
+        tie=hashlib.sha256(data.getvalue()).hexdigest()
+        smaller=self.photo(1004,98,(320,420),1)
+        self.scan()
+        self.assertEqual(self.pair()['count'],0)
+        self.assertEqual(auto.review(self.q,{})['rows'],[])
+        self.assertTrue((self.q.directory/'files'/(h+'.png')).is_file())
+        for post in (1003,1004):
+            self.assertEqual(self.q.stored('photo'+str(post)),'quarantined')
+        catalog={}
+        attach(catalog,self.q.database,{})
+        attach_versions(catalog,self.main,self.q.directory)
+        self.assertEqual({o['post_id'] for o in catalog[h]['origins']},{'1001','1002','1003','1004'})
+        result=self.pair(view='groups')
+        self.pair(choice='undo',expected=result['undo'])
+        for d in (tie,smaller):
+            self.assertTrue((self.q.directory/'files'/(d+'.jpg')).exists())
+
+    def test_discard_upgrade_survives_rescan_and_old_post_check(self):
+        from source_navigation import photo_hashes
+        old=self.saved_discard(True)
+        new=self.png(1002)
+        self.scan()
+        self.assertFalse((self.q.directory/'files'/(old+'.png')).exists())
+        self.assertEqual(self.q.stored('photo1001'),'quarantined')
+        self.assertEqual(self.pair()['count'],0)
+        self.assertFalse(auto.review(self.q,{})['rows'])
+        catalog={}
+        attach(catalog,self.q.database,{})
+        self.assertEqual(set(catalog),{old})
+        self.assertEqual(photo_hashes(catalog[old]),{old,new})
+        self.assertEqual(catalog[old]['sha'],new)
+        self.assertEqual({o['post_id'] for o in catalog[old]['origins']},{'1001','1002'})
+        self.assertEqual(self.png(1003,True),old)
+        self.scan()
+        self.assertEqual(self.q.stored('photo1003'),'quarantined')
+        self.assertEqual(self.pair()['count'],0)
+
+    def test_discard_folder_upgrade_retains_original_location(self):
+        folder=self.root/'source'
+        folder.mkdir()
+        p=folder/'old.jpg'
+        artwork().resize((320,420)).save(p,quality=98)
+        h=hashlib.sha256(p.read_bytes()).hexdigest()
+        self.discard(h)
+        source=dict(key='forum:smg:777',kind='forum',path=str(p),post_id='777')
+        self.current=dict(config=dict(roots=[str(folder)]),source_catalog={
+            h:dict(id=h,path=str(p),sha=h,copies=[],sources={source['key']:source},origins=[source])})
+        new=self.png(1002)
+        self.scan()
+        self.assertFalse(p.exists())
+        catalog={}
+        attach(catalog,self.q.database,{})
+        self.assertEqual(catalog[h]['sha'],new)
+        self.assertIn(source,catalog[h]['origins'])
+        self.assertTrue(Path(catalog[h]['path']).is_file())
+
+    def test_real_discard_is_restorable_from_new_inventory(self):
+        from test_organizer import fixture
+        from download_posts import database
+        from organizer import Organizer
+        self.main,bulk,org,ids=fixture(self.root/'org')
+        self.current=bulk.current
+        self.q=DownloadQueue(database(self.main.state_dir,self.current).parent)
+        self.q.auto_source='https://forums.socialmediagirls.com/threads/fixture.123/'
+        auto.setup(self.q)
+        old=self.png(1001,True)
+        self.scan()
+        auto.review(self.q,dict(decision='accepted',ids=[old]))
+        org.bind(check_downloads=True)
+        org.mutate('discard',dict(job='fixture-job',revision=org.revision,ids=[old]))
+        new=self.png(1002)
+        self.scan()
+        reopened=Organizer(self.main,bulk)
+        reopened.bind()
+        self.assertIn(old,reopened.discarded)
+        self.assertEqual(reopened.catalog[old]['sha'],new)
+        self.assertEqual(reopened.original_path(old).stem,new)
+        self.assertEqual({o['post_id'] for o in reopened.catalog[old]['origins']},{'1001','1002'})
+        reopened.mutate('restore_discard',dict(job='fixture-job',revision=reopened.state()['revision'],ids=[old]))
+        self.assertNotIn(old,reopened.discarded)
+        self.assertEqual(reopened.original_path(old).stem,new)
+
+    def test_multiple_upgrades_only_remove_directly_verified_copies(self):
+        old=self.saved_discard(True)
+        from PIL import PngImagePlugin
+        winner=self.png(1002)
+        data=io.BytesIO()
+        metadata=PngImagePlugin.PngInfo()
+        metadata.add_text('comment','another copy')
+        artwork().save(data,'PNG',pnginfo=metadata)
+        receive(self.q,'photo1003',1003,4,'photo.png',data.getvalue())
+        self.scan()
+        with closing(self.q.connect()) as db:
+            new,=db.execute('SELECT preferred FROM discard_upgrades WHERE original=?',(old,)).fetchone()
+            self.assertEqual(db.execute('SELECT count(*) FROM auto_quarantine').fetchone()[0],1)
+        self.assertIn(new,{winner,hashlib.sha256(data.getvalue()).hexdigest()})
+        self.assertEqual(self.pair()['count'],0)
+        self.assertFalse((self.q.directory/'files'/(old+'.png')).exists())
+
+        summary=self.pair(view='groups')
+        undone=self.pair(choice='undo',expected=summary['undo'],view='groups')
+        self.assertEqual(len(undone['groups']),1)
+        self.assertEqual(len(undone['groups'][0]['files']),2)
+        self.assertNotIn(old,{f['sha'] for f in undone['groups'][0]['files']})
+
+    def test_discard_protected_source_is_never_deleted(self):
+        p=self.root/'protected.png'
+        artwork().resize((320,420)).save(p)
+        h=hashlib.sha256(p.read_bytes()).hexdigest()
+        self.discard(h)
+        self.current=dict(config=dict(roots=[str(self.root)]),source_catalog={
+            h:dict(id=h,path=str(p),sha=h,copies=[],sources={},origins=[],reference=True)})
+        self.png(1002)
+        self.scan()
+        self.assertTrue(p.exists())
+        self.assertEqual(self.pair()['count'],1)
+
+    def test_discard_never_auto_resolves_loose_match(self):
+        h=self.saved_discard()
+        self.photo(1002,65,(320,420),1)
+        self.scan()
+        self.assertEqual(self.pair()['count'],1)
+        self.assertTrue((self.q.directory/'files'/(h+'.png')).exists())
+
     def test_exact_and_visual_gate_preserves_reposts(self):
         first=self.photo(101)
         self.assertEqual(first,self.photo(102))

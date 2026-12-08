@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "id": "workbench-library-upgrades-2.0.115-checks",
+  "id": "workbench-discarded-copies-2.0.116",
   "components": [
     "workbench"
   ],
   "publish": true,
-  "workbench_notes": "Visual cleanup keeps the highest-resolution verified copy. Review a higher-resolution Library match side by side before choosing to replace it or keep both. Regular and Auto-download review preserve Undo and only delete verified identical bytes."
+  "workbench_notes": "Auto-download recognizes discarded photos. Verified equal or smaller visual copies go to Quarantine. A verified larger version stays discarded with its original paths and post history. Exact extras and uncertain matches keep their existing safeguards."
 }
