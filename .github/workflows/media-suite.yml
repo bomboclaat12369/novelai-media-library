@@ -43,12 +43,12 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           dotnet build media-suite/tests/browser/BrowserSmoke.csproj -c Release
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          dotnet run --no-build --project media-suite/tests/browser/BrowserSmoke.csproj -c Release -- --writing-checks
+          dotnet run --no-build --project media-suite/tests/browser/BrowserSmoke.csproj -c Release -- --check-mode-isolation
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           dotnet publish media-suite/MediaSuite.csproj -c Release -r win-x64 --self-contained true
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python media-suite/package.py
-      - name: Test automatic updates, two Edge profiles and the five real modes
+      - name: Test automatic updates, two Edge profiles and the four real modes
         shell: pwsh
         run: |
           $archive = (Get-Item media-suite/artifacts/Media-Suite-*.zip).FullName

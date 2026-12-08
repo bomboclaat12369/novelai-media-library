@@ -10,7 +10,6 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from playwright.sync_api import expect, sync_playwright
-from writing_ui import verify_writing
 
 
 @contextmanager
@@ -48,6 +47,10 @@ def until(frame, expression, arg=None):
 
 def verify(page, address, root):
     page.set_default_timeout(120_000)
+    # The fixture remembers the retired mode. Startup must fall back to Library without contacting Writing.
+    writing_requests = []
+    page.on("request", lambda r: writing_requests.append(r.url)
+            if "writing" in urlsplit(r.url).path.lower() or urlsplit(r.url).hostname == "novelai.net" else None)
     page.goto(address)
     toggle = page.get_by_role("button", name="Mode", exact=True)
     picker = page.get_by_role("dialog", name="Choose a mode")
@@ -87,6 +90,7 @@ def verify(page, address, root):
         print("Opened", label, "at full tab size", flush=True)
         return frame_tag.element_handle().content_frame()
 
+    expect(page.locator('iframe[name="suite-Library"]')).to_be_visible(timeout=120_000)
     library = section("Library", "Media Library")
     select = library.locator("#characterSelect")
     select.locator("option").filter(has_text="Suite QA Patricia").wait_for(state="attached")
@@ -112,7 +116,7 @@ def verify(page, address, root):
     corner = bottom_right()
     toggle.click()
     modes = picker.get_by_role("navigation", name="Suite modes").get_by_role("button")
-    expect(modes).to_have_text(["Media Library", "Battles", "Workbench", "NovelAI Writing", "After Hours"])
+    expect(modes).to_have_text(["Media Library", "Battles", "Workbench", "After Hours"])
     expect(picker.locator('[aria-current="page"]')).to_have_text("Media Library")
     expect(picker.get_by_role("button", name="Media Library")).to_be_focused()
     box = picker.bounding_box()
@@ -129,7 +133,7 @@ def verify(page, address, root):
     full_viewport(library_frame)
 
     toggle.click()
-    picker.get_by_role("button", name="Locations…").click()
+    picker.get_by_role("button", name="Locationsâ€¦").click()
     locations = page.get_by_role("dialog", name="Suite locations")
     locations.wait_for(state="visible")
     actual_library = Path(locations.locator("#libraryFolder").input_value())
@@ -144,14 +148,20 @@ def verify(page, address, root):
     assert page.request.get(address + "api/session").status == 403
     assert page.request.get(address, headers={"Host": "example.org"}).status == 403
 
-    verify_writing(page, address, root, section)
+    assert not writing_requests
+    assert not (root / "Suite profile/writing").exists()
+    assert page.request.get(address + "writing").status == 404
+    session = page.request.get(address + "api/session", headers={"X-Suite-Request": "session"}).json()
+    headers = {"Origin": address.rstrip("/"), "X-Suite-Request": session["token"]}
+    for path in ("open/Writing", "select/Writing", "writing/connection", "writing/web-setup", "writing/generate"):
+        assert page.request.post(address + "api/" + path, headers=headers, data={}).status == 404, path
     bench = section("Workbench", "Workbench", keys=("Home", "ArrowDown", "ArrowDown"))
     expect(bench.locator("#programUpdate")).to_be_hidden()
     toggle.click()
-    picker.get_by_role("button", name="Updates…").click()
+    picker.get_by_role("button", name="Updatesâ€¦").click()
     updates = page.get_by_role("dialog", name="Suite updates")
     expect(updates.locator("dt")).to_have_text(["Media Suite", "Media Library and Battles", "Workbench", "After Hours"])
-    updates.get_by_text("Update ready · 2.0.1").wait_for()
+    updates.get_by_text("Update ready Â· 2.0.1").wait_for()
     expect(updates.get_by_role("button", name="Update Media Suite")).to_be_enabled()
     updates.get_by_role("button", name="Close", exact=True).click()
     direct = page.context.new_page()
@@ -284,7 +294,7 @@ if __name__ == "__main__":
                         page.locator("#mode-toggle").click()
                         page.locator("#updates").click()
                         page.get_by_role("button", name="Update Media Suite").click()
-                        page.locator("#update-list").get_by_text("Installed · 2.0.1").wait_for()
+                        page.locator("#update-list").get_by_text("Installed Â· 2.0.1").wait_for()
                         until(page, "tabPreparation === null && pages.get('Workbench').loaded")
                         updated = page.frame(name="suite-Workbench")
                         until(updated, "typeof sessionReady !== 'undefined' && sessionReady")

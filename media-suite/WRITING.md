@@ -1,4 +1,6 @@
-# NovelAI Writing
+# NovelAI Writing (archived)
+
+This feature is retired as of Suite 1.9.4. The following notes describe older builds. Keep the source and saved drafts for possible future work. Any future connection requires new authorization.
 
 Open **Mode → NovelAI Writing** and type directly in the manuscript. The editor saves on this PC. The story scrolls continuously. It opens at the end on first use and remembers your place in this browser. Use **Ctrl+Home** and **Ctrl+End** in the prose or **Beginning** and **End of story** in the top-left menu. From that menu choose **Reading mode** or open **Manuscript** for TXT import and export. Import retains the original bytes and the previous working copy. **Switch to previous working copy** reopens it.
 

@@ -170,7 +170,7 @@ Handler = SuiteTestHandler
             f"    if url.endswith('/main/release-duplicate-review.json'): return io.BytesIO(Path({str(root/'fixture-workbench-feed.json')!r}).read_bytes())\n"
             "    return _original(req, *args, **kwargs)\nurllib.request.urlopen = _fixture\n", encoding="utf-8")
     (root / "suite-qa.json").write_text(json.dumps({"LibraryFolder": str(media), "CompanionFolder": str(companion),
-        "WorkbenchFolder": str(bench), "GameFolder": str(game), "LastSection": "Library"}))
+        "WorkbenchFolder": str(bench), "GameFolder": str(game), "LastSection": "Writing"}))
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)

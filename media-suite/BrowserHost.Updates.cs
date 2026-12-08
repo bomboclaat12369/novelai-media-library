@@ -127,11 +127,6 @@ internal sealed partial class BrowserHost
                     if ((launcherOnly || (tabs.ContainsKey(initiator) && readyTabs.Contains(initiator))) && tabs.Keys.All(readyTabs.Contains)
                         && activeRequests == tabs.Values.Sum() && maintenance == null)
                     {
-                        if (writing.AwaitingWebsite)
-                        {
-                            SetUpdate(update with {phase="deferred",message="Waiting for the pending NovelAI response. The launcher update is staged."});
-                            return;
-                        }
                         maintenance = exclusive = NewSignal();
                         SetUpdate(update with {phase = "applying", message = "Applying verified updates…"});
                         break;

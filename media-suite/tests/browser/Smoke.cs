@@ -10,41 +10,20 @@ using System.Threading;
 using System.Threading.Tasks;
 using NovelAI.MediaSuite;
 
-if (args[0] == "--writing-checks") { await WritingChecks.Run(); return; }
-if(args[0]=="--website-host")
+if (args[0] == "--check-mode-isolation")
 {
-    var rootPath=Path.GetFullPath(args[1]);
-    if(!Directory.Exists(rootPath) || Directory.GetFileSystemEntries(rootPath).Length!=0)throw new Exception("Empty fixture folder required.");
-    var cursorProfile=Path.Combine(rootPath,"Website");
-    var testStore=new WritingStore(cursorProfile);
-    testStore.Change("synthetic-cursor",s=>{
-        s.Title="Railway · cursor check";
-        s.Pages[0].Text=testStore.PutText("The night train stopped at platform four. Mara opened the envelope.\nThe clock above the ticket office struck twelve.");
-        return true;
-    });
-    var pref=new Preferences {LastSection="Writing"};
-    // A short delivery window makes late receipts reproducible without waiting two minutes.
-    var fixtureServices=new Services(pref,rootPath);
-    using var app=new BrowserHost(pref,cursorProfile,fixtureServices,new WritingDesk(cursorProfile,WritingChecks.Provider(),TimeSpan.FromSeconds(4)));
-    using var offline=new HttpClient(new NoGameRelease());
-    app.CheckLauncher=()=>Task.FromResult("Update ready");
-    app.FindLauncher=()=>"isolated-launcher";
-    app.ReplaceLauncher=path=>File.WriteAllText(Path.Combine(rootPath,"handoff"),path);
-    app.Updates=new ApplicationUpdates(pref,fixtureServices,offline,new GameUpdates(cursorProfile,offline),
-        app.CheckLauncher,app.WhileIdle,CancellationToken.None);
-    await app.StartAsync();Console.WriteLine(app.Address.AbsoluteUri);await Task.Delay(TimeSpan.FromHours(3));return;
-}
-
-if (args[0] == "--verify-writing-seed") { await WritingChecks.VerifySeed(args[1],args[2]); return; }
-if (args[0] == "--writing-host")
-{
-    var scratch = Path.GetFullPath(args[1]);
-    if (!Directory.Exists(scratch) || Directory.GetFileSystemEntries(scratch).Length != 0) throw new Exception("An empty fixture directory is required.");
-    var isolated = Path.Combine(scratch,"Suite profile");
-    WritingChecks.Seed(isolated);
-    var pref = new Preferences {LastSection="Writing"};
-    using var fixtureHost = new BrowserHost(pref,isolated,new Services(pref,scratch),new WritingDesk(isolated,WritingChecks.Provider()));
-    await fixtureHost.StartAsync(); Console.WriteLine(fixtureHost.Address.AbsoluteUri); Console.ReadLine(); return;
+    var suite = typeof(BrowserHost).Assembly;
+    if (string.Join(",", Enum.GetNames<Section>()) != "Library,Battles,Workbench,AfterHours")
+        throw new Exception("Unexpected Suite mode.");
+    foreach (var type in suite.GetTypes())
+        if (type.Name.StartsWith("Writing") || type.Name.StartsWith("Website") ||
+            type.Name.StartsWith("NovelAIWriting") || type.Name.StartsWith("Xialong"))
+            throw new Exception("Unexpected Writing type " + type.Name);
+    foreach (var name in suite.GetManifestResourceNames())
+        if (name.StartsWith("website/") || name.StartsWith("browser/writing") || name.StartsWith("glm46"))
+            throw new Exception("Unexpected Writing asset " + name);
+    Console.WriteLine("Four modes, no Writing provider or website connection.");
+    return;
 }
 var root = Path.GetFullPath(args[0]);
 if (!File.Exists(Path.Combine(root, "Original game save.sqlite3"))) throw new Exception("A disposable suite fixture is required.");
@@ -78,8 +57,7 @@ var services = new Services(settings, state, start: info => {
 }, libraryPage: new Uri($"http://127.0.0.1:{ports[0]}/library/"), gamePage: new Uri($"http://127.0.0.1:{ports[1]}/game/"));
 try
 {
-    WritingChecks.Seed(profile);
-    using var host = new BrowserHost(settings, profile, services, new WritingDesk(profile, WritingChecks.Provider()));
+    using var host = new BrowserHost(settings, profile, services);
     using var localApps = new HttpClient(new HttpClientHandler {UseProxy=false,AllowAutoRedirect=false});
     services.CompanionUpdates = new CompanionUpdates(profile,localApps);
     using var gameFeed = new HttpClient(new NoGameRelease());

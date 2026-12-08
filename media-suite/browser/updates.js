@@ -87,7 +87,7 @@ async function prepareTab(state) {
     await remember;
     const replies = await Promise.allSettled(Array.from(pages, async ([id, page]) => {
       const plan = state.plan;
-      const relevant = plan.launcher || (id === 'Writing' ? false : id === 'Workbench' ? plan.workbench || plan.companion
+      const relevant = plan.launcher || (id === 'Workbench' ? plan.workbench || plan.companion
         : id === 'AfterHours' ? plan.game : plan.companion || plan.libraryVersion);
       if (!relevant) return;
       if (page.busy || (page.frame && !page.loaded)) throw Error(page.button.textContent + ' is still opening. Try the update again in a moment.');

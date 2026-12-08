@@ -56,14 +56,11 @@ internal sealed partial class BrowserHost : IDisposable
     internal Uri Address { get; private set; }
     private volatile bool ready;
 
-    internal BrowserHost(Preferences settings, string folder, Services services, WritingDesk writing = null)
+    internal BrowserHost(Preferences settings, string folder, Services services)
     {
         this.settings = settings; this.folder = folder; this.services = services;
-        this.writing = writing ?? new WritingDesk(folder);
-        this.writing.WakeTabs = () => { lock (requestLock) Pulse(); };
     }
 
-    private readonly WritingDesk writing;
 
     internal async Task StartAsync(bool keepAddresses = false)
     {
@@ -152,16 +149,6 @@ internal sealed partial class BrowserHost : IDisposable
             switch (path)
             {
                 case "/": await Asset(context, "index.html", "text/html; charset=utf-8"); return;
-                case "/writing":
-                    res.Headers["Content-Security-Policy"] = "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'none'";
-                    await Asset(context, "writing.html", "text/html; charset=utf-8"); return;
-                case "/writing.js": await Asset(context, "writing.js", "text/javascript; charset=utf-8"); return;
-                case "/writing-editor.js": await Asset(context, "writing-editor.js", "text/javascript; charset=utf-8"); return;
-                case "/writing.css": await Asset(context, "writing.css", "text/css; charset=utf-8"); return;
-                case "/eczar.woff2": case "/source-sans-pro-400.woff2": case "/source-sans-pro-600.woff2": case "/source-sans-pro-700.woff2":
-                    await Asset(context, path[1..], "font/woff2"); return;
-                case "/eczar-LICENSE.txt": case "/source-sans-pro-LICENSE.txt":
-                    await Asset(context, path[1..], "text/plain; charset=utf-8"); return;
                 case "/suite.js": await Asset(context, "suite.js", "text/javascript; charset=utf-8"); return;
                 case "/updates.js": await Asset(context, "updates.js", "text/javascript; charset=utf-8"); return;
                 case "/suite.css": await Asset(context, "suite.css", "text/css; charset=utf-8"); return;
@@ -201,30 +188,6 @@ internal sealed partial class BrowserHost : IDisposable
             await res.WriteAsJsonAsync(new {run.id,run.phase,run.message});
             return;
         }
-        if(path is "/api/writing/web-setup" or "/api/writing/web-files")
-        {
-            try
-            {
-                if(req.ContentLength is null or > 2048)throw new ArgumentException("Check the working copy link.");
-                var input=await req.ReadFromJsonAsync<WritingInput>();
-                await res.WriteAsJsonAsync(path=="/api/writing/web-files"
-                    ?writing.InstalledWebsite(folder,Address):writing.PrepareWebsite(folder,Address,input?.Text));
-            }
-            catch(Exception e)
-            {
-                res.StatusCode=400;
-                await res.WriteAsJsonAsync(new {error=e is ArgumentException or WritingConflict ? e.Message : "Could not prepare the private Edge files."});
-            }
-            return;
-        }
-        if (path.StartsWith("/api/writing/", StringComparison.Ordinal))
-        {
-            string action=path["/api/writing/".Length..];
-            await writing.Handle(context, action);
-            if (res.StatusCode==200 && action is "plan" or "generate" or "deliver" or "web-result" or "web-cancel" or "web-fail")
-                writing.WakeTabs();
-            return;
-        }
         if (req.ContentLength.GetValueOrDefault() > 32768 || req.Headers.ContainsKey("Transfer-Encoding"))
         { res.StatusCode = 413; return; }
         try
@@ -252,8 +215,6 @@ internal sealed partial class BrowserHost : IDisposable
                 }
                 if (parts[1] == "open")
                 {
-                    if (section == Section.Writing)
-                    { await res.WriteAsJsonAsync(new {url = new Uri(Address, "/writing").AbsoluteUri}); return; }
                     int revision;
                     lock (preferencesLock) revision = locationRevision;
                     if (section == Section.AfterHours && string.IsNullOrEmpty(services.ActiveLibrary)) _ = WarmLibrary();
