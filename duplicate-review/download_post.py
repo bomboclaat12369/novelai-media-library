@@ -446,6 +446,11 @@ def run_post(queue, url, archived, cookies, max_items=50, *, thread=None, should
                 metadata = {**meta, "category":extr.category, "subcategory":extr.subcategory}
                 key = extr.category + formatter.parse(extr.archive_fmt).format_map(metadata)
                 ext = str(metadata.get("extension") or "").lower()
+                if getattr(queue,'photos_only',False) and not photo_filename('file.'+ext):
+                    with closing(queue.connect()) as db, db:
+                        db.execute("INSERT OR IGNORE INTO auto_deferred VALUES(?,?)",(entry_url,post_id))
+                    outcomes.append({"key":key,"position":position,"status":"filtered"})
+                    continue
                 if extr.category in LINKED_CATEGORIES and ext and not (
                     photo_filename("file."+ext) or ext in {"mp4","m4v","mov","mkv","webm","avi","mpeg","mpg","wmv","ts"}
                 ):
@@ -610,6 +615,7 @@ if __name__ == "__main__":
     parser.add_argument("--state", type=Path, required=True)
     parser.add_argument("--collection")
     parser.add_argument("--thread-token", type=lambda value: uuid.UUID(value).hex)
+    parser.add_argument("--auto-mode",choices=('photos','both'))
     parser.add_argument("--archive", type=Path, action="append", default=[])
     parser.add_argument("--preview-stdin", action="store_true")
     parser.add_argument("--cookies", type=Path, required=True)
@@ -631,6 +637,9 @@ if __name__ == "__main__":
             configure_gallery_logging()
             marker = args.state / ("pause-" + args.thread_token)
             index = ThreadIndex(queue, args.post)
+            if args.auto_mode:
+                queue.auto_source=index.url
+                queue.photos_only=args.auto_mode=='photos'
             pacing = ImagePondPacing(queue.directory)
             def process(post, link=None):
                 return run_post(queue, f"https://forums.socialmediagirls.com/posts/{post}/", keys,
@@ -640,7 +649,8 @@ if __name__ == "__main__":
                 lambda url, page: fetch_page(url, page, args.cookies),
                 process, marker.exists, transfer=process, pacing=pacing,
                 resolve_local=lambda db,post,link: local_file_link(queue,db,post,link,keys,index.url))
-            marker.unlink(missing_ok=True)
+            if not args.auto_mode:
+                marker.unlink(missing_ok=True)
             if phase == "source_error":
                 raise SystemExit(1)
         else:

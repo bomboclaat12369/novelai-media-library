@@ -140,7 +140,10 @@ def attach(catalog, database, legacy_stamps):
             LEFT JOIN source_details s USING(post_url,link_position,child_position,media_key)
             WHERE m.status IN ('complete','located') ORDER BY o.rowid""")
         touched = set()
+        withheld = {r[0] for r in db.execute("SELECT digest FROM auto_review WHERE decision!='accepted'")} if 'auto_review' in tables else set()
         for key,status,digest,size,filename,post,url,date,pos,child,source,name,entry in rows:
+            if digest in withheld:
+                continue
             user = account(entry)
             if user:
                 if not re.fullmatch(r'[A-Za-z0-9_-]{5,32}',str(post)) or url!='https://www.instagram.com/p/'+str(post)+'/':
@@ -219,7 +222,17 @@ def attach(catalog, database, legacy_stamps):
                 touched.add(ident)
             sid = 'instagram:'+user+':'+str(post) if user else 'forum:smg:'+str(post)
             label = ((str(date)+' · ') if date else '')+user+' / '+str(post) if user else ((str(date)+' - ') if date else '')+'Post '+str(post)
-            origin = {'kind':'instagram' if user else 'forum','key':sid,'label':label,
+            kind='instagram' if user else 'forum'
+            if entry and entry.startswith('https://www.twpornstars.com/'):
+                kind,sid='gallery','twpornstars:'+str(post)
+                label=f'TWPornstars / {post}'
+            if entry and entry.startswith('https://x.com/'):
+                kind,sid='twitter','twitter:'+str(post)
+                label=f"{date or ''} · X / {post}"
+            elif entry and entry.startswith('https://www.famousboard.com/'):
+                sid='forum:famousboard:'+str(post)
+                label=f"{date or ''} · FamousBoard / {post}"
+            origin = {'kind':kind,'key':sid,'label':label,
                 'post_id':str(post),'post_date':date,'post_url':url,'source_url':source,'entry_url':entry,
                 'media_key':key,'position':[pos,*json.loads(child)],'original_name':name,
                 'path':item['path'],'quarantine':False}

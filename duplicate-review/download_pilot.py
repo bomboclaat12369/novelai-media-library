@@ -72,6 +72,7 @@ class DownloadPilot:
         return result
 
     def status(self, collection):
+        import auto_download
         with self.lock:
             running = self.active == collection
             token = self.token if running else None
@@ -117,7 +118,11 @@ class DownloadPilot:
             if saved_token == token and (database.parent / ("pause-"+token)).exists():
                 thread["phase"] = "pausing"
         location = database.parent / "files"
-        return {"running":running, "can_pause":bool(token), "threads":threads, "message":message, "attempts":attempts,"held_videos":held_videos,"intake_counts":intake_counts,
+        auto = auto_download.status(database.parent)
+        batch = auto.get('batch')
+        if batch and batch['running'] and batch['token'] != token:
+            batch.update(running=False,error='Interrupted. Run again to check remaining items.')
+        return {"auto":auto,"running":running, "can_pause":bool(token), "threads":threads, "message":message, "attempts":attempts,"held_videos":held_videos,"intake_counts":intake_counts,
                 "imagepond_wait":ImagePondPacing(database.parent).remaining(),
                 "excluded_count":excluded_count,"intake_folder":str(location) if location.is_dir() else None}
 

@@ -65,6 +65,7 @@ def make_server(engine, port=0, token=None):
     from download_pilot import DownloadPilot
     from source_relocation import installation
     downloads = DownloadPilot(engine.state_dir)
+    import auto_download
     import archive_post_review
     import download_source_preview as source_preview
     import download_stream_review as stream_review
@@ -255,10 +256,14 @@ def make_server(engine, port=0, token=None):
                     return self.send(200,video_matches.preview(organizer,query),'image/jpeg')
                 if url.path == '/api/organizer/missing-status':
                     return self.send(200,organizer.file_finder().status(params.get('id',[None])[0],params.get('offset',[0])[0],params.get('limit',[100])[0]))
-                if url.path in ('/api/organizer/video-file','/api/organizer/original','/api/organizer/library-image','/api/organizer/held-video','/api/organizer/legacy-video'):
+                if url.path in ('/api/organizer/video-file','/api/organizer/original','/api/organizer/library-image','/api/organizer/held-video','/api/organizer/legacy-video','/api/organizer/auto-file'):
                     path=organizer.original_path(params.get('id',[''])[0],params.get('job',[None])[0],params.get('scope',[None])[0]) if url.path.endswith('/original') else getattr(organizer,'video_files',{}).get(params.get('id',[''])[0])
                     if url.path.endswith('/library-image'):
                         with image_slots:path=organizer.library_image_path(params.get('owner',[''])[0],params.get('id',[''])[0],int(params.get('size',[0])[0]))
+                    if url.path.endswith('/auto-file'):
+                        directory = stream_directory(params['job'][0])
+                        with source_preview.readonly(directory/'downloads.sqlite3') as db:
+                            path = auto_download.preview_path(directory,db,params['id'][0])
                     if url.path.endswith('/held-video'):
                         directory = stream_directory(params['job'][0])
                         with source_preview.readonly(directory/'downloads.sqlite3') as db:
@@ -450,6 +455,7 @@ def make_server(engine, port=0, token=None):
                                 link_results(view,latest['token'],picked)
                         return self.send(200,view.report)
                 if path in ('/api/organizer/download-test', '/api/organizer/download-status','/api/organizer/download-failures',
+                            '/api/organizer/auto-save','/api/organizer/auto-start','/api/organizer/auto-review',
                             '/api/organizer/download-thread','/api/organizer/download-pause',
                             '/api/organizer/source-preview-start','/api/organizer/source-preview-report','/api/organizer/source-preview-stop'):
                     with bulk.lock:
@@ -458,6 +464,17 @@ def make_server(engine, port=0, token=None):
                             raise ValueError('Reopen Downloads for the current collection.')
                         roots = tuple(current['config']['roots'])
                         collection = str(current.get('collection_id') or current['id'])
+                    if path.endswith('/auto-start'):
+                        return self.send(200,auto_download.start(downloads,current,collection,body))
+                    if path.endswith('/auto-save'):
+                        with downloads.lock:
+                            if downloads.active==collection:
+                                raise ValueError('Pause downloads before changing sources.')
+                            auto_download.save(DownloadQueue(downloads.directory(collection),collection),body.get('url'),
+                                               body.get('archives',[]),body.get('remove') is True)
+                        return self.send(200,downloads.status(collection))
+                    if path.endswith('/auto-review'):
+                        return self.send(200,auto_download.review(DownloadQueue(downloads.directory(collection),collection),body))
                     if path.endswith('/download-failures'):
                         from download_failures import failure_history
                         return self.send(200,failure_history(downloads.directory(collection),body.get('group','attention'),

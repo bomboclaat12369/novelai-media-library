@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "id": "workbench-video-outfit-matches-2.0.107",
+  "id": "workbench-auto-download-sources-2.0.108",
   "components": [
     "workbench"
   ],
   "publish": true,
-  "workbench_notes": "Video matching defaults to Media Library. Outfits and color tags guide a wider shortlist across poses and scenes. Browse every compared Set or select individual photos to create a new Set with the video. All matches require approval."
+  "workbench_notes": "Save Instagram, X, FamousBoard (ImageTwist), TWPornstars and SocialMediaGirls links per collection. Download one or all sources with photos only or photos and videos. Follow live progress and review new files before moving them to Posts. Linked gallery-dl archives protect old downloads. TWPornstars uses a separate Edge window with Playwright and may require verification."
 }

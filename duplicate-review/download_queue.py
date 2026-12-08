@@ -355,6 +355,10 @@ class DownloadQueue:
                 db.execute("INSERT OR REPLACE INTO object_sites VALUES(?,?,?)",
                            (digest, str(external) if external else None, file_stamp(external or target)))
                 status = 'review_streams' if review else 'complete'
+                if getattr(self,'auto_source',None) and not external and not db.execute(
+                        "SELECT 1 FROM media WHERE digest=? AND status IN ('complete','review_streams') LIMIT 1",(digest,)).fetchone():
+                    db.execute("INSERT OR IGNORE INTO auto_review VALUES(?,?,?,'pending',CURRENT_TIMESTAMP)",
+                               (digest,key,self.auto_source))
                 db.execute("UPDATE media SET status=?,digest=?,size=?,error=? WHERE media_key=?",
                            (status, digest, size, review, key))
                 if retained is not None:

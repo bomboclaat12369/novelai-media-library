@@ -212,6 +212,20 @@ with tempfile.TemporaryDirectory() as temp:
             download_recovery.execute(DownloadQueue(pilot.directory(collection)),Path(temp),recovery,forum=forum)
             return pilot.status(collection)
         DownloadPilot.start=fixture_download
+        if '--auto-download' in sys.argv:
+            import auto_download
+            def listing(src,*args):
+                if src['kind']=='Instagram':
+                    yield auto_download.ig.row_from('WB|example|Post_1|987654321|1|2026-01-01|mp4|','example','posts')
+                    return
+                yield dict(url=src['url']+'/status/123456',post='123456',date='2026-01-01',
+                           key='twitter123456_0_1',num=1,name='test.jpg',ext='jpg')
+            def transfer(row,path):
+                artwork(126).save(path/'test.jpg','JPEG')
+                return path/'test.jpg'
+            auto_download.listing=listing
+            auto_download.feeds.transfer=transfer
+            auto_download.validate_media=lambda path:'.jpg'
     if '--source-post' in sys.argv:
         from test_source_navigation import browser_inventory
         info=browser_inventory(bulk,org,ids)

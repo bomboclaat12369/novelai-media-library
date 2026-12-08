@@ -1,0 +1,188 @@
+"""Metadata-first readers. Never persist CDN credentials or forward a site's session to another host."""
+from datetime import date, datetime
+from html.parser import HTMLParser
+import re
+import shutil
+import subprocess
+import time
+from urllib.parse import urlsplit
+from urllib.request import build_opener, HTTPRedirectHandler, Request
+
+import download_instagram as ig
+
+FB = 'https://www.famousboard.com'
+TWIST = re.compile(r'https?://(?:www\.)?imagetwist\.com/([a-z0-9]{12})(?:/[^?#]*)?', re.I)
+PHOTOS = {'jpg','jpeg','png','gif','webp','avif','bmp','tif','tiff'}
+VIDEOS = {'mp4','mov','mkv','webm','m4v','avi'}
+
+
+def source(url):
+    if not isinstance(url,str) or not url.strip() or re.search(r'[\x00-\x20\\]',url.strip()):
+        raise ValueError('Paste a profile or thread link.')
+    url = url.strip()
+    user = ig.account(url)
+    if user:
+        return 'Instagram',ig.profile(user)
+    p = urlsplit(url)
+    if p.scheme=='https':
+        if p.netloc.lower() in ('www.twpornstars.com','twpornstars.com') and re.fullmatch(r'/[A-Za-z0-9_]{1,30}/?',p.path):
+            return 'TWPornstars','https://www.twpornstars.com'+p.path.rstrip('/')
+        if p.netloc.lower()=='forums.socialmediagirls.com':
+            from download_thread import thread_url
+            return 'SocialMediaGirls',thread_url('https://forums.socialmediagirls.com'+re.sub(r'/page-\d+/?$','/',p.path))
+        if p.netloc.lower() in ('x.com','www.x.com','twitter.com','www.twitter.com'):
+            m = re.fullmatch(r'/(\w{1,15})(?:/media)?/?',p.path,re.ASCII)
+            if m and m[1].lower() not in ('i','home','explore','search','messages','settings','intent'):
+                return 'X','https://x.com/'+m[1].lower()
+        if p.netloc.lower() in ('famousboard.com','www.famousboard.com'):
+            m = re.fullmatch(r'(/threads/\d+-[a-zA-Z0-9._-]+)(?:/page\d+)?/?',p.path)
+            if m:
+                return 'FamousBoard',FB+m[1]
+    raise ValueError('Use an Instagram, X or TWPornstars profile, or a FamousBoard or SocialMediaGirls thread.')
+
+
+def x_row(line,user):
+    fields = line.rstrip('\r\n').split('|')
+    if len(fields)!=8 or fields[0]!='WB':
+        raise ValueError('Incomplete X metadata.')
+    _,owner,post,rt,num,day,ext,cdn = fields
+    if owner.lower()!=user or rt!='0':
+        return None
+    if not re.fullmatch(r'\d{5,24}',post) or not re.fullmatch(r'[1-9]\d{0,3}',num) or ext not in PHOTOS | VIDEOS:
+        raise ValueError('Invalid X post, position or extension.')
+    return dict(post=post,date=date.fromisoformat(day).isoformat(),num=int(num),ext=ext,
+                url=f'https://x.com/{user}/status/{post}',key=f'twitter{post}_0_{num}',cdn=cdn,
+                name=f'{post}_{num}.{ext}')
+
+
+def x_feed(install,url):
+    user = url.split('/')[-1]
+    args = [str(install/'gallery-dl.exe'),'--no-input','--config-ignore','--cookies',str(install/'cookies-twitter.txt'),
+            '-o','extractor.cookies-update=false','-o','cache.file=:memory:','-o','extractor.twitter.retweets=false',
+            '-o','extractor.twitter.videos=true','--retries','0','--http-timeout','25','--print',
+            'WB|{author[name]}|{tweet_id}|{retweet_id}|{num}|{date:%Y-%m-%d}|{extension}|{_url}',url+'/media']
+    with subprocess.Popen(args,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True,encoding='utf-8') as child:
+        try:
+            for line in child.stdout:
+                if line.strip() and (row:=x_row(line,user)):
+                    yield row
+            if child.wait():
+                raise ValueError('X listing stopped. Check the saved X session.')
+        finally:
+            if child.poll() is None:
+                child.terminate()
+
+
+class Board(HTMLParser):
+    """Read post bodies, excluding quotes, signatures, menus, avatars and metadata thumbnails."""
+    def __init__(self,url):
+        super().__init__()
+        self.url = url
+        self.post = self.day = None
+        self.depth = self.quote = self.position = self.count = 0
+        self.rows = []
+        self.next = self.read_date = False
+        self.unsupported = 0
+
+    def handle_starttag(self,tag,attrs):
+        attrs = dict(attrs)
+        ident = attrs.get('id') or ''
+        if tag=='li' and (m:=re.fullmatch(r'post_(\d+)',ident)):
+            self.post,self.day,self.position = m[1],None,0
+            self.depth = self.quote = 0
+            self.count += 1
+        if tag=='a' and attrs.get('rel')=='next':
+            self.next = True
+        if tag=='span' and attrs.get('class')=='date':
+            self.read_date = True
+        if tag=='div':
+            if self.depth:
+                self.depth += 1
+            elif self.post and ident=='post_message_'+self.post:
+                self.depth = 1
+        if not self.depth:
+            return
+        if tag=='blockquote' and 'postcontent' not in (attrs.get('class') or '').split():
+            self.quote += 1
+        if tag!='a' or self.quote:
+            return
+        href=(attrs.get('href') or '').strip()
+        m=TWIST.fullmatch(href.split('?')[0].split('#')[0])
+        if m:
+            self.position += 1
+            key='imagetwist'+m[1]
+            self.rows.append(dict(post=self.post,date=self.day,num=self.position,key=key,
+                url=self.url+'#post'+self.post,link='https://imagetwist.com/'+m[1],
+                name=href.split('?')[0].split('/')[-1] or key,ext='jpg'))
+        elif href.startswith(('http://','https://')) and not href.startswith(FB+'/'):
+            self.unsupported += 1
+
+    def handle_data(self,data):
+        if self.read_date:
+            self.read_date = False
+            try:
+                self.day=datetime.strptime(re.sub(r'(?<=\d)(st|nd|rd|th)\b','',data.strip().rstrip(',')),'%B %d, %Y').date().isoformat()
+            except ValueError:
+                pass
+
+    def handle_endtag(self,tag):
+        if tag=='div' and self.depth:
+            self.depth -= 1
+        if tag=='blockquote' and self.quote:
+            self.quote -= 1
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self,*args):
+        return None
+
+
+def request(url,hosts):
+    parts=urlsplit(url)
+    if parts.scheme!='https' or parts.netloc.lower() not in hosts:
+        raise ValueError('The media host did not match this source.')
+    return build_opener(NoRedirect).open(Request(url,headers={'User-Agent':'Mozilla/5.0'}),timeout=30)
+
+
+def board_page(url,page):
+    with request(url+(f'/page{page}' if page>1 else ''),{'www.famousboard.com'}) as response:
+        raw=response.read(8_000_001)
+    if len(raw)>8_000_000:
+        raise ValueError('FamousBoard page too large.')
+    parsed=Board(url)
+    parsed.feed(raw.decode('utf-8','replace'))
+    if not parsed.count:
+        raise ValueError('FamousBoard did not return a readable thread.')
+    return parsed
+
+
+class Original(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.url=None
+
+    def handle_starttag(self,tag,attrs):
+        url=dict(attrs).get('src') or ''
+        if tag=='img' and re.fullmatch(r'https://[a-z0-9]+\.imagetwist\.com/i/[^"\s]+',url):
+            self.url=url
+
+
+def transfer(row,folder):
+    if 'link' in row:
+        time.sleep(.5)
+        with request(row['link'],{'imagetwist.com'}) as response:
+            page=Original()
+            page.feed(response.read(2_000_000).decode('utf-8','replace'))
+        if not page.url or row['key'][10:] not in urlsplit(page.url).path:
+            raise ValueError('ImageTwist did not return the requested original.')
+        url=page.url
+        hosts={urlsplit(url).netloc}
+    else:
+        url=row['video_page']() if 'video_page' in row else row['cdn']
+        hosts={'pbs.twimg.com','video.twimg.com'}
+    dest=folder/('media.'+row['ext'])
+    with request(url,hosts) as response, dest.open('xb') as out:
+        shutil.copyfileobj(response,out)
+        if response.headers.get('Content-Length') and int(response.headers['Content-Length'])!=out.tell():
+            raise ValueError('Incomplete transfer.')
+    return dest
