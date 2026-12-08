@@ -20,12 +20,21 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES + '/pl
     await page.getByRole('button',{name:'Downloads…',exact:true}).click();
     await page.getByLabel('Auto-download link').fill('https://x.com/Example/media');
     await page.getByRole('button',{name:'Save source',exact:true}).click();
-    const saved=page.getByLabel('Saved sources');
-    await page.waitForFunction(()=>document.querySelector('select[aria-label="Saved sources"]')?.options.length===2);
+    const saved=page.getByRole('group',{name:'Saved sources'});
+    const x=saved.getByRole('checkbox',{name:'X · example'});
+    const instagram=saved.getByRole('checkbox',{name:'Instagram · example'});
+    await x.waitFor();
     await page.getByLabel('Auto-download link').fill('https://www.instagram.com/example/');
     await page.getByRole('button',{name:'Save source',exact:true}).click();
-    await page.waitForFunction(()=>document.querySelector('select[aria-label="Saved sources"]')?.options.length===3);
-    await saved.selectOption('https://x.com/example');
+    await instagram.waitFor();
+    await page.getByLabel('Auto-download link').fill('https://www.famousboard.com/threads/123-Third');
+    await page.getByRole('button',{name:'Save source',exact:true}).click();
+    const third=saved.getByRole('checkbox',{name:/FamousBoard/});
+    await third.waitFor();
+    const all=saved.getByRole('checkbox',{name:'All sources'});
+    await all.uncheck();
+    assert.ok(await page.getByRole('button',{name:'Download new',exact:true}).isDisabled());
+    await x.check();
     await page.getByLabel('Media to download').selectOption('both');
     await page.getByRole('button',{name:'Download new',exact:true}).click();
     await page.getByText('1 checked · 1 new',{exact:true}).waitFor();
@@ -46,7 +55,9 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES + '/pl
     await inbox.getByText(/No files pending/).waitFor();
     await inbox.getByRole('button',{name:'Close'}).click();
     await page.getByRole('button',{name:'Auto-download review (0)'}).waitFor();
-    await saved.selectOption('all');
+    await instagram.check();
+    assert.equal(await third.isChecked(),false);
+    assert.equal(await all.evaluate(c=>c.indeterminate),true);
     await page.getByLabel('Media to download').selectOption('photos');
     await page.getByRole('button',{name:'Download new',exact:true}).click();
     await page.waitForFunction(()=>document.querySelectorAll('.ad-source').length===2);
@@ -54,7 +65,10 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES + '/pl
     assert.equal(await page.locator('.ad-box .dl-metric b').nth(1).textContent(),'0');
     await page.reload();
     await page.getByRole('button',{name:'Downloads…',exact:true}).click();
-    await page.waitForFunction(()=>document.querySelector('select[aria-label="Saved sources"]')?.options.length===3);
+    await third.waitFor();
+    assert.ok(await x.isChecked() && await instagram.isChecked() && !await third.isChecked());
+    await all.check();
+    assert.ok(await third.isChecked());
     assert.deepEqual(errors,[]);
     console.log('Auto-download source persistence, one/all, repeat, preview, skip, restore, accept passed.');
   } finally {

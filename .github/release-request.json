@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "id": "workbench-auto-download-sources-2.0.108",
+  "id": "workbench-instagram-retries-2.0.109",
   "components": [
     "workbench"
   ],
   "publish": true,
-  "workbench_notes": "Save Instagram, X, FamousBoard (ImageTwist), TWPornstars and SocialMediaGirls links per collection. Download one or all sources with photos only or photos and videos. Follow live progress and review new files before moving them to Posts. Linked gallery-dl archives protect old downloads. TWPornstars uses a separate Edge window with Playwright and may require verification."
+  "workbench_notes": "Choose any combination of saved Auto-download sources with checkboxes. Instagram continues past individual post failures, retries eligible files once and reports access or rate limits."
 }

@@ -114,7 +114,7 @@ def listing(src,install,update,mode,directory,paused):
     url=src['url']
     if src['kind']=='Instagram':
         for feed in (('posts',) if mode=='photos' else ('posts','reels')):
-            src['detail']='Checking Instagram '+feed
+            src['detail']='Waiting for Instagram to list '+feed
             update()
             yield from ig.discover(install,ig.account(url),feed,None,False)
     elif src['kind']=='X':
@@ -154,18 +154,31 @@ def sync(queue,install,src,archives,mode,update,paused):
         ig.install_tables(queue)
     seen=set()
     pending=[]
-    def flush():
+    retries=[]
+    issues={}
+    def flush(retrying=False):
         if not pending or paused():
             return
         listing_detail=src['detail']
-        src['detail']=listing_detail+' · Downloading post '+pending[0]['post']
+        src['detail']=('Retrying post ' if retrying else 'Downloading post ')+pending[0]['post']
         update()
         if social:
-            try:
-                outcomes=ig.save_post(queue,install,pending,ig.transfer_post)
-            except ValueError:
-                src['failed']+=len(pending)
-                raise
+            outcomes=ig.save_post(queue,install,pending,ig.transfer_post,continue_on_error=True)
+            if retrying:
+                src['failed']-=len(pending)
+                for item in pending:
+                    issues.pop(item['key'],None)
+            failed={o['key']:o for o in outcomes if o['status']=='failed'}
+            if failed and not retrying:
+                retry=[r for r in pending if r['key'] in failed and not failed[r['key']].get('no_retry')]
+                if retry:
+                    retries.append(retry)
+            if failed:
+                from download_failures import explain
+                for key,item in failed.items():
+                    issues[key]=explain(item)[1]+' · '+pending[0]['post']
+            if issues:
+                src['issue']=next(reversed(issues.values()))
         else:
             outcomes=[]
             for row in pending:
@@ -192,12 +205,20 @@ def sync(queue,install,src,archives,mode,update,paused):
                 else:
                     src['known']+=1
         pending.clear()
+        if social:
+            for item in outcomes:
+                if item.get('stop_source'):
+                    raise ValueError(item['detail'])
+            if not src['failed']:
+                src.pop('issue',None)
         src['detail']=listing_detail
         update()
     with closing(listing(src,install,update,mode,queue.directory,paused)) as rows:
         for row in rows:
             if paused():
                 return
+            if social:
+                src['detail']='Checking Instagram '+row.get('feed','posts')
             if pending and (pending[0]['post']!=row['post'] or len(pending)>=12):
                 flush()
             if paused():
@@ -232,6 +253,12 @@ def sync(queue,install,src,archives,mode,update,paused):
             if src['checked']%10==0:
                 update()
     flush()
+    # One extra pass over failed items only. Preserve the original attempt in the journal.
+    for retry in retries:
+        if paused():
+            return
+        pending.extend(retry)
+        flush(retrying=True)
     if not seen and src['kind']!='FamousBoard':
         raise ValueError('No verified posts returned. Check the saved session.')
     src.update(phase='Finished' if not src['failed'] else 'Needs attention',
@@ -284,7 +311,14 @@ def start(pilot,current,collection,body):
         if pilot.active:
             raise ValueError('A download is already running.')
         sources=status(directory).get('sources',[])
-        selected=[s for s in sources if body.get('url') in ('all',s['url'])]
+        if 'urls' in body:
+            urls=body['urls']
+            if (not isinstance(urls,list) or not urls or not all(isinstance(u,str) for u in urls)
+                    or not set(urls).issubset({s['url'] for s in sources})):
+                raise ValueError('Choose at least one saved source from this collection.')
+            selected=[s for s in sources if s['url'] in urls]
+        else:
+            selected=[s for s in sources if body.get('url') in ('all',s['url'])]
         if not selected:
             raise ValueError('Save a source first.')
         queue=DownloadQueue(directory,collection)

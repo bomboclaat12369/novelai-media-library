@@ -9,11 +9,12 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from threading import Thread
 import uuid
 from urllib.parse import urlsplit
 
 from download_post import staged_media, stop_on_storage_error, stream_parts, validate_media
-from download_failures import failure_fields
+from download_failures import failure_fields, instagram_diagnostic
 from download_queue import DownloadQueue, single_worker
 import tracking
 
@@ -69,17 +70,29 @@ def discover(install,user,feed,cursor,limited):
     if limited:
         args.extend(['--range','1','--post-range','1'])
     args.extend(['--print','WB|{username}|{post_shortcode}|{media_id}|{num}|{post_date:%Y-%m-%d}|{extension}|{_extr._cursor}',profile(user)])
-    with subprocess.Popen(args,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True,encoding='utf-8',
+    with subprocess.Popen(args,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,encoding='utf-8',errors='replace',
                           env=dict(os.environ,PYTHONUNBUFFERED='1')) as process:
+        # Drain stderr concurrently so a long listing cannot block on a full pipe.
+        # Only keep a fixed diagnostic, never the provider's raw text.
+        issue={}
+        def read_errors():
+            for line in process.stderr:
+                diagnostic=instagram_diagnostic(line)
+                if diagnostic.get('detail') and not issue.get('stop_source'):
+                    issue.update(diagnostic)
+        reader=Thread(target=read_errors,daemon=True)
+        reader.start()
         try:
             for line in process.stdout:
                 if line.strip():
                     yield row_from(line,user,feed)
             if process.wait():
-                raise ValueError('Instagram listing stopped. Check the session or try again later.')
+                reader.join()
+                raise ValueError(issue.get('detail','Instagram listing stopped. Check the session or try again later.'))
         finally:
             if process.poll() is None:
                 process.terminate()
+            reader.join()
 
 
 def transfer_post(install,stage,rows):
@@ -89,7 +102,7 @@ def transfer_post(install,stage,rows):
     expression = (f"username.lower() == {first['user']!r} and post_shortcode == {first['post']!r} "
                   f"and int(media_id) in {tuple(ids)!r}")
     args = arguments(install)+['-D',str(stage),'-f','{media_id}_{num}.{extension}','--filter',expression,first['url']]
-    done = subprocess.run(args,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=900)
+    done = subprocess.run(args,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,timeout=900)
     done.check_returncode()
     return True
 
@@ -116,7 +129,7 @@ def register(q,row,archive):
                    tuple(row[k] for k in ('user','post','media','num','date','ext')))
 
 
-def save_post(q,install,rows,transfer,*,recover=False):
+def save_post(q,install,rows,transfer,*,recover=False,continue_on_error=False):
     if not rows:
         return
     outcomes = []
@@ -138,6 +151,8 @@ def save_post(q,install,rows,transfer,*,recover=False):
             succeeded = transfer(install,stage,pending)
         except (OSError,subprocess.SubprocessError) as error:
             stop_on_storage_error(error)
+            if isinstance(error,(FileNotFoundError,PermissionError)):
+                raise
             succeeded = False
             transfer_failure = dict(error=type(error).__name__,**failure_fields(error))
         for row in pending:
@@ -165,7 +180,7 @@ def save_post(q,install,rows,transfer,*,recover=False):
         if not any(stage.iterdir()):
             stage.rmdir()
         # Retain individually validated items even if the extractor failed on a sibling.
-        if not succeeded and all(o['status']=='failed' for o in outcomes):
+        if not continue_on_error and not succeeded and all(o['status']=='failed' for o in outcomes):
             q.record_attempt(rows[0]['url'],outcomes)
             raise ValueError('Instagram transfer stopped. Check the session before resuming.')
     q.record_attempt(rows[0]['url'],outcomes)

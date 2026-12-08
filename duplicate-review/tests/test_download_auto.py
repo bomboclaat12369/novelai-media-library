@@ -1,6 +1,6 @@
 from contextlib import closing
 from pathlib import Path
-import sys, sqlite3, tempfile, time, unittest
+import sys, sqlite3, subprocess, tempfile, time, unittest
 from unittest.mock import patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
@@ -94,6 +94,68 @@ class AutoDownloads(unittest.TestCase):
             self.assertEqual([r['phase'] for r in state['batch']['rows']],['Stopped','Finished'],state)
             self.assertEqual(state['counts']['pending'],1)
             self.assertEqual(self.run_batch()['batch']['rows'][1]['saved'],0)
+
+    def test_invalid_source_subset_rejected(self):
+        auto.save(self.q,self.profile,[])
+        for urls in ([],self.profile,[self.profile,self.url],[None]):
+            with self.assertRaisesRegex(ValueError,'saved source'):
+                auto.start(self.pilot,{},'test',dict(urls=urls,mode='photos'))
+        self.assertFalse(self.pilot.active)
+
+    def instagram_run(self,errors):
+        auto.save(self.q,self.profile,[])
+        calls=[]
+        def listing(install,user,feed,cursor,limited):
+            for i in range(4):
+                post='first' if i<3 else 'second'
+                yield ig.row_from(f'WB|example|{post}|{11111+i}|{i%3+1}|2026-01-01|jpg|',user,feed)
+        def transfer(install,path,rows):
+            calls.append([r['media'] for r in rows])
+            if rows[0]['post']=='first' and errors:
+                raise subprocess.CalledProcessError(4,['gallery-dl-instagram.exe'],stderr=errors.pop(0))
+            for r in rows:
+                (path/f"{r['media']}_{r['num']}.jpg").write_bytes(r['media'].encode())
+            return True
+        with patch.object(ig,'discover',listing),patch.object(ig,'transfer_post',transfer),patch.object(ig,'validate_media',lambda p:'.jpg'):
+            state=self.run_batch()
+        with closing(self.q.connect()) as db:
+            history=''.join(r[0] for r in db.execute('SELECT outcomes FROM attempts'))
+        self.assertNotIn('SECRET',history+str(state))
+        return state['batch']['rows'][0],calls,history
+
+    def test_failed_carousel_retried_after_other_posts(self):
+        row,calls,history=self.instagram_run([b'timeout https://private/SECRET'])
+        self.assertEqual(calls,[['11111','11112','11113'],['11114'],['11111','11112','11113']])
+        self.assertIn('timed out',history)
+        self.assertEqual((row['checked'],row['saved'],row['failed'],row['phase']),(4,4,0,'Finished'))
+        self.assertNotIn('issue',row)
+
+    def test_retry_limit(self):
+        row,calls,_=self.instagram_run([b'unknown SECRET']*3)
+        self.assertEqual(len(calls),3)
+        self.assertEqual((row['checked'],row['saved'],row['failed'],row['phase']),(4,1,3,'Needs attention'))
+
+    def test_denied_post_not_retried(self):
+        row,calls,_=self.instagram_run([b'HTTP 403 SECRET'])
+        self.assertEqual(len(calls),2)
+        self.assertIn('denied access',row['issue'])
+        self.assertEqual((row['failed'],row['saved']),(3,1))
+
+    def test_listing_error_safe_and_actionable(self):
+        with patch.object(ig.subprocess,'Popen') as popen:
+            proc=popen.return_value.__enter__.return_value
+            proc.stdout=iter([])
+            proc.stderr=iter(['login_required SECRET','unknown SECRET'])
+            proc.wait.return_value=4
+            with self.assertRaisesRegex(ValueError,'sign-in') as error:
+                list(ig.discover(Path('.'),'example','posts',None,False))
+            self.assertNotIn('SECRET',str(error.exception))
+
+    def test_rate_limit_stops_instagram(self):
+        row,calls,_=self.instagram_run([b'HTTP 429 SECRET'])
+        self.assertEqual(len(calls),1)
+        self.assertIn('rate limit',row['detail'])
+        self.assertEqual(row['phase'],'Stopped')
 
     def test_pause_stops_next_source(self):
         auto.save(self.q,self.url,[])

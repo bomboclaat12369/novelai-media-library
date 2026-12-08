@@ -9,6 +9,31 @@ import subprocess
 from urllib.parse import urlsplit
 
 
+def instagram_diagnostic(stderr):
+    """Only return fixed descriptions. Extractor messages may contain private URLs or credentials."""
+    text=(stderr.decode('utf-8','replace') if isinstance(stderr,bytes) else stderr or '').lower()
+    result={}
+    match=re.search(r'\b(?:http(?:error)?(?:/\d(?:\.\d)?)?|status(?: code)?)\s*[:= -]*([45]\d\d)\b',text)
+    if match:
+        result['http_status']=int(match[1])
+    code=result.get('http_status')
+    if code==429 or re.search(r'rate.limit|too many requests|please wait a few minutes',text):
+        result.update(detail='Instagram rate limit. Try again later.',stop_source=True)
+    elif code==401 or re.search(r'login_required|login required|log in to continue|authenticationerror|session (?:has )?expired|checkpoint_required|challenge_required',text):
+        result.update(detail='Instagram requires sign-in or verification. Check the saved session.',stop_source=True)
+    elif re.search(r'age.restrict|age.limit|age.gat|minimum age|not old enough',text):
+        result.update(detail='Instagram reported an age restriction on this post.',no_retry=True)
+    elif code==403 or re.search(r'private (?:profile|account)|authorizationerror|access denied|not authorized',text):
+        result.update(detail='Instagram denied access to this post.',no_retry=True)
+    elif code in (404,410) or re.search(r'notfounderror|post (?:is )?unavailable',text):
+        result.update(detail='Instagram reported this post unavailable.',no_retry=True)
+    elif re.search(r'timed? ?out|timeout',text):
+        result.update(detail='The Instagram request timed out.')
+    elif re.search(r'connectionerror|connection reset|name resolution',text):
+        result.update(detail='Could not connect to Instagram.')
+    return result
+
+
 def failure_fields(exc):
     fields = {}
     response = getattr(exc, 'response', None)
@@ -36,6 +61,7 @@ def failure_fields(exc):
         elif tool=='gallery-dl-instagram':
             fields['detail'] = ('The Instagram post transfer timed out.' if isinstance(exc, subprocess.TimeoutExpired)
                                 else f'The Instagram post transfer exited with code {exc.returncode} before returning this item.')
+            fields.update(instagram_diagnostic(getattr(exc,'stderr',None)))
     elif type(exc) is ValueError and str(exc) in (
         'Instagram did not return this verified media item.', 'Instagram returned a linked stream file.',
         'Existing stored file failed its checksum.', 'Media has no image or video stream.',
@@ -51,6 +77,8 @@ def explain(row):
         code = int(match[1])
     if row['status'] == 'unsupported':
         return 'unsupported', row.get('detail') or 'Workbench could not follow this source link.'
+    if row.get('host')=='instagram.com' and row.get('detail') and (row.get('stop_source') or row.get('no_retry')):
+        return ('unavailable' if code in (404,410) else 'attention'),row['detail']
     if code in (404,410):
         return 'unavailable',f'The requested URL returned HTTP {code} ('+('not found).' if code==404 else 'gone).')
     if error == 'NotFoundError':

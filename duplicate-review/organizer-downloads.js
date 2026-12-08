@@ -470,13 +470,31 @@
   const autoBox=el('section',undefined,'ad-box');
   const autoHeading=el('div',undefined,'dl-hero-head');
   const autoPhase=el('span','Auto-download','dl-phase');
-  const autoSelect=el('select'),autoMedia=el('select');
+  const autoSelect=el('div',undefined,'ad-picks'),autoMedia=el('select');
+  autoSelect.setAttribute('role','group');
   autoSelect.setAttribute('aria-label','Saved sources');
+  const allSources=el('input'),allLabel=el('label'),allText=el('span');
+  allSources.type='checkbox';allSources.setAttribute('aria-label','All sources');
+  allLabel.append(allSources,allText);
+  const sourceChecks=()=>[...autoSelect.querySelectorAll('input[data-url]')];
+  const selectedUrls=()=>sourceChecks().filter(c=>c.checked).map(c=>c.dataset.url);
+  function setChecks(save=false){
+    const boxes=sourceChecks(),chosen=selectedUrls();
+    allSources.indeterminate=chosen.length>0&&chosen.length<boxes.length;
+    allSources.checked=!!boxes.length&&chosen.length===boxes.length;
+    allText.textContent='All sources · '+chosen.length+'/'+boxes.length;
+    autoRun.disabled=allSources.disabled||!chosen.length;
+    if(save)try{localStorage.setItem('auto-source-picks-'+job,JSON.stringify(chosen))}catch{}
+  }
+  allSources.onchange=()=>{
+    for(const c of sourceChecks())c.checked=allSources.checked;
+    setChecks(true);
+  };
   autoMedia.setAttribute('aria-label','Media to download');
   autoMedia.append(new Option('Photos only','photos'),new Option('Photos and videos','both'));
   const autoAlert=el('p','','dl-note');
   autoAlert.setAttribute('role','status');
-  const autoRun=button('Download new',()=>autoAction('auto-start',{url:autoSelect.value,mode:autoMedia.value}),'primary');
+  const autoRun=button('Download new',()=>autoAction('auto-start',{urls:selectedUrls(),mode:autoMedia.value}),'primary');
   const autoPause=button('Pause',()=>autoAction('download-pause',{}));
   const autoReview=button('Auto-download review',()=>openInbox('pending'));
   const autoControls=el('div',undefined,'dl-actions');
@@ -496,8 +514,8 @@
   autoEdit.append(autoUrl,pickOld,autoAdd);
   autoSources.append(el('summary','Manage sources'),savedList,el('p','Instagram, X or TWPornstars profiles · FamousBoard (ImageTwist) or SocialMediaGirls threads','dl-caption'),autoEdit,autoPaths);
   autoHeading.append(autoPhase,autoReview);
-  autoControls.append(autoSelect,autoMedia,autoRun,autoPause);
-  autoBox.append(autoHeading,autoControls,autoSummary,autoAlert,autoSources);
+  autoControls.append(autoMedia,autoRun,autoPause);
+  autoBox.append(autoHeading,autoSelect,autoControls,autoSummary,autoAlert,autoSources);
   let autoKey,autoBusy=false,badgeTimer,autoSeq=0;
   async function autoAction(action,fields){
     if(autoBusy)return;
@@ -525,12 +543,22 @@
     if(key!==autoKey){
       const initial=autoKey===undefined;
       autoKey=key;
-      const choice=autoSelect.value;
-      autoSelect.replaceChildren(new Option('All sources ('+sources.length+')','all'));
+      let choice=selectedUrls();
+      const previous=sourceChecks().map(c=>c.dataset.url);
+      if(initial){
+        try{choice=JSON.parse(localStorage.getItem('auto-source-picks-'+job))}catch{}
+        if(!Array.isArray(choice))choice=sources.map(s=>s.url);
+      }
+      autoSelect.replaceChildren(allLabel);
+      autoSelect.hidden=!sources.length;
       savedList.replaceChildren();
       for(const s of sources){
         const label=s.kind+' · '+s.url.split('/').filter(Boolean).pop();
-        autoSelect.append(new Option(label,s.url));
+        const box=el('input'),chip=el('label');
+        box.type='checkbox';box.dataset.url=s.url;
+        box.checked=choice.includes(s.url)||(!initial&&!previous.includes(s.url));
+        box.onchange=()=>setChecks(true);
+        chip.title=s.url;chip.append(box,el('span',label));autoSelect.append(chip);
         const line=el('div',undefined,'dl-run');
         const edit=button('Edit',()=>{autoUrl.value=s.url;autoPaths.value=s.archives.join('\n');autoUrl.focus()});
         const remove=button('Remove',()=>autoAction('auto-save',{url:s.url,remove:true}));
@@ -539,15 +567,16 @@
         line.append(name,el('span',s.archives.length?s.archives.length+' linked archives':'Workbench history','muted'),edit,remove);
         savedList.append(line);
       }
-      if(sources.some(s=>s.url===choice))autoSelect.value=choice;
+      if(!initial)setChecks(true);
       if(initial){autoSources.open=!sources.length&&!state.running&&!state.threads?.length;autoMedia.value=batch?.mode||'photos'}
     }
     autoBox.dataset.phase=batch?.running?'running':batch?.paused?'paused':'idle';
     autoPhase.textContent='Auto-download'+(batch?.running?' · Running':batch?.paused?' · Paused':batch?' · Last run':'');
     autoPause.hidden=!batch?.running;
     autoRun.hidden=!!batch?.running;
-    autoRun.disabled=state.running||!sources.length;
-    autoAdd.disabled=autoSelect.disabled=autoMedia.disabled=state.running;
+    autoAdd.disabled=allSources.disabled=autoMedia.disabled=state.running;
+    for(const box of sourceChecks())box.disabled=state.running;
+    setChecks();
     autoReview.textContent='Auto-download review ('+(a.counts?.pending||0)+')';
     autoSummary.replaceChildren();
     if(batch){
