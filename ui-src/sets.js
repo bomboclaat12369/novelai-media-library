@@ -838,6 +838,15 @@
       event.stopPropagation();
       if(selectingSets){chosenSets.has(set.id)?chosenSets.delete(set.id):chosenSets.add(set.id);renderSetsView();}else openSet(set.id);
     });
+    if(root.naiOpenSetViewerPreview){
+      tile.title+=' · Right-click to preview photos';
+      tile.addEventListener('contextmenu',event=>{
+        event.preventDefault();
+        event.stopPropagation();
+        const photos=availableSetIds(set).map(mediaById).filter(m=>m?.media_type==='image' && !m.in_purgatory);
+        root.naiOpenSetViewerPreview(set.name,photos,tile);
+      });
+    }
     root.naiDecorateRanking?.(tile,set,'sets');
     return tile;
   }

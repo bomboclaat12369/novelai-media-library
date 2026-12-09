@@ -46,9 +46,6 @@
     #naiBulk select {width:auto;min-width:75px;max-width:175px;flex:1}
     #grid .tile.naiPicked {box-shadow:inset 0 0 0 3px #afa4ff;outline:3px solid #afa4ff;outline-offset:-3px}
     #grid .tile.naiPicked::after {content:'✓';position:absolute;inset:5px auto auto 5px;color:white;background:#5649cc;border:1px solid white;border-radius:50%;width:22px;text-align:center;line-height:22px;z-index:12}
-    .naiPeek {position:fixed;pointer-events:none;background:#0b0d20;box-shadow:0 10px 48px #0009;padding:7px;border:1px solid #5d6285;border-radius:10px;z-index:2147483645}
-    .naiPeek img {display:block;object-fit:contain;width:100%;height:100%}
-    .naiPeek span {position:absolute;right:12px;bottom:12px;background:#0a0c22db;color:#fff;padding:3px 8px;border-radius:8px}
   `;
   function info(title){
     const dialog=add(root,'dialog');dialog.className='naiInfo';
@@ -144,7 +141,6 @@
     if(selection||root.naiSetBrowserActive?.()||root.naiSetArranging?.())return;
     const char=library()?.characters.find(c=>c.id===owner());
     if(!char||![...grid.querySelectorAll('.tile[data-id]')].some(t=>selectable(item(t.dataset.id))))return;
-    hide();
     selection={character_id:owner(),revision:library().revision};
     category.replaceChildren(new Option('Choose category',''));
     for(const c of char.categories||[])if(c.media_type!=='video')category.append(new Option(c.name,c.id));
@@ -191,49 +187,4 @@
     }catch(e){alert(e.message)}
     finally{cancel.disabled=false;if(selection){selection.saving=false;paint()}}
   }
-
-  // A single delayed preview reuses cached thumbnails. Never replace a saved cover.
-  const prefs={};
-  for(const [key,label] of [['image','Photo previews'],['set','Set previews']]){
-    const row=add(id('naiLibViewPanel'),'label',label),box=add(row,'input');
-    box.type='checkbox';box.id='naiPeek'+key;
-    box.checked=prefs[key]=localStorage.getItem('nai.preview.'+key)!=='off';
-    box.onchange=()=>{prefs[key]=box.checked;localStorage.setItem('nai.preview.'+key,box.checked?'on':'off');hide()};
-  }
-  let anchor=null,timer,panel;
-  function hide(){
-    clearTimeout(timer);panel?.remove();panel=null;anchor=null;
-  }
-  function preview(tile){
-    if(!tile.isConnected||tile!==anchor||selection||root.naiSetArranging?.())return hide();
-    const setId=tile.dataset.setId;
-    const group=setId&&library().sets?.find(s=>s.id===setId);
-    const mids=group?group.media_ids.filter(i=>{const m=item(i);return m?.media_type==='image'&&!m.in_review&&!m.in_purgatory}):[tile.dataset.id];
-    if(!mids.length||item(mids[0])?.media_type!=='image')return hide();
-    const rect=grid.getBoundingClientRect(),w=Math.min(420,rect.left-34),h=Math.min(innerHeight-50,500);
-    if(w<165)return hide();
-    panel=add(root,'div');panel.className='naiPeek';panel.setAttribute('aria-hidden','true');
-    Object.assign(panel.style,{width:w+'px',height:h+'px',left:rect.left-w-27+'px',top:Math.max(8,Math.min(innerHeight-h-25,tile.getBoundingClientRect().top-h/3))+'px'});
-    const img=add(panel,'img'),position=group?add(panel,'span'):null;
-    let index=0;
-    async function next(){
-      const current=panel;
-      if(!tile.isConnected||tile!==anchor||!current)return hide();
-      await root.naiLoadThumbnail(mids[index],img);
-      if(current!==panel)return;
-      if(position)position.textContent=(index+1)+' / '+mids.length;
-      if(mids.length>1){index=(index+1)%mids.length;timer=setTimeout(next,1250)}
-    }
-    next();
-  }
-  grid.addEventListener('pointerover',e=>{
-    const tile=e.target.closest('.naiSetTile[data-set-id],.tile[data-id]');
-    if(!tile||e.pointerType!=='mouse'||e.target.closest('button')||selection||!prefs[tile.dataset.setId?'set':'image'])return hide();
-    if(anchor===tile)return;
-    hide();anchor=tile;timer=setTimeout(()=>preview(tile),650);
-  });
-  grid.addEventListener('pointerout',e=>{if(anchor&&!anchor.contains(e.relatedTarget))hide()});
-  for(const type of ['scroll','pointerdown','keydown','input'])root.addEventListener(type,hide,true);
-  window.addEventListener('blur',hide);
-  window.addEventListener('resize',hide);
 })();

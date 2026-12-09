@@ -234,3 +234,27 @@ test('Set filters use image membership and Back ignores thumbnail gaps',async()=
   assert.deepEqual(f.errors,[]);
  }finally{f.dom.window.close()}
 });
+
+test('Right-clicking a Set pages eight photos in the viewer area and preserves both slots', async () => {
+  const media = Array.from({length: 10}, (_, n) => ({...image, id: 'p' + n}));
+  const f = await fixture({media});
+  try {
+    const {root, library, w} = f;
+    library.sets.push({id: 'preview', name: 'Travel', kind: 'set', character_id: 'character', media_ids: media.map(m => m.id)});
+    root.naiSetsApplyLibrary216(library);
+    root.getElementById('naiSetsCat').click();
+    const tile = await waitFor(() => root.querySelector('.naiSetTile'), f.errors);
+    const before = [...root.naiSlotMediaIds()];
+    tile.dispatchEvent(new w.MouseEvent('contextmenu', {bubbles: true, cancelable: true, button: 2}));
+    const panel = root.querySelector('.panel.left .setViewerPreview');
+    assert.deepEqual([...panel.querySelectorAll('.setPreviewSheet')].map(sheet => sheet.children.length), [4,4]);
+    const key = value => tile.dispatchEvent(new w.KeyboardEvent('keydown', {key: value, bubbles: true, composed: true}));
+    key('ArrowRight');
+    assert.deepEqual([...panel.querySelectorAll('figure')].map(node => node.dataset.mediaId), ['p8','p9']);
+    key('Escape');
+    assert.equal(panel.isConnected, false);
+    assert.deepEqual([...root.naiSlotMediaIds()], before);
+    assert.ok(tile.isConnected);
+    assert.deepEqual(f.errors, []);
+  } finally { f.dom.window.close(); }
+});

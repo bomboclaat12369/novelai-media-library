@@ -60,11 +60,12 @@
     "payload/userscript-2.9.57.project-tools.txt",
     "ui-src/library-controls.js",
     "ui-src/library-actions.js",
+    "ui-src/set-viewer-preview.js",
     "ui-src/library-visuals.js",
     "payload/userscript-2.8.3.transport-end.txt"
   ],
-  "release_build": 213,
-  "version": "2.9.59",
+  "release_build": 214,
+  "version": "2.9.60",
   "title_artwork": {
     "team_captain": "assets/cards/captain-royal-ink.webp",
     "former_number_one": "assets/cards/former-number-one-legacy-gold.webp"
