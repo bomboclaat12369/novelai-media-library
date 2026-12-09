@@ -506,12 +506,13 @@
   const autoResume=button('Resume',()=>autoAction('auto-start',{resume:resumeToken}),'primary');
   const autoPause=button('Pause',()=>autoAction('download-pause',{}));
   autoResume.hidden=autoPause.hidden=true;
-  const autoReview=button('Auto-download review',()=>openInbox('pending'));
+  const autoReview=button('Open in Groups',()=>dialog.close('groups'));
+  const skipped=button('View skipped',openInbox);
   const pairReview=button('Review duplicates',openDuplicateReview,'primary');
   const runChecks=()=>autoAction('auto-start',{check_only:true,mode:autoMedia.value});
   const screenAgain=button('Check duplicates',runChecks);
   const reviewActions=el('div',undefined,'dl-actions');
-  reviewActions.append(screenAgain,pairReview,autoReview);
+  reviewActions.append(screenAgain,pairReview,autoReview,skipped);
   const autoControls=el('div',undefined,'dl-actions');
   const autoSummary=el('div'),autoSources=el('details'),savedList=el('div'),autoEdit=el('div',undefined,'dl-actions');
   const autoUrl=el('input'),autoPaths=el('textarea');
@@ -548,13 +549,13 @@
     finally{autoBusy=false}
   }
   function updateBadge(state){
-    const batch=state.auto?.batch,pending=state.auto?.counts?.pending||0,dupes=state.auto?.pairs||0;
+    const batch=state.auto?.batch,dupes=state.auto?.pairs||0;
     const active=batch?.rows.find(r=>r.phase==='Checking');
     open.textContent=batch?.running&&batch.screen?'Checking duplicates · '+batch.screen:
-      batch?.running?'↓ '+(active?.kind||'Starting')+' · '+(active?.checked||0)+' checked · '+pending+' to review':
+      batch?.running?'↓ '+(active?.kind||'Starting')+' · '+(active?.checked||0)+' checked':
       batch?.paused?'Downloads · Paused':
       dupes?'Downloads · '+dupes+' possible duplicates':
-      pending?'Downloads · '+pending+' to review':'Downloads…';
+      'Downloads…';
   }
   function sourceProgress(r){
     if(r.phase==='Waiting')return null;
@@ -643,7 +644,8 @@
     scanMode.hidden=!!batch?.running;
     for(const box of sourceChecks())box.disabled=state.running;
     setChecks();
-    autoReview.textContent='Auto-download review ('+(a.counts?.pending||0)+')';
+    autoReview.hidden=!a.counts?.pending&&!a.counts?.grouped;
+    skipped.hidden=!a.counts?.skipped;
     const checking=a.counts?.checking||0;
     pairReview.hidden=!a.pairs&&!a.undo;
     pairReview.textContent=a.pairs?'Review duplicates ('+a.pairs+')':'Duplicate history / Undo';
@@ -697,7 +699,7 @@
       if(event.data==='auto-review-ready'){
         clearTimeout(timer);loading.remove();frame.focus();
       }
-      if(event.data==='auto-review-complete')toast('Duplicate review complete. Kept downloads are ready for review.');
+      if(event.data==='auto-review-complete')toast('Duplicate review complete. Cleared photos are in Groups, under Posts.');
       if(['auto-review-complete','auto-review-close'].includes(event.data))modal.close();
     }
     modal.onclose=()=>{
@@ -721,38 +723,32 @@
     }catch(e){clearTimeout(timer);message.textContent=e.message}
   }
   const inbox=el('dialog',undefined,'downloads ad-inbox');
-  inbox.setAttribute('aria-label','Auto-download review');
+  inbox.setAttribute('aria-label','Skipped downloads');
   const inboxTop=el('header',undefined,'dl-header'),inboxBody=el('div',undefined,'dl-body');
   const grid=el('div',undefined,'ad-grid'),inboxNote=el('p','','dl-note'),inboxTools=el('div',undefined,'dl-actions');
-  let inboxTab='pending',inboxOffset=0;
+  let inboxOffset=0;
   const picked=()=>Array.from(grid.querySelectorAll('input:checked'),e=>e.value);
-  const accept=button('Move to Posts',()=>loadInbox('accepted'),'primary');
-  const skip=button('Skip',()=>loadInbox(inboxTab==='pending'?'skipped':'pending'));
-  const toggle=button('View skipped',()=>openInbox(inboxTab==='pending'?'skipped':'pending'));
+  const restore=button('Restore to Groups',()=>loadInbox('pending'),'primary');
   const prev=button('Previous',()=>{inboxOffset-=48;loadInbox()});
   const nextPage=button('Next',()=>{inboxOffset+=48;loadInbox()});
   const all=button('Select page',()=>{const inputs=[...grid.querySelectorAll('input')],on=inputs.some(i=>!i.checked);for(const i of inputs)i.checked=on;selection()});
-  function selection(){
-    const n=picked().length;
-    skip.disabled=accept.disabled=!n;
-    accept.textContent=n?'Move to Posts ('+n+')':'Move to Posts';
-  }
-  inboxTop.append(el('h2','Auto-download review'),button('Close',()=>inbox.close()));
-  inboxTools.append(all,accept,skip,toggle,prev,nextPage);
+  function selection(){restore.disabled=!picked().length}
+  inboxTop.append(el('h2','Skipped downloads'),button('Close',()=>inbox.close()));
+  inboxTools.append(all,restore,prev,nextPage);
   inboxBody.append(inboxTools,inboxNote,grid);inbox.append(inboxTop,inboxBody);
   inbox.onclose=()=>{autoSeq++;grid.replaceChildren();inbox.remove();refreshDownloads()};
-  function openInbox(tab){inboxTab=tab;inboxOffset=0;if(!inbox.open){document.body.append(inbox);inbox.showModal()}loadInbox()}
+  function openInbox(){inboxOffset=0;if(!inbox.open){document.body.append(inbox);inbox.showModal()}loadInbox()}
   async function loadInbox(decision){
     const seq=++autoSeq;
     const ids=picked();
     for(const b of inboxTools.children)b.disabled=true;
     try{
-      const result=await api('auto-review',{job,tab:inboxTab,offset:inboxOffset,decision,ids});
+      const result=await api('auto-review',{job,tab:'skipped',offset:inboxOffset,decision,ids});
       if(seq!==autoSeq||!inbox.open)return;
       if(!result.rows.length&&inboxOffset){inboxOffset-=48;return loadInbox()}
       grid.replaceChildren();
       inboxNote.textContent=(result.rows.length?(inboxOffset+1)+'–'+(inboxOffset+result.rows.length):'No files')+
-        (inboxTab==='pending'?' pending · Open a photo for full size. Moving to Posts does not import into Library.':' skipped · Files stay on disk. Restore them to review at any time.');
+        ' skipped · Restore photos to their original posts in Groups.';
       for(const r of result.rows){
         const card=el('article'),label=el('label'),box=el('input');
         box.type='checkbox';box.value=r.id;box.onchange=selection;
@@ -763,14 +759,11 @@
         else{media.loading='lazy';media.alt='Preview '+r.kind+' '+r.post;const link=el('a');link.href=url;link.target='_blank';link.rel='noopener noreferrer';link.append(media);card.append(link)}
         media.src=url;card.append(label);grid.append(card);
       }
-      toggle.textContent=inboxTab==='pending'?'View skipped':'Back to pending';
-      skip.textContent=inboxTab==='pending'?'Skip':'Restore to review';
-      accept.hidden=inboxTab!=='pending';
-      all.disabled=!result.rows.length;toggle.disabled=false;nextPage.disabled=!result.more;prev.disabled=!inboxOffset;selection();
+      all.disabled=!result.rows.length;nextPage.disabled=!result.more;prev.disabled=!inboxOffset;selection();
       inbox.scrollTop=0;
-    }catch(e){inboxNote.textContent=e.message;toggle.disabled=false;selection()}
+    }catch(e){inboxNote.textContent=e.message;selection()}
   }
-  async function watchBadge(){
+  async function watchBadge(wasRunning=false){
     clearTimeout(badgeTimer);
     if(dialog.open||!data?.job)return;
     const requested=data.job;
@@ -778,8 +771,9 @@
       const state=await api('download-status',{job:requested});
       if(dialog.open||requested!==data?.job)return;
       updateBadge(state);
-      if(state.auto?.batch?.running)badgeTimer=setTimeout(watchBadge,3000);
-    }catch{badgeTimer=setTimeout(watchBadge,10000)}
+      if(state.auto?.batch?.running)badgeTimer=setTimeout(()=>watchBadge(true),3000);
+      else if(wasRunning)await refresh();
+    }catch{badgeTimer=setTimeout(()=>watchBadge(wasRunning),10000)}
   }
   function present(state) {
     autoPresent(state);
@@ -855,7 +849,12 @@
     clearTimeout(timer);
     clearTimeout(previewTimer);
     previewSeq++;
-    if (job === data?.job) refresh().catch(e => toast(e.message));
+    const groups=dialog.returnValue==='groups';
+    dialog.returnValue='';
+    if(job===data?.job){
+      if(groups)task(openDownloadBatch);
+      else refresh().catch(e=>toast(e.message));
+    }
   });
   const header = el('header',undefined,'dl-header');
   header.append(title,collectionName,close);

@@ -640,6 +640,7 @@ if __name__ == "__main__":
             index = ThreadIndex(queue, args.post)
             if args.auto_mode:
                 queue.auto_source=index.url
+                queue.auto_token=args.thread_token
                 queue.full_scan=args.full_scan
                 queue.photos_only=args.auto_mode=='photos'
             pacing = ImagePondPacing(queue.directory)

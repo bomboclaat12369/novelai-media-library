@@ -158,6 +158,10 @@ def publish(queue,targets,matches,current=None,main=None,plans=()):
             if a['reference'] or a['sha']==b['sha'] or (a['sha'] in exact and (b['reference'] or b['sha'] in exact)):
                 continue
             a,b=exact.get(a['sha'],a),exact.get(b['sha'],b)
+            # An earlier batch is already available to normal Groups and may be
+            # assigned to a Set. A new match must not withdraw that reference.
+            if b['reference'] and decisions.get(b['sha'])=='pending':
+                db.execute("UPDATE auto_review SET decision='grouped' WHERE digest=?",(b['sha'],))
             key=hashlib.sha256('|'.join(sorted((a['sha'],b['sha']))).encode()).hexdigest()
             evidence=dict(kind=kind,score=score,files=[])
             for r in (a,b):

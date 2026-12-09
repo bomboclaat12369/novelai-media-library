@@ -26,6 +26,36 @@ def receive(queue,key,post,pos,name,data):
 
 
 class DownloadPostsTests(unittest.TestCase):
+    def test_auto_batches_use_normal_post_order_matching_and_saved_sets(self):
+        import auto_download,auto_duplicates,organizer_auto_sets
+        with tempfile.TemporaryDirectory() as root:
+            engine,bulk,org,ids=fixture(root)
+            queue=DownloadQueue(database(engine.state_dir,bulk.current).parent)
+            auto_download.setup(queue)
+            queue.auto_source='https://forums.socialmediagirls.com/threads/fixture.123/'
+            sid='forum:smg:808'
+            before=org.summary()
+            for token,pos in [('first',8),('second',2)]:
+                queue.auto_token=token
+                data=io.BytesIO()
+                artwork(50+pos).save(data,'PNG')
+                receive(queue,token,808,pos,token+'.png',data.getvalue())
+                auto_duplicates.scan(queue,bulk.current,engine,lambda _:None,lambda:False)
+            state=org.summary()
+            post,=[p for p in state['posts'] if p['id']==sid]
+            self.assertEqual(post['batches'],[1,2])
+            self.assertEqual(post['count'],2)
+            self.assertEqual(state['match_stills'],before['match_stills']+2)
+            page=org.page('post',sid,order='original',remember=False)
+            photos=[p['id'] for p in page['images']]
+            self.assertEqual([org.original_name(i,sid) for i in photos],['second.png','first.png'])
+            self.assertTrue(set(photos)<=set(organizer_auto_sets.remaining(org)))
+            org.mutate('save',dict(job=state['job'],revision=state['state']['revision'],name='Batch Set',ids=photos))
+            restored=Organizer(engine,bulk)
+            result=restored.summary()
+            self.assertEqual(next(p['remaining'] for p in result['posts'] if p['id']==sid),0)
+            self.assertEqual(set(next(g['members'] for g in restored.sets().values() if g['name']=='Batch Set')),set(photos))
+
     def test_collection_posts_exact_reuse_and_review_batch(self):
         with tempfile.TemporaryDirectory() as root:
             engine,bulk,org,ids = fixture(root)

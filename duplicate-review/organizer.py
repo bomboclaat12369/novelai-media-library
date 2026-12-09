@@ -497,7 +497,10 @@ class Organizer:
             posts=[]
             for p in self.posts.values():
                 visible=self.post_ids(p['id']);live=[i for i in visible if not self.catalog[i].get('quarantine_only')]
-                posts.append({k:v for k,v in p.items() if k!='ids'}|{'count':len(visible),'remaining':sum(i not in assigned for i in live),'unresolved':len(visible)-len(live),'status':statuses.get(p['id'],'pending'),'mixed':self.is_mixed(p['id'],state.get('post_evidence',{})),'large':len(p['ids'])>=1000,'source_count':len(p['ids']),'cover':next(iter(live or visible),None)})
+                # A source filter selects whole posts. Keep their canonical IDs, order,
+                # assignments and review status even when more than one run contributed.
+                batches=sorted({self.catalog[i]['auto_batch'] for i in live if self.catalog[i].get('auto_batch')})
+                posts.append({k:v for k,v in p.items() if k!='ids'}|({'batches':batches} if batches else {})|{'count':len(visible),'remaining':sum(i not in assigned for i in live),'unresolved':len(visible)-len(live),'status':statuses.get(p['id'],'pending'),'mixed':self.is_mixed(p['id'],state.get('post_evidence',{})),'large':len(p['ids'])>=1000,'source_count':len(p['ids']),'cover':next(iter(live or visible),None)})
             posts.sort(key=lambda p:(p['status']!='pending',p['remaining']==0,natural(p['label'])))
             total=sum(not r.get('quarantine_only') and i not in self.discarded for i,r in self.catalog.items())
             stills=organizer_auto_sets.available_stills(self)
@@ -1016,6 +1019,9 @@ class Organizer:
             'order':('similar','original','filename')}
         for key,options in choices.items():
             if value.get(key) in options:result[key]=value[key]
+        source=value.get('sourceFilter')
+        if isinstance(source,str) and re.fullmatch(r'batch:[1-9][0-9]{0,9}',source):
+            result['sourceFilter']=source
         for key in ('search','sidebarSet'):
             if isinstance(value.get(key),str):result[key]=value[key][:500]
         for key in ('unassignedOnly','hideAssigned','highlight','relatedVisible'):

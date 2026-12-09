@@ -40,7 +40,7 @@ class AutoDownloads(unittest.TestCase):
         self.assertNotIn('error',state['batch'])
         return state
 
-    def test_first_repeat_archive_and_held_review(self):
+    def test_first_repeat_archive_and_groups(self):
         auto.save(self.q,self.url,[str(self.archive)])
         auto.save(self.q,self.profile,[])
         self.assertFalse(auto.status(self.pilot.directory('other')))
@@ -65,14 +65,21 @@ class AutoDownloads(unittest.TestCase):
         self.assertEqual(self.q.stored('twitter123456_0_1'),'archive_review')
         catalog={}
         attach(catalog,self.q.database,{})
-        self.assertFalse(catalog)
+        self.assertEqual(len(catalog),1)
         r=auto.review(self.q,{})['rows'][0]
         digest=r['id']
+        self.assertEqual(catalog[digest]['auto_batch'],1)
+        self.assertIn('twitter:123456',catalog[digest]['sources'])
         with closing(self.q.connect()) as db:
             self.assertTrue(auto.preview_path(self.q.directory,db,digest).is_file())
         auto.review(self.q,dict(ids=[digest],decision='skipped'))
         self.assertFalse(auto.review(self.q,{})['rows'])
+        hidden={}
+        attach(hidden,self.q.database,{})
+        self.assertFalse(hidden)
         auto.review(self.q,dict(ids=[digest],decision='pending',tab='skipped'))
+        attach(hidden,self.q.database,{})
+        self.assertEqual(hidden[digest]['auto_batch'],1)
         auto.review(self.q,dict(ids=[digest],decision='accepted'))
         attach(catalog,self.q.database,{})
         self.assertEqual(list(catalog),[digest])

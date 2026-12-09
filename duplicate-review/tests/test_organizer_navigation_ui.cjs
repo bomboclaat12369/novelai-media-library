@@ -1,7 +1,7 @@
 const assert=require('node:assert/strict'),{spawn}=require('node:child_process');
 const {chromium}=require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/playwright');
 (async()=>{
- const server=spawn('python3',['duplicate-review/tests/serve_organizer.py','--focus'],{env:process.env});let browser,stderr='';server.stderr.on('data',b=>stderr+=b);
+ const server=spawn(process.env.NAI_PYTHON||'python3',['duplicate-review/tests/serve_organizer.py','--focus'],{env:process.env});let browser,stderr='';server.stderr.on('data',b=>stderr+=b);
  try{
  const info=await new Promise((resolve,reject)=>{let out='';server.stdout.on('data',b=>{out+=b;if(out.includes('\n'))resolve(JSON.parse(out.split('\n')[0]))});server.on('exit',c=>reject(Error(stderr+c)))});
  browser=await chromium.launch({executablePath:process.env.NAI_CHROMIUM,headless:true,args:['--no-sandbox','--disable-gpu','--disable-dev-shm-usage']});
@@ -28,7 +28,7 @@ const {chromium}=require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/playwr
  await page.locator('#setColors').fill('black with gold, light blue');await page.locator('#saveSetColors').click();
  await page.waitForFunction(()=>!busy&&!document.querySelector('#colorDetails').open);await page.locator('#save').click();
  await page.waitForFunction(()=>!busy&&data.sets.some(s=>s.name==='Blue and White Outfit'));
- assert.deepEqual(await page.evaluate(()=>data.sets.find(s=>s.name==='Blue and White Outfit').colors),['Black with Gold','Light Blue']);
+ assert.deepEqual(await page.evaluate(()=>data.sets.find(s=>s.name==='Blue and White Outfit').colors),['Black with Gold','Light Blue','Blue','White']);
  await page.reload();await page.waitForFunction(()=>data&&view);assert(await page.evaluate(()=>data.sets.some(s=>s.name==='Blue and White Outfit')));
  assert(!posts.some(p=>/\/api\/(scan|history\/inventory|bulk\/start|selection\/move|organizer\/index)/.test(p)),posts.join(','));
  assert.deepEqual(errors,[]);console.log('Organizer navigation and title case UI passed: suggested image → final page anchor, scroll/highlight, Back, selection, saved names/colors and reload.');

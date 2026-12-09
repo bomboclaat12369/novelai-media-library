@@ -28,6 +28,9 @@ def setup(queue):
         db.executescript("""
             CREATE TABLE IF NOT EXISTS auto_sources(url TEXT PRIMARY KEY, archives TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS auto_review(digest TEXT PRIMARY KEY, media_key TEXT, url TEXT, decision TEXT, added TEXT);
+            CREATE TABLE IF NOT EXISTS auto_batches(digest TEXT PRIMARY KEY, token TEXT NOT NULL, number INTEGER NOT NULL);
+            CREATE INDEX IF NOT EXISTS auto_batch_run ON auto_batches(token,number);
+            CREATE INDEX IF NOT EXISTS auto_batch_number ON auto_batches(number);
             CREATE TABLE IF NOT EXISTS auto_status(id INTEGER PRIMARY KEY, payload TEXT);
             CREATE TABLE IF NOT EXISTS auto_deferred(url TEXT,post TEXT,PRIMARY KEY(url,post));
             CREATE TABLE IF NOT EXISTS auto_checkpoints(url TEXT,mode TEXT,marker TEXT,updated TEXT,PRIMARY KEY(url,mode));
@@ -36,8 +39,15 @@ def setup(queue):
         tracking.journal().install(db,{
             'auto_sources':(['url'],['url','archives'],'download.auto_source'),
             'auto_checkpoints':(['url','mode'],['url','mode','marker','updated'],'download.auto_checkpoint.v1'),
+            'auto_batches':(['digest'],['digest','token','number'],'download.auto_batch.v1'),
             'auto_review':(['digest'],['digest','media_key','url','decision','added'],'download.auto_review')})
         auto_duplicates.install(db)
+        # Old inboxes have no reliable run boundaries. Preserve decisions, including
+        # pending states referenced by duplicate Undo, and number the backlog once.
+        db.execute("""INSERT OR IGNORE INTO auto_batches
+                      SELECT digest,'legacy',1 FROM auto_review
+                      WHERE decision IN ('pending','checking','duplicate','skipped')
+                      AND NOT EXISTS (SELECT 1 FROM auto_batches b WHERE b.digest=auto_review.digest)""")
         if upgrade:
             restore_last_scan(db)
 
@@ -545,6 +555,7 @@ def start(pilot,current,collection,body):
         queue=DownloadQueue(directory,collection)
         setup(queue)
         token=resume or uuid.uuid4().hex
+        queue.auto_token=token
         marker=directory/('pause-'+token)
         if resume:
             marker.unlink(missing_ok=True)

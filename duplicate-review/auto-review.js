@@ -81,7 +81,7 @@ function autoReviewControls(){
   $('viewVerified').classList.toggle('hidden',!verifiedPreview);
   if(!groups.length&&!busy){
     $('empty').querySelector('h2').textContent='No pending groups';
-    $('empty').querySelector('p').textContent='Return to Downloads to review kept photos.'+(autoUndo?' You can still undo the last action.':'');
+    $('empty').querySelector('p').textContent='Cleared photos are in Groups. Choose an Auto-download batch under Posts.'+(autoUndo?' You can still undo the last action.':'');
   }
 }
 

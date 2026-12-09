@@ -89,7 +89,7 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES + '/pl
     await review.getByText('No pending groups',{exact:true}).waitFor();
     await review.getByRole('button',{name:'Back to Downloads'}).click();
     await modal.waitFor({state:'detached'});
-    await workbench.getByRole('button',{name:'Auto-download review (3)',exact:true}).waitFor();
+    await workbench.getByRole('button',{name:'Open in Groups',exact:true}).waitFor();
     await workbench.getByRole('button',{name:'Duplicate history / Undo'}).click();
     await review.locator('#undo').click();
     await cards.nth(1).waitFor();

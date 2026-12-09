@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "id": "workbench-library-reference-routing-2.0.118",
+  "id": "workbench-download-batches-2.0.119",
   "components": [
     "workbench"
   ],
   "publish": true,
-  "workbench_notes": "Keep only this now recognizes a protected Workbench copy that belongs to a single matching Library photo. Existing Auto-download comparisons use the Library replacement workflow with Undo and both post links, without requiring a rescan."
+  "workbench_notes": "Auto-download photos now appear directly in Groups after duplicate checks. Choose Auto-download batch # under Posts to browse original posts with their normal order, Set tools and review controls. The existing inbox is batch #1. Older skipped files can still be restored."
 }

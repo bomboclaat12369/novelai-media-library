@@ -394,6 +394,14 @@ class DownloadQueue:
                     decision='pending' if extension in ('.mp4','.webm','.mov','.mkv','.m4v','.avi','.wmv','.ts') else 'checking'
                     db.execute("INSERT OR IGNORE INTO auto_review VALUES(?,?,?,?,CURRENT_TIMESTAMP)",
                                (digest,key,self.auto_source,decision))
+                if getattr(self,'auto_source',None) and not external:
+                    # Allocate on first new file, atomically with its intake receipt.
+                    # All sources and resumed workers use the same run token.
+                    token=getattr(self,'auto_token',None) or 'legacy'
+                    db.execute("""INSERT OR IGNORE INTO auto_batches
+                        SELECT digest,?,coalesce((SELECT number FROM auto_batches WHERE token=? LIMIT 1),
+                                                  (SELECT coalesce(max(number),0)+1 FROM auto_batches))
+                        FROM auto_review WHERE digest=?""",(token,token,digest))
                 db.execute("UPDATE media SET status=?,digest=?,size=?,error=? WHERE media_key=?",
                            (status, digest, size, review, key))
                 if retained is not None:

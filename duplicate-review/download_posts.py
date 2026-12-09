@@ -160,7 +160,16 @@ def attach(catalog, database, legacy_stamps, *, only_versions=None):
             LEFT JOIN source_details s USING(post_url,link_position,child_position,media_key)
             WHERE m.status IN ('complete','located') ORDER BY o.rowid""")
         touched = set()
-        withheld = {r[0] for r in db.execute("SELECT digest FROM auto_review WHERE decision!='accepted'")} if 'auto_review' in tables else set()
+        withheld, batches = set(), {}
+        if 'auto_review' in tables:
+            screened = 'auto_pairs' in tables
+            numbers = dict(db.execute('SELECT digest,number FROM auto_batches')) if 'auto_batches' in tables else {}
+            for sha,decision in db.execute('SELECT digest,decision FROM auto_review'):
+                if decision in ('pending','grouped') and screened:
+                    # Read-only projection also works before the first post-upgrade download.
+                    batches[sha] = numbers.get(sha,1)
+                elif decision != 'accepted':
+                    withheld.add(sha)
         for key,status,digest,size,filename,post,url,date,pos,child,source,name,entry in rows:
             if (digest in withheld if only_versions is None else digest not in only_versions):
                 continue
@@ -243,6 +252,8 @@ def attach(catalog, database, legacy_stamps, *, only_versions=None):
             if ident not in touched:
                 item = catalog[ident] = dict(item, origins=list(item['origins']), sources=dict(item['sources']))
                 touched.add(ident)
+            if digest in batches and only_versions is None:
+                item['auto_batch'] = batches[digest]
             sid = 'instagram:'+user+':'+str(post) if user else 'forum:smg:'+str(post)
             label = ((str(date)+' · ') if date else '')+user+' / '+str(post) if user else ((str(date)+' - ') if date else '')+'Post '+str(post)
             kind='instagram' if user else 'forum'

@@ -466,6 +466,53 @@ class AutoScreen(unittest.TestCase):
         self.assertEqual(self.pair(choice='undo',expected=result['undo'])['count'],1)
         self.assertEqual(self.q.stored('photo503'),'complete')
 
+    def test_numbered_batches_across_resume_and_prior_reference(self):
+        def visible():
+            cat={}
+            attach(cat,self.q.database,{})
+            return {i:r['auto_batch'] for i,r in cat.items()}
+        self.q.auto_token='one'
+        first=self.photo(701)
+        self.assertEqual(visible(),{})
+        self.scan()
+        self.assertEqual(visible(),{first:1})
+        self.q=DownloadQueue(self.q.directory)
+        self.q.auto_source='https://x.com/example'
+        self.q.auto_token='one'
+        second=self.photo(702,seed=945)
+        self.scan()
+        self.assertEqual(visible(),{first:1,second:1})
+        self.q.auto_token='empty'
+        self.assertEqual(first,self.photo(703))
+        self.q.auto_token='two'
+        third=self.photo(704,seed=822)
+        smaller=self.photo(705,85,(320,420))
+        self.scan()
+        self.assertEqual(visible(),{first:1,second:1,third:2})
+        pair=self.pair()
+        self.assertEqual(pair['count'],1)
+        self.assertTrue(next(f for f in self.pair(view='groups')['groups'][0]['files'] if f['sha']==first)['reference'])
+        result=self.pair(pair=pair['id'],choice='different',view='groups')
+        self.assertEqual(visible()[smaller],2)
+        self.pair(choice='undo',expected=result['undo'])
+        self.assertEqual(visible(),{first:1,second:1,third:2})
+
+    def test_legacy_inbox_visible_before_setup_then_next_run(self):
+        digest=self.photo(706)
+        self.scan()
+        with closing(self.q.connect()) as db,db:
+            db.execute('DROP TABLE auto_batches')
+        cat={}
+        attach(cat,self.q.database,{})
+        self.assertEqual(cat[digest]['auto_batch'],1)
+        auto.setup(self.q)
+        self.q.auto_token='next'
+        new=self.photo(707,seed=97)
+        self.scan()
+        cat={}
+        attach(cat,self.q.database,{})
+        self.assertEqual({i:r['auto_batch'] for i,r in cat.items()},{digest:1,new:2})
+
     def test_old_pending_and_existing_collection(self):
         digest=self.photo(201,85,(320,420))
         p=self.root/'reference.jpg'
@@ -475,6 +522,9 @@ class AutoScreen(unittest.TestCase):
         with closing(self.q.connect()) as db,db:
             db.execute('DROP TABLE auto_pairs')
             db.execute("UPDATE auto_review SET decision='pending'")
+        cat={}
+        attach(cat,self.q.database,{})
+        self.assertEqual(cat,{})
         auto.setup(self.q)
         self.assertFalse(auto.review(self.q,{})['rows'])
         self.scan()
