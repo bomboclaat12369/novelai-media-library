@@ -12,8 +12,11 @@
 - Read source modules selected by the current release configs. Keep tool output
   bounded; report paths, sizes, hashes and short error summaries, not bundled
   documents or full source dumps. Base64 is not a workaround for a tool limit.
-- Run the relevant product tests for the actual feature changes, then the
-  release-pipeline checks. Packaging checks do not establish UI correctness.
+- Run focused checks for the change and affected integrations. Use browser
+  checks for UI changes and broader coverage for shared code and data risks.
+  Reuse passing results on unchanged code. Let release CI run the pipeline
+  suite once unless the pipeline itself changed or a failure needs investigation.
+  Keep required publication and payload checks. Packaging alone cannot prove UI behavior.
 - Preserve approved artwork and its quality. Do not shrink or regenerate card
   art to work around the upload transport. Do not disable failing checks to ship.
 - Announce an update ready only after the published manifest and downloadable

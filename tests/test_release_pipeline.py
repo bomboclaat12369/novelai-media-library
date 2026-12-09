@@ -22,6 +22,66 @@ def git(root, *args, data=None):
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True).stdout
 
 
+class ProductScopeTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        spec=importlib.util.spec_from_file_location('product_checks', REPO/'tools/check-product.py')
+        cls.product=importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.product)
+
+    def test_release_coverage(self):
+        choose=self.product.select_checks
+        wb={'workbench'}
+        self.assertEqual(choose(wb,{'duplicate-review/organizer-downloads.js'}),'downloads')
+        self.assertEqual(choose(wb,{'duplicate-review/organizer.html'}),'organizer')
+        for path in ('engine.py','auto_duplicates.py','tests/test_new.py','unknown.py'):
+            self.assertEqual(choose(wb,{'duplicate-review/'+path}),'workbench')
+        self.assertEqual(choose(wb,{'runtime-src/companion-runtime.pyw'}),'full')
+        self.assertEqual(choose({'workbench','runtime'},set()),'full')
+        self.assertEqual(choose({'standalone','userscript'},set()),'library')
+        self.assertEqual(choose({'standalone'},{'duplicate-review/app.py'}),'full')
+
+    def test_published_baseline_covers_earlier_commits_and_detects_engine_edits(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(self.product,'ROOT',Path(temp)):
+            root=Path(temp)
+            git(root,'init','-q')
+            git(root,'config','user.email','test@example.invalid')
+            git(root,'config','user.name','Test')
+            wb=root/'duplicate-review'
+            wb.mkdir()
+            engine=wb/'engine.py'
+            engine.write_text("VERSION = '2.0.1'\n")
+            git(root,'add','.')
+            git(root,'commit','-qm','published')
+            base=git(root,'rev-parse','HEAD').decode().strip()
+            (root/'release-duplicate-review.json').write_text(json.dumps({'parts':[{'url':f'https://example.org/{base}/payload/part.txt'}]}))
+            (wb/'organizer.html').write_text('test')
+            git(root,'add','.')
+            git(root,'commit','-qm','previous unpublished change')
+            engine.write_text("VERSION = '2.0.2'\n")
+            git(root,'commit','-qam','version')
+            self.assertEqual(self.product.changed_files(),{'duplicate-review/organizer.html'})
+            engine.write_text("VERSION = '2.0.3'\nother = True\n")
+            git(root,'commit','-qam','change shared code')
+            self.assertIn('duplicate-review/engine.py',self.product.changed_files())
+
+    def test_focused_commands_keep_dom_and_feature_checks(self):
+        for scope,expect in [('organizer','test_auto_sets'),('downloads','test_download_auto')]:
+            with patch.object(self.product.subprocess,'run') as runner, patch('builtins.print'):
+                self.product.workbench(scope)
+                commands=[call.args[0] for call in runner.call_args_list]
+                self.assertTrue(any(expect in c and 'test_updater' in c for c in commands))
+                self.assertTrue(any('tests/test-organizer-dom.cjs' in c for c in commands))
+                self.assertFalse(any('tools/build-release.py' in c for c in commands))
+
+    def test_manual_and_missing_baseline_keep_full_checks(self):
+        with patch.dict(os.environ,{'GITHUB_EVENT_NAME':'workflow_dispatch'}):
+            self.assertEqual(self.product.release_checks(),'full')
+        with patch.dict(os.environ,{'GITHUB_EVENT_NAME':'push','GITHUB_WORKFLOW_REF':'owner/repo/.github/workflows/publish-source-release.yml@refs/heads/main'}), \
+                patch.object(self.product,'changed_files',side_effect=ValueError):
+            self.assertEqual(self.product.release_checks(),'full')
+
+
 class SourceReleaseTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

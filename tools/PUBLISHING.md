@@ -25,8 +25,11 @@ manifest, source modules and artwork do not change during this installation.
 
 The legacy runtime/userscript workflow entry points now run product validation
 only. The source workflow is the single publisher, which prevents independent
-manifest commits from racing each other. It also runs the current runtime,
-Workbench, DOM and native renderer checks before building a release. See
+manifest commits from racing each other. On release pushes, product checks compare the current source with the last
+published Workbench payload. Isolated organizer or download changes run their
+feature tests. Shared Workbench changes run the Workbench suite. Library UI
+releases skip Workbench when its sources and runtime are unchanged. Mixed releases,
+runtime changes, manual runs and uncertain baselines retain full coverage. See
 `docs/PROJECT-MAP.md` for the source map and local test setup.
 
 ## An authorized application release
@@ -34,7 +37,9 @@ Workbench, DOM and native renderer checks before building a release. See
 1. Recover the intended source changes and compare them with current `main`.
    Do not assume work from an interrupted chat is already in the repository.
 2. Run the feature's relevant product checks. Address failures before requesting
-   a live release. Keep browser/layout limitations explicit.
+   a live release. Keep browser/layout limitations explicit. Reuse valid results.
+   Let release CI run routine pipeline tests once. Run those locally when changing
+   the pipeline itself, diagnosing failures or publishing without CI.
 3. Bump the versions of changed components. Use new names for changed versioned
    payload modules; existing manifests can still reference old names. Never
    overwrite a published userscript part or reuse a version for different bytes.
