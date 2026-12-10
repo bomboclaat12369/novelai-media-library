@@ -40,6 +40,36 @@ class AutoDownloads(unittest.TestCase):
         self.assertNotIn('error',state['batch'])
         return state
 
+    def test_picazor_reuses_verified_public_bytes_and_reports_unlinked_items(self):
+        import auto_picazor
+        profile = 'https://picazor.com/en/test_user'
+        self.assertEqual(feeds.source('https://www.picazor.com/en/test_user/'), ('Picazor', profile))
+        auto.save(self.q,self.url,[])
+        key='twitter123456_0_3'
+        post=self.url+'/status/123456'
+        with closing(self.q.connect()) as db,db:
+            self.q.observe_in(db,key,post_url=post,post_id='123456',post_date='2026-12-01',
+                              position=3,child='[]',source_url=post,entry_url=self.url)
+        def stage(folder):
+            path=folder/'picture.png'
+            Image.new('RGB',(40,60),'green').save(path)
+            return path
+        self.q.receive(key,stage,lambda path:'.png')
+        with closing(self.q.connect()) as db:
+            digest=db.execute('SELECT digest FROM media WHERE media_key=?',(key,)).fetchone()[0]
+        item='a'*24
+        def entries(*args):
+            yield item,'photo','/uploads/picture.png',digest,2
+            yield 'b'*24,'video','/uploads/movie.mp4','None',2
+        src={'url':profile}
+        with patch.object(auto_picazor,'entries',entries):
+            auto_picazor.check(self.q,None,src,'both',lambda:None,lambda:False)
+        self.assertEqual((src['known'],src['unverified'],src['phase']),(1,1,'Needs attention'))
+        with closing(self.q.connect()) as db:
+            self.assertEqual(list(db.execute('SELECT post_id,link_position FROM occurrences ORDER BY rowid')),
+                             [('123456',3),(item,1)])
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM objects').fetchone()[0],1)
+
     def test_first_repeat_archive_and_groups(self):
         auto.save(self.q,self.url,[str(self.archive)])
         auto.save(self.q,self.profile,[])

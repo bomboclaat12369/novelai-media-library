@@ -534,7 +534,7 @@
     catch(e){autoAlert.textContent=e.message}
   });
   autoEdit.append(autoUrl,pickOld,autoAdd);
-  autoSources.append(el('summary','Manage sources'),savedList,el('p','Instagram, X or TWPornstars profiles · FamousBoard (ImageTwist) or SocialMediaGirls threads','dl-caption'),autoEdit,autoPaths);
+  autoSources.append(el('summary','Manage sources'),savedList,el('p','Instagram, X, Picazor or TWPornstars profiles · FamousBoard (ImageTwist) or SocialMediaGirls threads','dl-caption'),autoEdit,autoPaths);
   autoHeading.append(autoPhase,reviewActions);
   autoControls.append(autoMedia,scanMode,autoRun,autoResume,autoPause);
   autoBox.append(autoHeading,autoSelect,autoControls,autoSummary,autoAlert,autoSources);
@@ -599,7 +599,8 @@
     const known=total>0&&span>0&&complete<span&&!quickGallery;
     const percent=done?100:known?Math.min(99,Math.floor(100*complete/span)):null;
     let caption='';
-    if(page){
+    if(r.kind==='Picazor')caption=fmt(r.checked||0)+' gallery items checked';
+    else if(page){
       caption='Page '+fmt(page)+(total>=page?' of '+(r.kind==='SocialMediaGirls'&&!done?'≈':'')+fmt(total):'');
       if(first>1)caption+=' · started on page '+fmt(first);
     }else if(r.feed==='reels')caption='Reels · '+fmt(r.posts||0)+' posts and reels checked';
@@ -722,8 +723,9 @@
     ].filter(Boolean).join(' · '),'dl-note'));
     updateBadge(state);
   }
-  async function openDuplicateReview(){
-    const requested=job;
+  document.addEventListener('review-post-duplicates',()=>openDuplicateReview(true));
+  async function openDuplicateReview(fromPost=false){
+    const requested=fromPost===true?data?.job:job;
     const modal=el('dialog',undefined,'ad-duplicate-review');
     modal.setAttribute('aria-label','Auto-download duplicates');
     const frame=el('iframe');
@@ -745,7 +747,8 @@
       clearTimeout(timer);
       window.removeEventListener('message',onMessage);
       modal.remove();
-      refreshDownloads();
+      if(fromPost===true && data?.job===requested)task(()=>refresh());
+      else refreshDownloads();
     };
     window.addEventListener('message',onMessage);
     modal.append(loading);document.body.append(modal);modal.showModal();
@@ -755,7 +758,7 @@
       // Use the trusted local template in this document's origin and CSP.
       const {screen}=await api('auto-review-screen',{job:requested});
       if(!modal.open)return;
-      if(requested!==job||requested!==data?.job){modal.close();return}
+      if(requested!==data?.job){modal.close();return}
       if(!screen)throw Error('Reopen Downloads and try again.');
       frame.srcdoc=screen;
       modal.append(frame);

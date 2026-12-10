@@ -590,7 +590,11 @@ def start(pilot,current,collection,body):
                     break
                 continuing=bool(resume and src['phase'] in ('Checking','Paused'))
                 try:
-                    if src['kind']=='SocialMediaGirls':
+                    if src['kind']=='Picazor':
+                        import auto_picazor
+                        with single_worker(directory):
+                            auto_picazor.check(queue,install,src,mode,update,marker.exists)
+                    elif src['kind']=='SocialMediaGirls':
                         forum(queue,install,src,config['archives'],mode,update,token,collection,current,continuing)
                     else:
                         with single_worker(directory):

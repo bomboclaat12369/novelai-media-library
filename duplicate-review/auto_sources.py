@@ -27,6 +27,8 @@ def source(url):
         return 'Instagram',ig.profile(user)
     p = urlsplit(url)
     if p.scheme=='https':
+        if p.netloc.lower() in ('picazor.com','www.picazor.com') and (match:=re.fullmatch(r'/[a-z]{2}/([A-Za-z0-9_.-]{1,64})/?',p.path)) and match[1] not in ('.','..'):
+            return 'Picazor','https://picazor.com/en/'+match[1]
         if p.netloc.lower() in ('www.twpornstars.com','twpornstars.com') and re.fullmatch(r'/[A-Za-z0-9_]{1,30}/?',p.path):
             return 'TWPornstars','https://www.twpornstars.com'+p.path.rstrip('/')
         if p.netloc.lower()=='forums.socialmediagirls.com':
@@ -40,7 +42,7 @@ def source(url):
             m = re.fullmatch(r'(/threads/\d+-[a-zA-Z0-9._-]+)(?:/page\d+)?/?',p.path)
             if m:
                 return 'FamousBoard',FB+m[1]
-    raise ValueError('Source not saved. Workbench supports Instagram, X and TWPornstars profiles, and FamousBoard and SocialMediaGirls threads.')
+    raise ValueError('Source not saved. Workbench supports Instagram, X, Picazor and TWPornstars profiles, and FamousBoard and SocialMediaGirls threads.')
 
 
 def x_row(line,user):

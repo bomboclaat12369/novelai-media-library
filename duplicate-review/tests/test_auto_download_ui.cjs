@@ -48,7 +48,7 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES + '/pl
     await groups.click();
     const source=page.locator('#sourceFilter');
     await page.waitForFunction(()=>document.querySelector('#sourceFilter').value==='batch:1'&&currentId==='twitter:123456'&&!busy);
-    assert.deepEqual(await source.locator('option').allTextContents(),['All sources','Instagram posts','X posts','Forum posts','Auto-download batch #1','Auto-download batch #1 + existing photos']);
+    assert.deepEqual(await source.locator('option').allTextContents(),['All sources','Instagram posts','X posts','Picazor items','Forum posts','Auto-download batch #1','Auto-download batch #1 + existing photos']);
     assert.equal(await page.locator('#order').inputValue(),'original');
     assert.equal(await page.locator('#postList .post').count(),1);
     await page.waitForFunction(()=>document.querySelector('#grid .card img')?.naturalWidth>0);
@@ -82,7 +82,15 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES + '/pl
     await all.check();
     assert.ok(await third.isChecked());
     await page.getByRole('button',{name:'Download new',exact:true}).click();
-    await page.getByRole('button',{name:'Review duplicates (1)',exact:true}).click();
+    await page.getByRole('button',{name:'Review duplicates (1)',exact:true}).waitFor();
+    await page.locator('dialog.downloads[open]').getByRole('button',{name:'Close',exact:true}).click();
+    await source.selectOption('all');
+    await page.locator('#filter').selectOption('all');
+    await page.locator('#postList .post').filter({hasText:'in duplicate review'}).first().click();
+    const held=page.locator('#grid img[alt*="awaiting duplicate review"]').first();
+    await held.waitFor();
+    await held.evaluate(img=>img.decode());
+    await page.locator('#position').getByRole('button',{name:'Review duplicates'}).click();
     const pairs=page.getByRole('dialog',{name:'Auto-download duplicates',exact:true});
     const review=pairs.frameLocator('iframe');
     await review.locator('#grid .card img').nth(1).waitFor({timeout:10000});
@@ -99,6 +107,7 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES + '/pl
     await review.locator('#closeCompare').click();
     await review.getByRole('button',{name:'Back to Downloads'}).click();
     await pairs.waitFor({state:'detached'});
+    await page.getByRole('button',{name:/^Downloads(?:…| ·)/}).click();
     await page.getByRole('button',{name:'Review duplicates (1)',exact:true}).click();
     assert.equal(await page.getByText('Move to Posts',{exact:true}).count(),0);
     await review.getByRole('button',{name:'Different photos'}).click();

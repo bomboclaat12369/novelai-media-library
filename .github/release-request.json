@@ -1,8 +1,9 @@
 {
   "schema": 1,
-  "id": "library-duo-trio-lips-2.9.61",
+  "id": "workbench-held-posts-picazor-2.0.124",
   "components": [
-    "standalone"
+    "workbench"
   ],
-  "publish": true
+  "publish": true,
+  "workbench_notes": "Groups shows downloaded photos waiting for duplicate review on their original posts. Picazor indexes can be checked against saved public media and report unverified items separately."
 }

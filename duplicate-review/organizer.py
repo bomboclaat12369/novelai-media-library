@@ -154,6 +154,7 @@ class Organizer:
                 if source.get('kind')=='library':continue
                 post=self.posts.setdefault(sid,{'id':sid,'label':source.get('label',sid),'kind':source.get('kind','folder'),'ids':[]})
                 post['ids'].append(ident)
+        self.held_by_post=download_posts.held_post_counts(intake,self.posts)
         self.batch_members,self.mixed_batch_members=download_posts.batch_post_members(self.posts,self.catalog)
         # Load only saved analysis. No source-image reads, comparisons or model downloads.
         self.load_vectors()
@@ -507,10 +508,12 @@ class Organizer:
                         shown=members.intersection(live)
                         if shown:
                             counts[number]={'count':len(shown),'remaining':len(shown-assigned),'cover':min(shown)}
+                    for number,held in self.held_by_post.get(p['id'],{}).items():
+                        counts.setdefault(number,{'count':0,'remaining':0,'cover':None})['held']=len(held)
                     if counts:batch_info[field]=counts
                 if batch_info:
                     batch_info['batches']=sorted(set().union(*batch_info.values()))
-                posts.append({k:v for k,v in p.items() if k!='ids'}|batch_info|{'count':len(visible),'remaining':sum(i not in assigned for i in live),'unresolved':len(visible)-len(live),'status':statuses.get(p['id'],'pending'),'mixed':self.is_mixed(p['id'],state.get('post_evidence',{})),'large':len(p['ids'])>=1000,'source_count':len(p['ids']),'cover':next(iter(live or visible),None)})
+                posts.append({k:v for k,v in p.items() if k!='ids'}|batch_info|{'held':sum(map(len,self.held_by_post.get(p['id'],{}).values())),'count':len(visible),'remaining':sum(i not in assigned for i in live),'unresolved':len(visible)-len(live),'status':statuses.get(p['id'],'pending'),'mixed':self.is_mixed(p['id'],state.get('post_evidence',{})),'large':len(p['ids'])>=1000,'source_count':len(p['ids']),'cover':next(iter(live or visible),None)})
             posts.sort(key=lambda p:(p['status']!='pending',p['remaining']==0,natural(p['label'])))
             total=sum(not r.get('quarantine_only') and i not in self.discarded for i,r in self.catalog.items())
             stills=organizer_auto_sets.available_stills(self)
@@ -784,8 +787,13 @@ class Organizer:
             labels={}
             for g in sets.values():
                 for i in g['members']:labels.setdefault(i,[]).append(g['name'])
-            return {'label':group.get('label',group.get('name')),'total':len(ids),'offset':offset,'ids':ids,'focus_id':focus_id,'hidden_assigned':hidden,'revealed_focus':revealed_focus,
-                    'images':[self.image(i)|{'display_name':self.original_name(i,source),'source_position':positions.get(i),'sets':labels.get(i,[])} for i in ids[offset:offset+60]],'job':self.bound[0]}
+            held = {}
+            if kind=='post' and offset==0:
+                for number,photos in self.held_by_post.get(ident,{}).items():
+                    if not batch or number==batch:
+                        held.update(photos)
+            return {'held_photos':sorted(held.items(),key=lambda row:row[1]),'label':group.get('label',group.get('name')),'total':len(ids),'offset':offset,'ids':ids,'focus_id':focus_id,'hidden_assigned':hidden,'revealed_focus':revealed_focus,
+                    'images':[self.image(i)|{'display_name':self.original_name(i,source),'source_position':positions.get(i),'post_position':((self.catalog[i].get('sources',{}).get(source,{}).get('position') or [None])[0] if held else None),'sets':labels.get(i,[])} for i in ids[offset:offset+60]],'job':self.bound[0]}
 
     def manual_search(self,body):
         with self.lock,self.bulk.lock:

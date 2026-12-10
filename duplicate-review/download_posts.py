@@ -177,6 +177,9 @@ def attach(catalog, database, legacy_stamps, *, only_versions=None):
             if user:
                 if not re.fullmatch(r'[A-Za-z0-9_-]{5,32}',str(post)) or url!='https://www.instagram.com/p/'+str(post)+'/':
                     continue
+            elif (entry or '').startswith('https://picazor.com/'):
+                if not re.fullmatch('[a-fA-F0-9]{24}',str(post)):
+                    continue
             elif not str(post).isdigit():
                 continue
             if status == 'located':
@@ -254,18 +257,7 @@ def attach(catalog, database, legacy_stamps, *, only_versions=None):
                 touched.add(ident)
             if digest in batches and only_versions is None:
                 item['auto_batch'] = batches[digest]
-            sid = 'instagram:'+user+':'+str(post) if user else 'forum:smg:'+str(post)
-            label = ((str(date)+' Â· ') if date else '')+user+' / '+str(post) if user else ((str(date)+' - ') if date else '')+'Post '+str(post)
-            kind='instagram' if user else 'forum'
-            if entry and entry.startswith('https://www.twpornstars.com/'):
-                kind,sid='gallery','twpornstars:'+str(post)
-                label=f'TWPornstars / {post}'
-            if entry and entry.startswith('https://x.com/'):
-                kind,sid='twitter','twitter:'+str(post)
-                label=f"{date or ''} Â· X / {post}"
-            elif entry and entry.startswith('https://www.famousboard.com/'):
-                sid='forum:famousboard:'+str(post)
-                label=f"{date or ''} Â· FamousBoard / {post}"
+            kind,sid,label = post_identity(entry,post,date)
             origin = {'kind':kind,'key':sid,'label':label,
                 'post_id':str(post),'post_date':date,'post_url':url,'source_url':source,'entry_url':entry,
                 'media_key':key,'position':[pos,*json.loads(child)],'original_name':name,
@@ -279,6 +271,49 @@ def attach(catalog, database, legacy_stamps, *, only_versions=None):
             if origin not in item['origins']:
                 item['origins'].append(origin)
             item['sources'].setdefault(sid, origin)
+
+
+def post_identity(entry, post, day):
+    user = account(entry)
+    prefix = f'{day} · ' if day else ''
+    if user:
+        return 'instagram', f'instagram:{user}:{post}', f'{prefix}{user} / {post}'
+    for domain, kind, key, title in (
+            ('https://x.com/', 'twitter', 'twitter', 'X'),
+            ('https://www.famousboard.com/', 'forum', 'forum:famousboard', 'FamousBoard'),
+            ('https://www.twpornstars.com/', 'gallery', 'twpornstars', 'TWPornstars'),
+            ('https://picazor.com/', 'picazor', 'picazor', 'Picazor')):
+        if (entry or '').startswith(domain):
+            return kind, f'{key}:{post}', f'{prefix}{title} / {post}'
+    return 'forum', 'forum:smg:'+str(post), f'{prefix}Post {post}'
+
+
+def held_post_counts(database, posts):
+    """Pending duplicate decisions remain outside the actionable Organizer catalog."""
+    if not database.is_file():
+        return {}
+    with reader(database) as db:
+        tables = {row[0] for row in db.execute('SELECT name FROM sqlite_schema')}
+        if not {'occurrences','media','source_details','auto_review','objects'} <= tables:
+            return {}
+        batch = 'COALESCE(b.number,1)' if 'auto_batches' in tables else '1'
+        batches = 'LEFT JOIN auto_batches b ON b.digest=m.digest' if 'auto_batches' in tables else ''
+        rows = db.execute(f"""SELECT s.entry_url,o.post_id,o.post_date,{batch} AS batch_number,
+                                   m.digest,MIN(o.link_position)
+                            FROM auto_review a JOIN media m ON m.digest=a.digest
+                            JOIN occurrences o ON o.media_key=m.media_key
+                            JOIN source_details s ON (s.post_url,s.link_position,s.child_position,s.media_key)
+                              =(o.post_url,o.link_position,o.child_position,o.media_key)
+                            JOIN objects obj ON obj.digest=m.digest {batches}
+                            WHERE a.decision='duplicate' AND m.status='complete'
+                            AND lower(substr(obj.filename,66)) IN ('jpg','jpeg','png','webp','gif','avif','bmp','tiff','tif')
+                            GROUP BY s.entry_url,o.post_id,o.post_date,batch_number,m.digest ORDER BY MIN(o.link_position),m.digest""")
+        result = {}
+        for entry, post, day, number, digest, position in rows:
+            kind, sid, label = post_identity(entry,post,day)
+            posts.setdefault(sid,dict(id=sid,label=label,kind=kind,ids=[]))
+            result.setdefault(sid,{}).setdefault(number,{})[digest] = position
+        return result
 
 
 def batch_post_members(posts, catalog):
