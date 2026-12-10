@@ -31,29 +31,40 @@ def tile(link,poster):
 
 
 def read_page(page,url,selector,paused,note):
-    response=page.goto(url,wait_until='domcontentloaded',timeout=60000)
-    deadline=time.monotonic()+180
-    while not paused():
-        if page.is_closed():
-            raise ValueError('The Workbench Edge window closed before the gallery loaded.')
-        if page.url.split('#')[0]==url and page.locator(selector).count():
-            return True
-        title=page.title().strip().lower()
-        challenge=title.startswith('just a moment') or page.get_by_text(
-            re.compile(r'^\s*(performing security verification|verify you are human|verifying you are human)[.!…\s]*$',re.I)
-        ).count()>0
-        if challenge:
-            message='Verification required in Workbench Edge. If the prompt repeats, stop and retry later.'
-        else:
-            if response and response.status>=400 and page.url==response.url:
-                raise ValueError(f'TWPornstars returned HTTP {response.status} before the gallery loaded.')
-            message='Waiting for the gallery to load in Workbench Edge.'
-        if time.monotonic()>deadline:
-            raise ValueError('TWPornstars verification did not complete in Workbench Edge.' if challenge
-                             else 'The profile opened, but no supported gallery media appeared in Workbench Edge.')
-        note(message)
-        page.wait_for_timeout(1500)
-    return False
+    response=None
+
+    def on_response(received):
+        nonlocal response
+        if received.request.is_navigation_request() and received.frame==page.main_frame:
+            response=received
+
+    page.on('response',on_response)
+    try:
+        page.goto(url,wait_until='domcontentloaded',timeout=60000)
+        deadline=time.monotonic()+180
+        while not paused():
+            if page.is_closed():
+                raise ValueError('The Workbench Edge window closed before the gallery loaded.')
+            if page.url.split('#')[0]==url and page.locator(selector).count():
+                return True
+            title=page.title().strip().lower()
+            challenge=(response is not None and response.headers.get('cf-mitigated')=='challenge') or title.startswith('just a moment') or page.get_by_text(
+                re.compile(r'^\s*(performing security verification|verify you are human|verifying you are human)[.!…\s]*$',re.I)
+            ).count()>0
+            if challenge:
+                message='Verification required in Workbench Edge. If the prompt repeats, stop and retry later.'
+            else:
+                if response and response.status>=400 and page.url==response.url:
+                    raise ValueError(f'TWPornstars returned HTTP {response.status} before the gallery loaded.')
+                message='Waiting for the gallery to load in Workbench Edge.'
+            if time.monotonic()>deadline:
+                raise ValueError('TWPornstars verification did not complete in Workbench Edge.' if challenge
+                                 else 'The profile opened, but no supported gallery media appeared in Workbench Edge.')
+            note(message)
+            page.wait_for_timeout(1500)
+        return False
+    finally:
+        page.remove_listener('response',on_response)
 
 
 def browse(context,url,mode,paused,note,start_page=1):

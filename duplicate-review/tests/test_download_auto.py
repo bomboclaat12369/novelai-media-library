@@ -272,8 +272,8 @@ class AutoDownloads(unittest.TestCase):
         from unittest.mock import Mock, patch
         page=Mock()
         page.url=auto_gallery.ROOT+'/example'
-        page.goto.return_value.url=page.url
-        page.goto.return_value.status=403
+        response=Mock(url=page.url,status=403,headers={},frame=page.main_frame)
+        page.goto.side_effect=lambda *args,**kwargs:page.on.call_args.args[1](response)
         page.is_closed.return_value=False
         page.locator.return_value.count.return_value=0
         page.title.return_value='Just a moment...'
@@ -286,6 +286,25 @@ class AutoDownloads(unittest.TestCase):
         page.get_by_text.return_value.count.return_value=0
         with self.assertRaisesRegex(ValueError,'HTTP 403'):
             auto_gallery.read_page(page,page.url,'img',lambda:False,note)
+
+    def test_gallery_uses_new_document_status_after_manual_verification(self):
+        from unittest.mock import Mock
+        page=Mock()
+        page.url=auto_gallery.ROOT+'/example'
+        def enter(status,headers):
+            response=Mock(status=status,headers=headers,url=page.url,frame=page.main_frame)
+            page.on.call_args.args[1](response)
+        page.goto.side_effect=lambda *args,**kwargs:enter(403,{'cf-mitigated':'challenge'})
+        page.wait_for_timeout.side_effect=lambda ms:enter(200,{})
+        page.is_closed.return_value=False
+        page.title.return_value='Profile'
+        page.get_by_text.return_value.count.return_value=0
+        page.locator.return_value.count.side_effect=[0,0,1]
+        note=Mock()
+        self.assertTrue(auto_gallery.read_page(page,page.url,'img',lambda:False,note))
+        self.assertIn('Verification required',note.call_args_list[0].args[0])
+        self.assertIn('gallery to load',note.call_args_list[1].args[0])
+        page.remove_listener.assert_called_once_with(*page.on.call_args.args)
 
     def test_gallery_autoplay_cannot_substitute_another_video(self):
         url=auto_gallery.ROOT+'/p/42'
