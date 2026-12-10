@@ -3,7 +3,8 @@ from datetime import date, datetime
 from html.parser import HTMLParser
 import re
 import os
-import shutil
+import json
+from pathlib import Path
 import subprocess
 import time
 from urllib.parse import urlsplit
@@ -176,33 +177,32 @@ def board_page(url,page):
     return parsed
 
 
-class Original(HTMLParser):
-    def __init__(self):
-        super().__init__()
-        self.url=None
-
-    def handle_starttag(self,tag,attrs):
-        url=dict(attrs).get('src') or ''
-        if tag=='img' and re.fullmatch(r'https://[a-z0-9]+\.imagetwist\.com/i/[^"\s]+',url):
-            self.url=url
+class GalleryTransferError(ValueError):
+    """A short diagnostic suitable for the post's failure report."""
 
 
-def transfer(row,folder):
+def transfer(row, folder, install):
+    token = ''
     if 'link' in row:
         time.sleep(.5)
-        with request(row['link'],{'imagetwist.com'}) as response:
-            page=Original()
-            page.feed(response.read(2_000_000).decode('utf-8','replace'))
-        if not page.url or row['key'][10:] not in urlsplit(page.url).path:
-            raise ValueError('ImageTwist did not return the requested original.')
-        url=page.url
-        hosts={urlsplit(url).netloc}
+        token = row['key'].removeprefix('imagetwist')
+        url = row['link']
     else:
-        url=row['video_page']() if 'video_page' in row else row['cdn']
-        hosts={'pbs.twimg.com','video.twimg.com'}
-    dest=folder/('media.'+row['ext'])
-    with request(url,hosts) as response, dest.open('xb') as out:
-        shutil.copyfileobj(response,out)
-        if response.headers.get('Content-Length') and int(response.headers['Content-Length'])!=out.tell():
-            raise ValueError('Incomplete transfer.')
-    return dest
+        url = row['video_page']() if 'video_page' in row else row['cdn']
+    python = install / '.gallery-dl-patched/Scripts/python.exe'
+    helper = Path(__file__).with_name('gallery_transfer.py')
+    if not python.is_file():
+        raise GalleryTransferError('Workbench gallery-dl runtime is missing')
+    result = subprocess.run(
+        [str(python), '-B', str(helper), str(folder.resolve())],
+        input=json.dumps([url, token]), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        encoding='utf-8', errors='replace')
+    if result.returncode:
+        reason = result.stdout.strip()
+        if not re.fullmatch(r'HTTP [45]\d\d|gallery-dl (?:did not save a complete file|could not complete this transfer)', reason):
+            reason = 'gallery-dl transfer failed'
+        raise GalleryTransferError(reason)
+    files = list(folder.glob('media.*'))
+    if len(files) != 1 or files[0].suffix == '.part':
+        raise GalleryTransferError('gallery-dl did not save a complete file')
+    return files[0]

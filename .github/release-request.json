@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "id": "workbench-gallery-navigation-2.0.122",
+  "id": "workbench-gallery-transfers-2.0.123",
   "components": [
     "workbench"
   ],
   "publish": true,
-  "workbench_notes": "TWPornstars follows the current gallery page response after a manual verification, and keeps waiting for its photos and videos to appear."
+  "workbench_notes": "Auto-download now uses gallery-dl to save X photos and videos and resolve ImageTwist originals. Blocked transfers report their HTTP status."
 }

@@ -337,10 +337,10 @@ def sync(queue,install,src,archives,mode,update,paused,token=''):
             for row in pending:
                 result=dict(key=row['key'],position=row['num'])
                 try:
-                    result['status']=queue.receive(row['key'],lambda folder:feeds.transfer(row,folder),validate_media)
+                    result['status']=queue.receive(row['key'],lambda folder:feeds.transfer(row,folder,install),validate_media)
                 except Exception as exc:
                     stop_on_storage_error(exc)
-                    reason=f'HTTP {exc.code}' if isinstance(exc,HTTPError) else type(exc).__name__
+                    reason=str(exc) if isinstance(exc,feeds.GalleryTransferError) else (f'HTTP {exc.code}' if isinstance(exc,HTTPError) else type(exc).__name__)
                     result.update(status='failed',error=reason)
                     src['issue']=reason+' · post '+row['post']
                 outcomes.append(result)

@@ -48,7 +48,7 @@ class AutoDownloads(unittest.TestCase):
         def listing(install,url):
             for n,ext in enumerate(('jpg','jpg','jpg','mp4'),1):
                 yield feeds.x_row(f'WB|Test_User|123456|0|{n}|2026-01-01|{ext}|https://pbs.twimg.com/a','test_user')
-        def transfer(row,folder):
+        def transfer(row,folder,install):
             calls.append(row['key'])
             path=folder/'a.jpg'
             Image.new('RGB',(180,240),'blue').save(path)
