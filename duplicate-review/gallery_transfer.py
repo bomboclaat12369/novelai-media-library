@@ -23,6 +23,9 @@ def download(url, token, folder):
     if token:
         if not re.fullmatch(r'[a-z0-9]{12}', token) or url != 'https://imagetwist.com/' + token:
             raise ValueError('Invalid image link')
+    elif host=='picazor.com':
+        if not re.fullmatch(r'https://picazor\.com/uploads/[A-Za-z0-9_./%-]+',url) or '..' in url:
+            raise ValueError('Invalid Picazor media URL')
     elif urlsplit(url).scheme != 'https' or host not in ('pbs.twimg.com', 'video.twimg.com'):
         raise ValueError('Invalid media host')
     extr = extractor.find(url)

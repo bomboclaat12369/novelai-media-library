@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "id": "workbench-held-posts-picazor-2.0.124",
+  "id": "workbench-picazor-downloads-2.0.125",
   "components": [
     "workbench"
   ],
   "publish": true,
-  "workbench_notes": "Groups shows downloaded photos waiting for duplicate review on their original posts. Picazor indexes can be checked against saved public media and report unverified items separately."
+  "workbench_notes": "Picazor downloads use the normal media-type filter, archive checks, duplicate screening and batch review."
 }

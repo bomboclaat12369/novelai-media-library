@@ -236,6 +236,11 @@ def listing(src,install,update,mode,directory,paused,previous,mark,position=None
         rows=progress.social_rows(lambda cursor:feeds.x_feed(install,url,cursor) if cursor else feeds.x_feed(install,url),
                                   'media',position,src,update)
         yield from recent(rows,'media',previous,mark,src,paused)
+    elif src['kind']=='Picazor':
+        from auto_picazor import entries
+        src['detail']='Listing Picazor gallery items'
+        update()
+        yield from recent(entries(install,url),'picazor',previous,mark,src,paused)
     elif src['kind']=='TWPornstars':
         from auto_gallery import gallery
         def note(message):
@@ -411,7 +416,7 @@ def sync(queue,install,src,archives,mode,update,paused,token=''):
                     else:
                         with closing(queue.connect()) as db, db:
                             old=db.execute('SELECT status FROM media WHERE media_key=?',(key,)).fetchone()
-                            initial='archive_review' if key in archive and (not old or old[0] in ('queued','failed')) else 'queued'
+                            initial='archive_review' if (key in archive or row.get('archive_key') in archive) and (not old or old[0] in ('queued','failed')) else 'queued'
                             queue.observe_in(db,key,post_url=row['url'],post_id=row['post'],post_date=row['date'],
                                 position=row['num'],child='[]',source_url=row.get('link',row['url']),initial=initial,
                                 original_name=row.get('name') or f"{row['media']}_{row['num']}.{row['ext']}",entry_url=url)
@@ -590,11 +595,7 @@ def start(pilot,current,collection,body):
                     break
                 continuing=bool(resume and src['phase'] in ('Checking','Paused'))
                 try:
-                    if src['kind']=='Picazor':
-                        import auto_picazor
-                        with single_worker(directory):
-                            auto_picazor.check(queue,install,src,mode,update,marker.exists)
-                    elif src['kind']=='SocialMediaGirls':
+                    if src['kind']=='SocialMediaGirls':
                         forum(queue,install,src,config['archives'],mode,update,token,collection,current,continuing)
                     else:
                         with single_worker(directory):
