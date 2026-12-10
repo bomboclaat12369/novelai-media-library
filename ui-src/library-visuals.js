@@ -212,7 +212,7 @@
       tile.append(el('span','libPhotoTip'));
     }
     const labels=[];
-    for(const [selector,text] of [['.naiMainBadge','Main'],['.naiReplacementBadge','Needs replacement'],['.naiDuoBadge','Duo'],['.naiSetCover216[aria-pressed=true]','Cover']]){
+    for(const [selector,text] of [['.naiMainBadge','Main'],['.naiReplacementBadge','Needs replacement'],['.naiDuoBadge','Duo'],['.naiTrioBadge','Trio'],['.naiSetCover216[aria-pressed=true]','Cover']]){
       if(tile.querySelector(selector))labels.push(text);
     }
     tile.querySelector('.libPhotoTip').textContent=labels.join(' · ');

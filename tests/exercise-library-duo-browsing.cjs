@@ -29,7 +29,10 @@ async function check(base, channel) {
         assert(!entries.includes(setOnly),mode);
       }
     }
-    for(const id of [front,back,main])assert.equal(await badge(id).innerText(),'Duo');
+    for(const id of [front,back,main]){
+      assert.equal(await badge(id).getAttribute('aria-label'),'Duo');
+      assert.equal(await badge(id).innerText(),'');
+    }
     const search=page.locator('#search');
     await search.fill(name(back));
     await tile(front).waitFor({state:'detached'});
@@ -61,7 +64,7 @@ async function check(base, channel) {
     const entries=await ids();
     assert.equal(entries.indexOf(back),entries.indexOf(front)+1);
     assert.equal(entries.indexOf(main),entries.indexOf(setOnly)+1);
-    console.log('Verified plain Duo badges, front-first sort order, filtered pairs and Set-only partner viewing.');
+    console.log('Verified Duo icons, front-first sort order, filtered pairs and Set-only partner viewing.');
   } finally {await browser.close();}
 }
 check(process.argv[2],process.argv[3]).catch(e=>{console.error(e);process.exitCode=1;});

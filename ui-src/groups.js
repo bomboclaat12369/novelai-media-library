@@ -18,8 +18,9 @@
     #naiMemberships button{font-size:11px;padding:4px 7px;max-width:100%;overflow-wrap:anywhere}
     .naiSmallIcon{width:14px;height:14px;display:inline-block;vertical-align:middle;flex-shrink:0;pointer-events:none;filter:drop-shadow(0 1px 2px #000) drop-shadow(0 0 1px #000)}
     .naiGroupBadge,.naiMainBadge,.naiVideoBadge{position:absolute;z-index:3;display:grid;place-items:center;width:16px;height:16px;padding:0;background:none;color:#eeeaff;line-height:1;pointer-events:none}
-    .naiDuoBadge{position:absolute;left:4px;bottom:4px;z-index:3;padding:2px 6px;border:1px solid #d7a7ac;border-radius:4px;background:#482537;color:#fff3f0;font:600 11px/1.2 system-ui;pointer-events:none}
-    .tile:has(.naiLibraryRank)>.naiDuoBadge,.tile:has(.naiRecentSetCaption)>.naiDuoBadge{bottom:26px}
+    /* Show the kiss from the upper-right of the approved 1050 × 1500 Duo frame. */
+    .naiCardMembershipBadge{position:absolute;top:4px;right:4px;z-index:3;width:27px;height:18px;box-sizing:border-box;border:1px solid #a97576;border-radius:5px;background-color:#efdbca;background-size:105px 150px;background-position:-70px -2px;background-repeat:no-repeat;box-shadow:0 1px 3px #130912b3}
+    .tile:has(>.star,>.featuredMark)>.naiCardMembershipBadge{top:25px}
     .naiDuoLightFlip{position:absolute;bottom:14px;left:50%;transform:translateX(-50%);z-index:5}
     .naiGroupBadge{bottom:4px;right:4px}.naiMainBadge{top:5px;left:27px;color:#a1e1d0}.naiVideoBadge{bottom:4px;left:4px;color:#fff}
     .tile:has(> .naiGroupBadge) > .naiReplacementBadge{bottom:24px}
@@ -32,38 +33,48 @@
     .naiSetCount{font-size:9px!important}.naiSetCoverBtn[aria-pressed="true"]{color:#ffdb66}
     .naiGroupAssign{display:flex;flex-direction:column;gap:12px}
   `;
+  const kissFrame = typeof naiCardEditionAssets !== 'undefined' && naiCardEditionAssets.duo?.art;
+  if (kissFrame) style.textContent += '.naiCardMembershipBadge{background-image:url(' + JSON.stringify(kissFrame) + ')}';
   root.appendChild(style);
   let snapshot=null, index=new Map();
   function memberships(id,lib){
     if(lib!==snapshot){snapshot=lib;index=new Map();for(const s of lib?.sets || [])if((s.kind||'set')==='set')for(const mid of s.media_ids || []){if(!index.has(mid))index.set(mid,[]);index.get(mid).push(s);}}
     return index.get(id)||[];
   }
-  let indexedSets, duoByPhoto=new Map();
-  function duoFor(id,lib){
-    if(!lib?.sets)return null;
-    if(indexedSets!==lib.sets){
-      indexedSets=lib.sets;duoByPhoto=new Map();
-      for(const group of lib.sets){
-        if((group.kind || 'set')!=='set' || group.in_purgatory)continue;
-        const recipes=[group.after_hours_duo,...Object.values(group.after_hours_duos || {})].filter(Boolean);
-        if(!recipes.length)continue;
-        const members=new Set(group.media_ids);
-        for(const recipe of recipes){
-          const ids=recipe.media_ids;
-          if(recipe.version!==1 || !Array.isArray(ids) || ids.length!==2 || ids[0]===ids[1] ||
-             !ids.every(mid=>members.has(mid) && !duoByPhoto.has(mid)))continue;
-          const duo={ids,owner:group.character_id};
-          ids.forEach(mid=>duoByPhoto.set(mid,duo));
+  let indexedSets, cardByPhoto = new Map();
+  function cardFor(id, lib) {
+    if (!lib?.sets) return null;
+    if (indexedSets !== lib.sets) {
+      indexedSets = lib.sets;
+      cardByPhoto = new Map();
+      for (const group of lib.sets) {
+        if ((group.kind || 'set') !== 'set' || group.in_purgatory) continue;
+        const duos = [group.after_hours_duo, ...Object.values(group.after_hours_duos || {})].filter(Boolean);
+        const trios = Object.values(group.after_hours_trios || {});
+        if (!duos.length && !trios.length) continue;
+        const members = new Set(group.media_ids);
+        for (const [kind, recipes, faces] of [['Duo', duos, 2], ['Trio', trios, 3]]) {
+          for (const recipe of recipes) {
+            const ids = recipe?.media_ids;
+            if (recipe?.version !== 1 || !Array.isArray(ids) || ids.length !== faces ||
+                new Set(ids).size !== faces || !ids.every(mid => members.has(mid) && !cardByPhoto.has(mid))) continue;
+            const card = { kind, ids, owner: group.character_id };
+            for (const mid of ids) cardByPhoto.set(mid, card);
+          }
         }
       }
     }
-    const duo=duoByPhoto.get(id);
-    if(!duo)return null;
-    return duo.ids.every(mid=>{
-      const m=root.naiFindMedia(mid,lib);
-      return m && m.character_id===duo.owner && (m.media_type || 'image')==='image' &&
-        !m.in_review && !m.in_purgatory && !m.flagged_for_removal;
-    }) ? duo.ids : null;
+    const card = cardByPhoto.get(id);
+    if (!card) return null;
+    return card.ids.every(mid => {
+      const media = root.naiFindMedia(mid, lib);
+      return media && media.character_id === card.owner && (media.media_type || 'image') === 'image' &&
+        !media.in_review && !media.in_purgatory && !media.flagged_for_removal;
+    }) ? card : null;
+  }
+  function duoFor(id, lib) {
+    const card = cardFor(id, lib);
+    return card?.kind === 'Duo' ? card.ids : null;
   }
   root.naiDuoPartner=(id,lib)=>{
     const ids=duoFor(id,lib);
@@ -86,9 +97,14 @@
   root.naiPaintGroupBadge=(tile,m,lib)=>{
     const groups=memberships(m.id,lib);
     if(!groups.length)return;
-    if(duoFor(m.id,lib)){
-      const duo=document.createElement('span');
-      duo.className='naiDuoBadge';duo.textContent='Duo';tile.append(duo);
+    const card = cardFor(m.id, lib);
+    if (card) {
+      const mark = document.createElement('span');
+      mark.className = 'naiCardMembershipBadge ' + (card.kind === 'Duo' ? 'naiDuoBadge' : 'naiTrioBadge');
+      mark.title = card.kind;
+      mark.setAttribute('role', 'img');
+      mark.setAttribute('aria-label', card.kind);
+      tile.append(mark);
     }
     const badge=document.createElement('span');badge.className='naiGroupBadge';badge.innerHTML=root.naiIconSvg('link');
     badge.title=groups.map(s=>`${kind(s)}: ${s.name}`).join('\n');badge.setAttribute('aria-label',badge.title);tile.appendChild(badge);
