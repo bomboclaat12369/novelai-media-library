@@ -242,7 +242,9 @@ def listing(src,install,update,mode,directory,paused,previous,mark,position=None
         update()
         yield from recent(entries(install,url),'picazor',previous,mark,src,paused)
     elif src['kind']=='TWPornstars':
-        from auto_gallery import gallery
+        from auto_cyberdrop import entries as gallery, runtime
+        if not runtime().is_file():
+            from auto_gallery import gallery
         def note(message):
             if src['detail']!=message:
                 src['detail']=message
@@ -403,7 +405,7 @@ def sync(queue,install,src,archives,mode,update,paused,token=''):
                     position['last_post']=row['post']
                     progress.observe(src,row,previous,mark,position)
                     key=row['key']
-                    if key in seen and src['kind']!='FamousBoard':
+                    if key in seen and src['kind'] not in ('FamousBoard','TWPornstars'):
                         continue
                     repeated=key in seen
                     seen.add(key)

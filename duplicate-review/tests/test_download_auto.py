@@ -40,6 +40,45 @@ class AutoDownloads(unittest.TestCase):
         self.assertNotIn('error',state['batch'])
         return state
 
+    def test_cyberdrop_pagination_intake_and_repeat(self):
+        import auto_cyberdrop
+        url = auto_gallery.ROOT + '/example'
+        auto.save(self.q, url, [])
+        pages = {
+            1: [auto_gallery.tile('/p/11','https://pbs.twimg.com/media/first.jpg:small'),
+                auto_gallery.tile('/p/12','https://pbs.twimg.com/ext_tw_video_thumb/99/a.jpg:small')],
+            2: [auto_gallery.tile('/p/13','https://pbs.twimg.com/media/first.jpg:small'),
+                auto_gallery.tile('/p/14','https://pbs.twimg.com/media/second.jpg:small')],
+        }
+        fetched = []
+        def native(state, operation, target, folder, *, number=1, **kwargs):
+            if operation == 'list':
+                return dict(rows=pages[number],more=number==1)
+            self.assertEqual(operation, 'photo')
+            fetched.append(target)
+            Image.new('RGB',(12,14),'red' if target.endswith('/11') else 'blue').save(folder/'result.jpg')
+            return {'downloaded':True}
+        with patch.object(auto_cyberdrop,'runtime',return_value=Path(__file__)), patch.object(auto_cyberdrop,'run_native',native):
+            row = self.run_batch(url)['batch']['rows'][0]
+            self.assertEqual((row['phase'], row['filtered'], row['checked']), ('Finished',1,3))
+            self.run_batch(url,full=True)
+        self.assertEqual(fetched,[auto_gallery.ROOT+'/p/11',auto_gallery.ROOT+'/p/14'])
+        with closing(self.q.connect()) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM occurrences WHERE media_key='twphoto:first'").fetchone()[0],2)
+
+    def test_cyberdrop_partial_listing_remains_retryable(self):
+        import auto_cyberdrop
+        url = auto_gallery.ROOT + '/example'
+        auto.save(self.q, url, [])
+        def repeated(*args, **kwargs):
+            return dict(rows=[auto_gallery.tile('/p/12','https://pbs.twimg.com/ext_tw_video_thumb/99/a.jpg:small')],more=True)
+        with patch.object(auto_cyberdrop,'runtime',return_value=Path(__file__)), patch.object(auto_cyberdrop,'run_native',repeated):
+            row = self.run_batch(url)['batch']['rows'][0]
+        self.assertEqual(row['phase'],'Stopped')
+        self.assertIn('repeated',row['detail'])
+        with closing(self.q.connect()) as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM auto_checkpoints').fetchone()[0],0)
+
     def test_picazor_downloads_new_photos_and_keeps_the_gallery_origin(self):
         import auto_picazor
         profile='https://picazor.com/en/test_user'

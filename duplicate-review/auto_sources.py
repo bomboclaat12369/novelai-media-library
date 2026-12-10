@@ -184,6 +184,9 @@ class GalleryTransferError(ValueError):
 
 
 def transfer(row, folder, install):
+    if 'cyberdrop_state' in row:
+        from auto_cyberdrop import transfer as cyberdrop_transfer
+        return cyberdrop_transfer(row, folder)
     token = ''
     if 'link' in row:
         time.sleep(.5)
