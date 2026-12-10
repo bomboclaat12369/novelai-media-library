@@ -42,6 +42,10 @@ def original_sequence(catalog, source, ids):
             match = re.match(r'(\d+)_(\d+)_', name)
             if match and source.endswith(':'+match[1]):
                 positions.append([int(match[2])])
+        if not positions and source.startswith('instagram:'):
+            order = original_order_key(name,source)
+            if order[0] == 0:
+                positions.append([order[1]])
         return (0,min(positions),ident) if positions else (1,original_order_key(name,source),ident)
     return sorted(ids,key=position)
 

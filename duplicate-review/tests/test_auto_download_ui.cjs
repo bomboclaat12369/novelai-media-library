@@ -6,7 +6,7 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES + '/pl
 
 (async () => {
   const fixture = spawn(process.env.WORKBENCH_PYTHON || 'python3',
-    ['-B','duplicate-review/tests/serve_organizer.py','--download-preview','--auto-download'], {stdio:['pipe','pipe','inherit']});
+    ['-B','duplicate-review/tests/serve_organizer.py','--download-preview','--auto-download','--auto-repost'], {stdio:['pipe','pipe','inherit']});
   let browser;
   try {
     const lines = createInterface({input:fixture.stdout});
@@ -40,7 +40,7 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES + '/pl
     await scan.selectOption('full');
     await page.getByLabel('Media to download').selectOption('both');
     await page.getByRole('button',{name:'Download new',exact:true}).click();
-    await page.getByText('1 checked · 1 new',{exact:true}).waitFor();
+    await page.getByText('2 checked · 1 new',{exact:true}).waitFor();
     await scan.waitFor();
     assert.equal(await scan.inputValue(),'auto');
     await page.locator('.ad-source').getByText(/Full scan/).waitFor();
@@ -48,11 +48,23 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES + '/pl
     await groups.click();
     const source=page.locator('#sourceFilter');
     await page.waitForFunction(()=>document.querySelector('#sourceFilter').value==='batch:1'&&currentId==='twitter:123456'&&!busy);
-    assert.deepEqual(await source.locator('option').allTextContents(),['All sources','Instagram posts','Forum posts','Auto-download batch #1']);
+    assert.deepEqual(await source.locator('option').allTextContents(),['All sources','Instagram posts','X posts','Forum posts','Auto-download batch #1','Auto-download batch #1 + existing photos']);
     assert.equal(await page.locator('#order').inputValue(),'original');
     assert.equal(await page.locator('#postList .post').count(),1);
     await page.waitForFunction(()=>document.querySelector('#grid .card img')?.naturalWidth>0);
     assert.ok(await page.locator('#autoSets').isVisible());
+    const photo=await page.locator('#grid .card').first().getAttribute('data-id');
+    await source.selectOption('mixed:1');
+    await page.waitForFunction(()=>!busy&&view.total===1);
+    assert.equal(await page.locator('#postList .post').count(),1);
+    await source.selectOption('twitter');
+    await page.waitForFunction(()=>!busy&&filtered().length===2&&filtered().every(p=>p.kind==='twitter'));
+    await page.getByRole('button',{name:/X \/ 123457/}).click();
+    await page.waitForFunction(()=>currentId==='twitter:123457'&&!busy);
+    assert.equal(await page.locator('#grid .card').first().getAttribute('data-id'),photo);
+    await source.selectOption('batch:1');
+    await page.waitForFunction(()=>currentId==='twitter:123456'&&!busy);
+
     assert.equal(await page.getByText(/to review$/).filter({hasText:/Downloads/}).count(),0);
     await page.getByRole('button',{name:'Downloads…',exact:true}).click();
     await instagram.check();

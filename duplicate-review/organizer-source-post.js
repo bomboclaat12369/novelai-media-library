@@ -17,6 +17,7 @@
   if (located.job !== data.job) throw Error('The collection changed in another window. Reopen the post.');
   restoreSession();
   tab = 'posts';
+  $('sourceFilter').value = 'all';
   $('order').value = 'original';
   await open('post', located.post, 0, false, located.focus, 'linked');
   for (const key of ['sourceCollection', 'sourcePost', 'sourcePhoto']) params.delete(key);

@@ -67,7 +67,7 @@ def compare_downloads(organizer, body):
         owner = config.get('character_id','')
         library = organizer.engine.library
         if owner and config.get('library_instance') and library.request('/api/tracking/status')['instance'] != config['library_instance']:
-            raise ValueError('Reconnect this collection’s Media Library before comparing downloads.')
+            raise ValueError('Reconnect this collectionâ€™s Media Library before comparing downloads.')
         library_id = library.catalog()['library_id'] if owner else ''
         organizer.engine.start([str(intake)], [str(p) for p in roots if not intake.is_relative_to(p)],
                                'balanced',owner,library_id,download_files=list(files.values()))
@@ -255,17 +255,17 @@ def attach(catalog, database, legacy_stamps, *, only_versions=None):
             if digest in batches and only_versions is None:
                 item['auto_batch'] = batches[digest]
             sid = 'instagram:'+user+':'+str(post) if user else 'forum:smg:'+str(post)
-            label = ((str(date)+' · ') if date else '')+user+' / '+str(post) if user else ((str(date)+' - ') if date else '')+'Post '+str(post)
+            label = ((str(date)+' Â· ') if date else '')+user+' / '+str(post) if user else ((str(date)+' - ') if date else '')+'Post '+str(post)
             kind='instagram' if user else 'forum'
             if entry and entry.startswith('https://www.twpornstars.com/'):
                 kind,sid='gallery','twpornstars:'+str(post)
                 label=f'TWPornstars / {post}'
             if entry and entry.startswith('https://x.com/'):
                 kind,sid='twitter','twitter:'+str(post)
-                label=f"{date or ''} · X / {post}"
+                label=f"{date or ''} Â· X / {post}"
             elif entry and entry.startswith('https://www.famousboard.com/'):
                 sid='forum:famousboard:'+str(post)
-                label=f"{date or ''} · FamousBoard / {post}"
+                label=f"{date or ''} Â· FamousBoard / {post}"
             origin = {'kind':kind,'key':sid,'label':label,
                 'post_id':str(post),'post_date':date,'post_url':url,'source_url':source,'entry_url':entry,
                 'media_key':key,'position':[pos,*json.loads(child)],'original_name':name,
@@ -279,6 +279,41 @@ def attach(catalog, database, legacy_stamps, *, only_versions=None):
             if origin not in item['origins']:
                 item['origins'].append(origin)
             item['sources'].setdefault(sid, origin)
+
+
+def batch_post_members(posts, catalog):
+    """Give each kept photo one review location while retaining all source posts."""
+    candidates = []
+    for post_id, post in posts.items():
+        photos = [catalog[i] for i in post['ids'] if not catalog[i].get('quarantine_only')]
+        incoming = [p for p in photos if p.get('auto_batch')]
+        if not incoming:
+            continue
+        real_post = post['kind'] in ('instagram', 'forum', 'twitter', 'gallery')
+        size = len({p['sha'] for p in photos})
+        direct = sum(not p['sources'][post_id].get('matched_version_sha') for p in incoming)
+        candidates.append(((not real_post, -size, -direct, post_id), photos, incoming))
+
+    batch_members = {}
+    mixed_members = {}
+    claimed = set()
+    mixed_claimed = set()
+
+    def assign(members, seen, post_id, number, photo):
+        key = (number, photo['sha'])
+        if key not in seen:
+            seen.add(key)
+            members.setdefault(post_id, {}).setdefault(number, set()).add(photo['id'])
+
+    for priority, photos, incoming in sorted(candidates, key=lambda candidate: candidate[0]):
+        post_id = priority[-1]
+        for photo in incoming:
+            assign(batch_members, claimed, post_id, photo['auto_batch'], photo)
+        for number in {photo['auto_batch'] for photo in incoming}:
+            for photo in photos:
+                assign(mixed_members, mixed_claimed, post_id, number, photo)
+    return batch_members, mixed_members
+
 
 
 def version_families(records):

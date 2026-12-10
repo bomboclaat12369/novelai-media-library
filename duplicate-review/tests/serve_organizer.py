@@ -242,6 +242,9 @@ with tempfile.TemporaryDirectory() as temp:
                     return
                 yield dict(url=src['url']+'/status/123456',post='123456',date='2026-01-01',
                            key='twitter123456_0_1',num=1,name='test.jpg',ext='jpg')
+                if '--auto-repost' in sys.argv:
+                    yield dict(url=src['url']+'/status/123457',post='123457',date='2026-01-01',
+                               key='twitter123457_0_1',num=1,name='reposted.jpg',ext='jpg')
             def transfer(row,path):
                 artwork(row.get('seed',126)).save(path/'test.jpg','JPEG',quality=row.get('quality',90 if row['post']=='99999' else 75))
                 return path/'test.jpg'

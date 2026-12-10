@@ -41,10 +41,24 @@ class DownloadPostsTests(unittest.TestCase):
                 artwork(50+pos).save(data,'PNG')
                 receive(queue,token,808,pos,token+'.png',data.getvalue())
                 auto_duplicates.scan(queue,bulk.current,engine,lambda _:None,lambda:False)
+            # Repost of the first photo in a smaller post. It retains a source
+            # page even when the batch lists its photo only under the fuller post.
+            queue.observe('first',post_id='809',post_url='https://forums.socialmediagirls.com/posts/809/',
+                          position=1,post_date='2026-12-02',child='[]',source_url='https://example.com/first')
             state=org.summary()
             post,=[p for p in state['posts'] if p['id']==sid]
             self.assertEqual(post['batches'],[1,2])
             self.assertEqual(post['count'],2)
+            self.assertEqual(post['mixed_batch_counts'][2]['count'],2)
+            combined=org.page('post',sid,order='original',batch=2,include_existing=True,remember=False)
+            self.assertEqual([org.original_name(i,sid) for i in combined['ids']],['second.png','first.png'])
+            self.assertEqual(post['batch_counts'][1]['count'],1)
+            self.assertNotIn('batches',next(p for p in state['posts'] if p['id']=='forum:smg:809'))
+            for number,name in ((1,'first.png'),(2,'second.png')):
+                narrowed=org.page('post',sid,batch=number,remember=False)
+                self.assertEqual([org.original_name(i,sid) for i in narrowed['ids']],[name])
+            self.assertEqual(org.page('post','forum:smg:809',remember=False)['total'],1)
+            self.assertEqual(org.page('post','forum:smg:809',batch=1,remember=False)['total'],0)
             self.assertEqual(state['match_stills'],before['match_stills']+2)
             page=org.page('post',sid,order='original',remember=False)
             photos=[p['id'] for p in page['images']]

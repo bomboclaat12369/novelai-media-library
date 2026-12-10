@@ -154,6 +154,7 @@ class Organizer:
                 if source.get('kind')=='library':continue
                 post=self.posts.setdefault(sid,{'id':sid,'label':source.get('label',sid),'kind':source.get('kind','folder'),'ids':[]})
                 post['ids'].append(ident)
+        self.batch_members,self.mixed_batch_members=download_posts.batch_post_members(self.posts,self.catalog)
         # Load only saved analysis. No source-image reads, comparisons or model downloads.
         self.load_vectors()
         self.load_dispositions()
@@ -184,9 +185,11 @@ class Organizer:
         self.parked={}
         for post,digest in parked:self.parked.setdefault(post,set()).add(digest)
 
-    def post_ids(self,post):
+    def post_ids(self,post,batch=0,include_existing=False):
         parked=self.parked.get(post,set())
-        return [i for i in self.posts[post]['ids'] if i not in self.discarded and not self.hashes(i)&parked]
+        membership=self.mixed_batch_members if include_existing else self.batch_members
+        allowed=membership.get(post,{}).get(batch,set()) if batch else None
+        return [i for i in self.posts[post]['ids'] if (allowed is None or i in allowed) and i not in self.discarded and not self.hashes(i)&parked]
 
     def unsorted_ids(self):
         parked=set().union(*self.parked.values()) if self.parked else set()
@@ -497,10 +500,17 @@ class Organizer:
             posts=[]
             for p in self.posts.values():
                 visible=self.post_ids(p['id']);live=[i for i in visible if not self.catalog[i].get('quarantine_only')]
-                # A source filter selects whole posts. Keep their canonical IDs, order,
-                # assignments and review status even when more than one run contributed.
-                batches=sorted({self.catalog[i]['auto_batch'] for i in live if self.catalog[i].get('auto_batch')})
-                posts.append({k:v for k,v in p.items() if k!='ids'}|({'batches':batches} if batches else {})|{'count':len(visible),'remaining':sum(i not in assigned for i in live),'unresolved':len(visible)-len(live),'status':statuses.get(p['id'],'pending'),'mixed':self.is_mixed(p['id'],state.get('post_evidence',{})),'large':len(p['ids'])>=1000,'source_count':len(p['ids']),'cover':next(iter(live or visible),None)})
+                batch_info={}
+                for field,membership in (('batch_counts',self.batch_members),('mixed_batch_counts',self.mixed_batch_members)):
+                    counts={}
+                    for number,members in membership.get(p['id'],{}).items():
+                        shown=members.intersection(live)
+                        if shown:
+                            counts[number]={'count':len(shown),'remaining':len(shown-assigned),'cover':min(shown)}
+                    if counts:batch_info[field]=counts
+                if batch_info:
+                    batch_info['batches']=sorted(set().union(*batch_info.values()))
+                posts.append({k:v for k,v in p.items() if k!='ids'}|batch_info|{'count':len(visible),'remaining':sum(i not in assigned for i in live),'unresolved':len(visible)-len(live),'status':statuses.get(p['id'],'pending'),'mixed':self.is_mixed(p['id'],state.get('post_evidence',{})),'large':len(p['ids'])>=1000,'source_count':len(p['ids']),'cover':next(iter(live or visible),None)})
             posts.sort(key=lambda p:(p['status']!='pending',p['remaining']==0,natural(p['label'])))
             total=sum(not r.get('quarantine_only') and i not in self.discarded for i,r in self.catalog.items())
             stills=organizer_auto_sets.available_stills(self)
@@ -724,14 +734,14 @@ class Organizer:
                             and (not sid or sid not in self.catalog[i].get('existing_sets', ())))
         return assigned
 
-    def page(self,kind,ident,offset=0,order='similar',remember=True,focus_id=None,expected_job=None,hide_assigned=False,reveal_focus=False):
+    def page(self,kind,ident,offset=0,order='similar',remember=True,focus_id=None,expected_job=None,hide_assigned=False,reveal_focus=False,batch=0,include_existing=False):
         with self.lock,self.bulk.lock:
             self.bind()
             if expected_job is not None and expected_job!=self.bound[0]:
                 raise ValueError('The collection changed in another window. Reopen the post.')
             if kind=='post':
                 group=self.posts.get(ident)
-                ids=self.post_ids(ident) if group else []
+                ids=self.post_ids(ident,batch,include_existing) if group else []
             elif kind=='set':
                 group=self.sets().get(ident);ids=group.get('members',[]) if group else []
             elif kind=='unsorted':group={'label':'Unsorted'};ids=self.unsorted_ids()
@@ -1011,7 +1021,7 @@ class Organizer:
     def session_preferences(value):
         if not isinstance(value,dict):raise ValueError('Invalid organizer preferences.')
         result={}
-        choices={'tab':('posts','sets'),'sourceFilter':('all','instagram','forum'),
+        choices={'tab':('posts','sets'),'sourceFilter':('all','instagram','twitter','forum'),
             'filter':('pending','all','remaining','large','ignored','deferred','reviewed'),
             'postSort':('default','nameAsc','nameDesc','most','fewest','remaining'),
             'setFilter':('all','favorites','uncategorized','categorized','purgatory','under_review'),
@@ -1020,7 +1030,7 @@ class Organizer:
         for key,options in choices.items():
             if value.get(key) in options:result[key]=value[key]
         source=value.get('sourceFilter')
-        if isinstance(source,str) and re.fullmatch(r'batch:[1-9][0-9]{0,9}',source):
+        if isinstance(source,str) and re.fullmatch(r'(?:batch|mixed):[1-9][0-9]{0,9}',source):
             result['sourceFilter']=source
         for key in ('search','sidebarSet'):
             if isinstance(value.get(key),str):result[key]=value[key][:500]
@@ -1397,7 +1407,7 @@ class Organizer:
                         post=body.get('post')
                         if post not in self.posts:raise ValueError('Choose a post.')
                         assigned={i for g in self.sets().values() for i in g['members']}
-                        ids=[i for i in self.post_ids(post) if i not in assigned and not self.catalog[i].get('quarantine_only')]
+                        ids=[i for i in self.post_ids(post,int(body.get('batch') or 0),body.get('include_existing') is True) if i not in assigned and not self.catalog[i].get('quarantine_only')]
                     if action=='restore_discard':
                         if not isinstance(ids,list) or len(ids)>15000 or any(i not in self.discarded for i in ids):raise ValueError('Choose discarded images to restore.')
                     else:ids=self.valid_ids(ids)

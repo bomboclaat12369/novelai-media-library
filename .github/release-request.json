@@ -1,8 +1,9 @@
 {
   "schema": 1,
-  "id": "library-right-click-set-preview-2.9.60",
+  "id": "workbench-batch-reposts-2.0.120",
   "components": [
-    "standalone"
+    "workbench"
   ],
-  "publish": true
+  "publish": true,
+  "workbench_notes": "Groups shows each kept batch photo once, adds existing photos from touched posts on request, and includes an X posts filter."
 }
