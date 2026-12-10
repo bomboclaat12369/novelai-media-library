@@ -31,14 +31,27 @@ def tile(link,poster):
 
 
 def read_page(page,url,selector,paused,note):
-    page.goto(url,wait_until='domcontentloaded',timeout=60000)
+    response=page.goto(url,wait_until='domcontentloaded',timeout=60000)
     deadline=time.monotonic()+180
     while not paused():
+        if page.is_closed():
+            raise ValueError('The Workbench Edge window closed before the gallery loaded.')
         if page.url.split('#')[0]==url and page.locator(selector).count():
             return True
-        if time.monotonic()>deadline or page.is_closed():
-            raise ValueError('Could not read the verified page. Open the gallery again.')
-        note('Waiting for verification or media in the Workbench Edge window')
+        title=page.title().strip().lower()
+        challenge=title.startswith('just a moment') or page.get_by_text(
+            re.compile(r'^\s*(performing security verification|verify you are human|verifying you are human)[.!…\s]*$',re.I)
+        ).count()>0
+        if challenge:
+            message='Verification required in Workbench Edge. If the prompt repeats, stop and retry later.'
+        else:
+            if response and response.status>=400 and page.url==response.url:
+                raise ValueError(f'TWPornstars returned HTTP {response.status} before the gallery loaded.')
+            message='Waiting for the gallery to load in Workbench Edge.'
+        if time.monotonic()>deadline:
+            raise ValueError('TWPornstars verification did not complete in Workbench Edge.' if challenge
+                             else 'The profile opened, but no supported gallery media appeared in Workbench Edge.')
+        note(message)
         page.wait_for_timeout(1500)
     return False
 
@@ -82,22 +95,35 @@ def browse(context,url,mode,paused,note,start_page=1):
 
 def gallery(directory,url,mode,paused,note,start_page=1):
     try:
-        from playwright.sync_api import sync_playwright
+        from playwright.sync_api import Error as BrowserError, sync_playwright
     except ImportError:
         raise ValueError('The gallery browser needs Playwright installed in Workbench.')
-    with sync_playwright() as runtime:
-        profile=Path(os.environ.get('LOCALAPPDATA',Path.home()))/'MediaWorkbenchGallery'/'Edge'
-        context=runtime.chromium.launch_persistent_context(str(profile),channel='msedge',
-            headless=False,accept_downloads=False,permissions=[],
-            args=['--no-first-run','--mute-audio','--autoplay-policy=user-gesture-required'])
-        try:
-            prevent_autoplay(context)
-            for row in browse(context,url,mode,paused,note,start_page):
-                if row['ext']=='mp4' and mode=='both':
-                    row['video_page']=lambda link=row['url'],poster=row['poster']: video_url(context,link,poster,paused,note)
-                yield row
-        finally:
-            context.close()
+    try:
+        with sync_playwright() as runtime:
+            profile=Path(os.environ.get('LOCALAPPDATA',Path.home()))/'MediaWorkbenchGallery'/'Edge'
+            context=runtime.chromium.launch_persistent_context(str(profile),channel='msedge',
+                headless=False,accept_downloads=False,permissions=[],
+                args=['--no-first-run','--mute-audio','--autoplay-policy=user-gesture-required'])
+            try:
+                prevent_autoplay(context)
+                for row in browse(context,url,mode,paused,note,start_page):
+                    if row['ext']=='mp4' and mode=='both':
+                        row['video_page']=lambda link=row['url'],poster=row['poster']: video_url(context,link,poster,paused,note)
+                    yield row
+            finally:
+                context.close()
+    except BrowserError as exc:
+        message=str(exc).lower()
+        network=re.search(r'net::(err_[a-z0-9_]+)',message)
+        if network:
+            detail='Workbench Edge could not load TWPornstars ('+network[1].upper()+').'
+        elif 'closed' in message:
+            detail='The Workbench Edge page or browser closed during the gallery check.'
+        elif 'timeout' in message:
+            detail='Workbench Edge timed out waiting for the gallery.'
+        else:
+            detail='Workbench Edge could not read the gallery ('+type(exc).__name__+').'
+        raise ValueError(detail) from exc
 
 
 def prevent_autoplay(context):

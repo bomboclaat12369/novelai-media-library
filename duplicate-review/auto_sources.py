@@ -39,7 +39,7 @@ def source(url):
             m = re.fullmatch(r'(/threads/\d+-[a-zA-Z0-9._-]+)(?:/page\d+)?/?',p.path)
             if m:
                 return 'FamousBoard',FB+m[1]
-    raise ValueError('Use an Instagram, X or TWPornstars profile, or a FamousBoard or SocialMediaGirls thread.')
+    raise ValueError('Source not saved. Workbench supports Instagram, X and TWPornstars profiles, and FamousBoard and SocialMediaGirls threads.')
 
 
 def x_row(line,user):

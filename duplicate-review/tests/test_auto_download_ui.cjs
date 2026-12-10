@@ -123,6 +123,20 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES + '/pl
     await page.waitForFunction(()=>document.querySelector('#sourceFilter')?.value==='batch:1'&&currentId==='twitter:123456');
 
     assert.deepEqual(errors,[]);
+    await page.route('**/api/organizer/download-status',async route=>{
+      const response=await route.fetch(),state=await response.json();
+      const row=state.auto.batch.rows[0];
+      Object.assign(row,{phase:'Stopped',detail:'Source verification did not complete.'});
+      Object.assign(state.auto.batch,{running:false,screen:'Complete'});
+      await route.fulfill({json:state});
+    });
+    await page.getByRole('button',{name:/^Downloads/}).first().click();
+    await page.getByText('Auto-download · Incomplete',{exact:true}).waitFor();
+    await page.getByText('Manage sources',{exact:true}).click();
+    await page.getByLabel('Auto-download link').fill('https://example.org/unsupported');
+    await page.getByRole('button',{name:'Download new',exact:true}).click();
+    await page.getByText(/This link is still unsaved/).waitFor();
+    await page.getByRole('button',{name:'Retry affected sources'}).waitFor();
     console.log('Auto-download source persistence, repeat, duplicate gate, numbered Groups, filters and reload passed.');
   } finally {
     if(browser) await browser.close();

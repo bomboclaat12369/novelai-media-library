@@ -268,6 +268,25 @@ class AutoDownloads(unittest.TestCase):
         self.assertEqual(auto_gallery.tile('/p/123','https://pbs.twimg.com/amplify_video_thumb/123/img/a.jpg:small')['ext'],'mp4')
         self.assertTrue(auto_gallery.tile('/p/123','https://pbs.twimg.com/media/test.jpg:small')['cdn'].endswith('name=orig'))
 
+    def test_gallery_challenge_and_plain_http_error_are_distinguished(self):
+        from unittest.mock import Mock, patch
+        page=Mock()
+        page.url=auto_gallery.ROOT+'/example'
+        page.goto.return_value.url=page.url
+        page.goto.return_value.status=403
+        page.is_closed.return_value=False
+        page.locator.return_value.count.return_value=0
+        page.title.return_value='Just a moment...'
+        note=Mock()
+        with patch.object(auto_gallery.time,'monotonic',side_effect=[0,1,181]):
+            with self.assertRaisesRegex(ValueError,'verification did not complete'):
+                auto_gallery.read_page(page,page.url,'img',lambda:False,note)
+        self.assertIn('Verification required',note.call_args.args[0])
+        page.title.return_value='Forbidden'
+        page.get_by_text.return_value.count.return_value=0
+        with self.assertRaisesRegex(ValueError,'HTTP 403'):
+            auto_gallery.read_page(page,page.url,'img',lambda:False,note)
+
     def test_gallery_autoplay_cannot_substitute_another_video(self):
         url=auto_gallery.ROOT+'/p/42'
         poster='/amplify_video_thumb/345/img/test.jpg:small'

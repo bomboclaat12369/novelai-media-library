@@ -501,6 +501,12 @@
   let resumeToken='';
   const autoRun=button('Download new',()=>{
     if(resumeToken&&!confirm('Start a new check instead? This replaces the paused position. Saved files and review decisions stay in Workbench.'))return;
+    if(autoUrl.value.trim()){
+      autoSources.open=true;
+      autoAlert.textContent='This link is still unsaved. Save the source or clear the link before starting the download.';
+      autoUrl.focus();
+      return;
+    }
     autoAction('auto-start',{urls:selectedUrls(),mode:autoMedia.value,full_scan:scanMode.value==='full'});
   },'primary');
   const autoResume=button('Resume',()=>autoAction('auto-start',{resume:resumeToken}),'primary');
@@ -548,10 +554,33 @@
     }catch(e){if(requested===job){autoAlert.textContent=e.message;refreshDownloads()}}
     finally{autoBusy=false}
   }
+  function sourceIssues(batch){
+    return (batch?.rows||[]).filter(row=>['Stopped','Needs attention'].includes(row.phase));
+  }
+  function issueLabel(row,batch){
+    return batch.rows.filter(r=>r.kind===row.kind).length>1?row.kind+' · '+row.url.split('/').filter(Boolean).pop():row.kind;
+  }
   function updateBadge(state){
     const batch=state.auto?.batch,dupes=state.auto?.pairs||0;
     const active=batch?.rows.find(r=>r.phase==='Checking');
-    open.textContent=batch?.running&&batch.screen?'Checking duplicates · '+batch.screen:
+    const issues=sourceIssues(batch);
+    const verification=batch?.running&&batch.rows.find(r=>r.phase==='Checking'&&r.detail?.startsWith('Verification required in Workbench Edge'));
+    if(verification){
+      const key='workbench-verification:'+batch.token+':'+verification.url;
+      if(!sessionStorage.getItem(key)){sessionStorage.setItem(key,'1');toast(verification.detail)}
+    }
+    const summary=issues.map(r=>issueLabel(r,batch)+' · '+(r.issue||r.detail||r.phase)).join('\n');
+    open.title=summary||batch?.error||batch?.screen_error||'Open Downloads';
+    for(const row of issues){
+      const key='workbench-source-warning:'+batch.token+':'+row.url;
+      if(!sessionStorage.getItem(key)){
+        sessionStorage.setItem(key,'1');
+        toast(issueLabel(row,batch)+' · '+(row.issue||row.detail||row.phase));
+      }
+    }
+    open.textContent=verification?'Downloads · Verification required':issues.length?'Downloads · '+issues.length+(issues.length===1?' source needs attention':' sources need attention'):
+      batch?.error||batch?.screen_error?'Downloads · Needs attention':
+      batch?.running&&batch.screen?'Checking duplicates · '+batch.screen:
       batch?.running?'↓ '+(active?.kind||'Starting')+' · '+(active?.checked||0)+' checked':
       batch?.paused?'Downloads · Paused':
       dupes?'Downloads · '+dupes+' possible duplicates':
@@ -631,7 +660,10 @@
       if(initial){autoSources.open=!sources.length&&!state.running&&!state.threads?.length;autoMedia.value=batch?.mode||'photos'}
     }
     autoBox.dataset.phase=batch?.running?'running':batch?.paused?'paused':'idle';
-    autoPhase.textContent='Auto-download'+(batch?.running?(batch.screen?' · Checking duplicates':' · Running'):batch?.paused?' · Paused':batch?' · Last run':'');
+    const issues=sourceIssues(batch);
+    const needsAttention=issues.length||batch?.error||batch?.screen_error;
+    autoPhase.setAttribute('aria-live','polite');
+    autoPhase.textContent='Auto-download'+(needsAttention?(batch?.running?' · Running with issues':batch?.paused?' · Paused with issues':' · Incomplete'):batch?.running?(batch.screen?' · Checking duplicates':' · Running'):batch?.paused?' · Paused':batch?' · Last run':'');
     autoPause.hidden=!batch?.running;
     autoPause.disabled=!!batch?.pausing;
     autoPause.textContent=batch?.pausing?'Pausing…':'Pause';
@@ -657,6 +689,13 @@
       const sums=k=>batch.rows.reduce((n,r)=>n+r[k],0);
       const totals=el('div',undefined,'dl-metrics');
       totals.append(metric('Media checked',sums('checked'),''),metric('New files',sums('saved'),'ok'),metric('Already known',sums('known'),''),metric('Failed',sums('failed'),'warn'));
+      if(issues.length){
+        const alert=el('p',issues.map(r=>issueLabel(r,batch)+' · '+(r.issue||r.detail||r.phase)).join(' | '),'dl-note');
+        alert.setAttribute('role','note');
+        autoSummary.append(alert);
+        const retry=button('Retry affected sources',()=>autoAction('auto-start',{mode:batch.mode,urls:issues.map(r=>r.url)}));
+        if(!state.running&&!resumeToken&&issues.every(r=>sources.some(s=>s.url===r.url)))autoSummary.append(retry);
+      }
       autoSummary.append(totals);
       if(resumeToken){
         const remaining=batch.rows.filter(r=>['Paused','Checking','Waiting'].includes(r.phase)).map(r=>r.kind);

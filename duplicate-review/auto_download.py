@@ -597,7 +597,7 @@ def start(pilot,current,collection,body):
                             sync(queue,install,src,config['archives'],mode,update,marker.exists,token)
                 except Exception as exc:
                     stop_on_storage_error(exc)
-                    issue='Source unavailable. Check the session or connection.'
+                    issue='Source stopped unexpectedly ('+type(exc).__name__+'). Check the session or connection.'
                     if isinstance(exc,HTTPError):
                         issue=f'HTTP {exc.code} reading source.'
                     elif isinstance(exc,FileNotFoundError):
