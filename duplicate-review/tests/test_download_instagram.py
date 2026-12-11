@@ -1,6 +1,8 @@
 from contextlib import closing
 from pathlib import Path
+import os
 import sys
+import time
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -14,6 +16,17 @@ from test_engine import artwork
 
 
 class InstagramDownloads(unittest.TestCase):
+    @unittest.skipUnless(os.name == 'nt', 'Windows packaged gallery-dl launcher')
+    def test_early_close_releases_listing_child_pipes(self):
+        child = "print('WB|user|Post_A|11111|1|2026-12-01|jpg|',flush=True);import time;time.sleep(12)"
+        launcher = f"import subprocess,sys;sys.exit(subprocess.call([sys.executable,'-c',{child!r}]))"
+        with patch.object(ig,'arguments',return_value=[sys.executable,'-c',launcher]):
+            feed = ig.discover(Path('.'),'user','posts',None,False)
+            self.assertEqual(next(feed)['post'],'Post_A')
+            started = time.monotonic()
+            feed.close()
+            self.assertLess(time.monotonic()-started,8)
+
     def test_profile_owner_and_metadata(self):
         self.assertEqual(ig.account('https://www.instagram.com/Test_User/?hl=en'),'test_user')
         for url in ('https://instagram.com.evil.invalid/person/','https://instagram.com/p/abc/','https://instagram.com/accounts/'):

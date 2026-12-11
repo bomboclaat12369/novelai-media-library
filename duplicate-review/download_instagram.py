@@ -96,7 +96,17 @@ def discover(install,user,feed,cursor,limited):
                 raise ValueError(issue.get('detail','Instagram listing stopped. Check the session or try again later.'))
         finally:
             if process.poll() is None:
-                process.terminate()
+                if os.name == 'nt':
+                    # The packaged extractor launches a second process that inherits both pipes.
+                    # End the listing tree while its launcher still identifies its children.
+                    taskkill = Path(os.environ['SystemRoot'])/'System32'/'taskkill.exe'
+                    subprocess.run([str(taskkill), '/PID', str(process.pid), '/T', '/F'],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                   creationflags=subprocess.CREATE_NO_WINDOW)
+                if process.poll() is None:
+                    process.terminate()
+            process.stdout.close()
+            process.wait()
             reader.join()
 
 
