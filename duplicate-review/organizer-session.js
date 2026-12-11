@@ -23,7 +23,7 @@ $('order').after(galleryAssignedFilter);
 const galleryFilterControls=controls;
 controls=function(){
  galleryFilterControls();
- galleryAssignedFilter.hidden=!['post','all_images','unmatched','unsorted','up_next'].includes(currentKind);
+ galleryAssignedFilter.hidden=!['post','source_gallery','all_images','unmatched','unsorted','up_next'].includes(currentKind);
  galleryAssignedFilter.firstChild.disabled=busy;
  $('unassignedOnly').disabled=busy||hideAssigned;
 };

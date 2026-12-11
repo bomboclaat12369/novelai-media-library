@@ -34,10 +34,12 @@ def setup(queue):
             CREATE TABLE IF NOT EXISTS auto_status(id INTEGER PRIMARY KEY, payload TEXT);
             CREATE TABLE IF NOT EXISTS auto_deferred(url TEXT,post TEXT,PRIMARY KEY(url,post));
             CREATE TABLE IF NOT EXISTS auto_checkpoints(url TEXT,mode TEXT,marker TEXT,updated TEXT,PRIMARY KEY(url,mode));
+            CREATE TABLE IF NOT EXISTS auto_source_order(url TEXT PRIMARY KEY, posts TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS auto_positions(token TEXT,url TEXT,payload TEXT,PRIMARY KEY(token,url));
         """)
         tracking.journal().install(db,{
             'auto_sources':(['url'],['url','archives'],'download.auto_source'),
+            'auto_source_order':(['url'],['url','posts'],'download.source_order.v1'),
             'auto_checkpoints':(['url','mode'],['url','mode','marker','updated'],'download.auto_checkpoint.v1'),
             'auto_batches':(['digest'],['digest','token','number'],'download.auto_batch.v1'),
             'auto_review':(['digest'],['digest','media_key','url','decision','added'],'download.auto_review')})
@@ -82,6 +84,14 @@ def status(directory):
             return {}
         sources=[dict(url=url,kind=feeds.source(url)[0],archives=json.loads(raw))
                  for url,raw in db.execute('SELECT * FROM auto_sources ORDER BY rowid')]
+        photo_ids = {}
+        for entry,key,digest,name,filename in db.execute("""SELECT DISTINCT s.entry_url,m.media_key,m.digest,s.original_name,o.filename
+                FROM source_details s JOIN media m USING(media_key) LEFT JOIN objects o USING(digest)
+                WHERE m.status IN ('complete','located')"""):
+            if any(Path(n).suffix[1:].lower() in feeds.PHOTOS for n in (filename,name) if n):
+                photo_ids.setdefault(entry,set()).add(digest or key)
+        for source in sources:
+            source['photo_count'] = len(photo_ids.get(source['url'],()))
         last=db.execute('SELECT payload FROM auto_status WHERE id=1').fetchone()
         counts=dict(db.execute("""SELECT decision,count(*) FROM auto_review r JOIN media m USING(media_key)
                                   WHERE m.status='complete' AND m.digest=r.digest GROUP BY decision"""))
@@ -384,6 +394,8 @@ def sync(queue,install,src,archives,mode,update,paused,token=''):
         progress.timing(src)
         if token:
             progress.save(queue,token,src,position,seen,posts,mark,retries)
+    listed = dict.fromkeys(position.get('source_order',[]))
+    position['source_order'] = list(listed)
     checkpoint=time.monotonic()
     try:
         if not position.get('listing_done'):
@@ -404,6 +416,9 @@ def sync(queue,install,src,archives,mode,update,paused,token=''):
                             checkpoint=time.monotonic()
                     position['last_post']=row['post']
                     progress.observe(src,row,previous,mark,position)
+                    if row.get('feed')!='reels' and row['post'] not in listed:
+                        listed[row['post']]=None
+                        position['source_order'].append(row['post'])
                     key=row['key']
                     if key in seen and src['kind'] not in ('FamousBoard','TWPornstars'):
                         continue
@@ -465,6 +480,11 @@ def sync(queue,install,src,archives,mode,update,paused,token=''):
         raise ValueError('No verified posts returned. Check the saved session.')
     if paused():
         return
+    if listed and src['kind'] in ('Picazor','TWPornstars','X','Instagram'):
+        with closing(queue.connect()) as db, db:
+            old=db.execute('SELECT posts FROM auto_source_order WHERE url=?',(url,)).fetchone()
+            sequence=list(listed)+[post for post in (json.loads(old[0]) if old else []) if post not in listed]
+            db.execute('INSERT OR REPLACE INTO auto_source_order VALUES(?,?)',(url,json.dumps(sequence)))
     if not src['failed'] and mark:
         with closing(queue.connect()) as db, db:
             remember(db,url,mode,mark)

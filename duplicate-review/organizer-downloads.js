@@ -654,6 +654,7 @@
         const remove=button('Remove',()=>autoAction('auto-save',{url:s.url,remove:true}));
         edit.disabled=remove.disabled=state.running;
         const name=el('strong',label);name.title=s.url;
+        name.append(document.createTextNode(' · '+Number(s.photo_count||0).toLocaleString()+(s.photo_count===1?' image':' images')));
         line.append(name,el('span',s.archives.length?s.archives.length+' linked archives':'Workbench history','muted'),edit,remove);
         savedList.append(line);
       }

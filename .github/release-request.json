@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "id": "workbench-instagram-quick-check-2.0.127-r2",
+  "id": "workbench-source-galleries-2.0.128",
   "components": [
     "workbench"
   ],
   "publish": true,
-  "workbench_notes": "Finish Instagram quick checks and release the packaged listing process when Workbench reaches familiar posts."
+  "workbench_notes": "Browse Picazor and TWPornStars as profile galleries. Auto downloads combines batches by source in source order. Manage sources shows the saved image count for each profile."
 }

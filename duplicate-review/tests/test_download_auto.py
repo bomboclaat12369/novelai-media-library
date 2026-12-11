@@ -97,6 +97,7 @@ class AutoDownloads(unittest.TestCase):
         with patch.object(auto_picazor,'entries',entries),patch.object(feeds,'transfer',side_effect=transfer) as fetch:
             first=self.run_batch(profile)
             self.assertEqual(first['batch']['rows'][0]['filtered'],1)
+            self.assertEqual(first['sources'][0]['photo_count'],1)
             self.assertEqual(fetch.call_count,1)
             self.run_batch(profile)
             self.assertEqual(fetch.call_count,1)

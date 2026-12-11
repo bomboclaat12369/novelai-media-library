@@ -288,6 +288,58 @@ def post_identity(entry, post, day):
     return 'forum', 'forum:smg:'+str(post), f'{prefix}Post {post}'
 
 
+def ordered_sources(database, posts):
+    """Build browse groups from receipts; the original posts remain the grouping evidence."""
+    sources = {}
+    if not database.is_file():
+        return sources
+    with reader(database) as db:
+        tables = {name for name, in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
+        if 'source_details' not in tables:
+            return sources
+        orders = {url: {post: i for i, post in enumerate(json.loads(raw))}
+                  for url,raw in db.execute('SELECT url,posts FROM auto_source_order')} if 'auto_source_order' in tables else {}
+        if 'auto_checkpoints' in tables:
+            for url,raw in db.execute('SELECT url,marker FROM auto_checkpoints ORDER BY updated DESC'):
+                if url in orders:
+                    continue
+                marker=json.loads(raw)
+                for feed in ('posts','media','picazor','gallery'):
+                    if isinstance(marker.get(feed),dict) and marker[feed]:
+                        orders[url]={post:i for i,post in enumerate(marker[feed])}
+                        break
+        rows = db.execute("""SELECT s.entry_url,o.post_id,o.post_date FROM occurrences o JOIN source_details s
+            USING(post_url,link_position,child_position,media_key) ORDER BY o.rowid""")
+        for entry, post, day in rows:
+            kind, sid, _ = post_identity(entry, post, day)
+            if sid not in posts or not entry:
+                continue
+            source = {'gallery':'twpornstars'}.get(kind,kind)
+            title = {'picazor':'Picazor','twpornstars':'TWPornStars','instagram':'Instagram',
+                     'twitter':'X','forum':'Forum'}[source]
+            profile = entry
+            if source=='forum' and '/posts/' in entry:
+                profile = entry.split('/posts/',1)[0]
+            name = profile.rstrip('/').rsplit('/',1)[-1]
+            group = sources.setdefault(profile,dict(id=profile,source=source,label=f'{title} · {name}',posts={}))
+            group['posts'].setdefault(sid,(post,day))
+    for group in sources.values():
+        ranks=orders.get(group['id'],{})
+        def position(sid):
+            post,day=group['posts'][sid]
+            if post in ranks:
+                return (0,ranks[post])
+            if group['source']=='twitter' and post.isdecimal():
+                return (1,-int(post))
+            if group['source']=='instagram' and day:
+                return (1,-int(day.replace('-',''))) if re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}',day) else (2,0)
+            if group['source']=='forum' and post.isdecimal():
+                return (1,int(post))
+            return (2,0)  # Stable sort retains the original listing receipts.
+        group['posts']=sorted(group['posts'],key=position)
+    return sources
+
+
 def held_post_counts(database, posts):
     """Pending duplicate decisions remain outside the actionable Organizer catalog."""
     if not database.is_file():

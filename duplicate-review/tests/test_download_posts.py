@@ -70,6 +70,36 @@ class DownloadPostsTests(unittest.TestCase):
             self.assertEqual(next(p['remaining'] for p in result['posts'] if p['id']==sid),0)
             self.assertEqual(set(next(g['members'] for g in restored.sets().values() if g['name']=='Batch Set')),set(photos))
 
+    def test_gallery_pages_across_batches_keep_receipt_order_and_post_links(self):
+        import auto_download, auto_duplicates
+        profile='https://www.twpornstars.com/test'
+        with tempfile.TemporaryDirectory() as root:
+            engine,bulk,org,_=fixture(root)
+            queue=DownloadQueue(database(engine.state_dir,bulk.current).parent)
+            auto_download.setup(queue)
+            queue.auto_source=profile
+            digests=[]
+            for number,post in enumerate(('97','20','81')):
+                queue.auto_token='batch'+str(number)
+                url='https://www.twpornstars.com/p/'+post
+                queue.observe(post,post_url=url,post_id=post,post_date=None,position=1,
+                              child='[]',source_url=url,original_name=post+'.png',entry_url=profile)
+                def transfer(scratch):
+                    p=scratch/(post+'.png')
+                    artwork(100+number).save(p,'PNG')
+                    digests.append(sha256(p))
+                    return p
+                queue.receive(post,transfer,lambda p:p.suffix)
+                auto_duplicates.scan(queue,bulk.current,engine,lambda _:None,lambda:False)
+            summary=org.summary()
+            gallery,=summary['source_galleries']
+            self.assertEqual((gallery['count'],gallery['auto_count']),(3,3))
+            for batch in (0,-1):
+                page=org.page('source_gallery',profile,order='original',batch=batch,remember=False)
+                self.assertEqual(page['ids'],digests)
+            self.assertEqual(org.page('post','twpornstars:20',remember=False)['ids'],[digests[1]])
+            self.assertEqual(summary['auto_sources'][0]['posts'],['twpornstars:97','twpornstars:20','twpornstars:81'])
+
     def test_collection_posts_exact_reuse_and_review_batch(self):
         with tempfile.TemporaryDirectory() as root:
             engine,bulk,org,ids = fixture(root)

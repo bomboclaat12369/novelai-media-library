@@ -155,6 +155,7 @@ class Organizer:
                 post=self.posts.setdefault(sid,{'id':sid,'label':source.get('label',sid),'kind':source.get('kind','folder'),'ids':[]})
                 post['ids'].append(ident)
         self.held_by_post=download_posts.held_post_counts(intake,self.posts)
+        self.source_profiles=download_posts.ordered_sources(intake,self.posts)
         self.batch_members,self.mixed_batch_members=download_posts.batch_post_members(self.posts,self.catalog)
         # Load only saved analysis. No source-image reads, comparisons or model downloads.
         self.load_vectors()
@@ -189,8 +190,14 @@ class Organizer:
     def post_ids(self,post,batch=0,include_existing=False):
         parked=self.parked.get(post,set())
         membership=self.mixed_batch_members if include_existing else self.batch_members
-        allowed=membership.get(post,{}).get(batch,set()) if batch else None
+        by_batch=membership.get(post,{})
+        allowed=set().union(*by_batch.values()) if batch==-1 else by_batch.get(batch,set()) if batch else None
         return [i for i in self.posts[post]['ids'] if (allowed is None or i in allowed) and i not in self.discarded and not self.hashes(i)&parked]
+
+    def gallery_ids(self, group, batch=0):
+        return list(dict.fromkeys(i for post in group['posts'] for i in self.post_ids(post,batch)
+                                  if not self.catalog[i].get('quarantine_only')
+                                  and self.catalog[i].get('media_type','image') == 'image'))
 
     def unsorted_ids(self):
         parked=set().union(*self.parked.values()) if self.parked else set()
@@ -514,10 +521,22 @@ class Organizer:
                 if batch_info:
                     batch_info['batches']=sorted(set().union(*batch_info.values()))
                 posts.append({k:v for k,v in p.items() if k!='ids'}|batch_info|{'held':sum(map(len,self.held_by_post.get(p['id'],{}).values())),'count':len(visible),'remaining':sum(i not in assigned for i in live),'unresolved':len(visible)-len(live),'status':statuses.get(p['id'],'pending'),'mixed':self.is_mixed(p['id'],state.get('post_evidence',{})),'large':len(p['ids'])>=1000,'source_count':len(p['ids']),'cover':next(iter(live or visible),None)})
+            galleries=[]
+            auto_sources=[]
+            for group in self.source_profiles.values():
+                members=[sid for sid in group['posts'] if sid in self.batch_members or sid in self.held_by_post]
+                if members:
+                    auto_sources.append(dict(id=group['id'],label=group['label'],posts=members))
+                if group['source'] not in ('picazor','twpornstars'):
+                    continue
+                ids=self.gallery_ids(group)
+                auto_ids=self.gallery_ids(group,-1)
+                galleries.append({k:v for k,v in group.items() if k!='posts'} | dict(kind='source_gallery',auto_count=len(auto_ids),auto_remaining=sum(i not in assigned for i in auto_ids)) |
+                                 dict(count=len(ids),remaining=sum(i not in assigned for i in ids),status='pending'))
             posts.sort(key=lambda p:(p['status']!='pending',p['remaining']==0,natural(p['label'])))
             total=sum(not r.get('quarantine_only') and i not in self.discarded for i,r in self.catalog.items())
             stills=organizer_auto_sets.available_stills(self)
-            return {'job':(self.bulk.current or {}).get('id'),'section_id':(self.bulk.current or {}).get('section_id'),'roots':(self.bulk.current or {}).get('config',{}).get('roots',[]),'inventory_running':bool((self.bulk.current or {}).get('running')),'scope':self.scope,'collections':self.bulk.collections(),'posts':posts,'sets':self.set_summaries(sets),
+            return {'job':(self.bulk.current or {}).get('id'),'section_id':(self.bulk.current or {}).get('section_id'),'roots':(self.bulk.current or {}).get('config',{}).get('roots',[]),'inventory_running':bool((self.bulk.current or {}).get('running')),'scope':self.scope,'collections':self.bulk.collections(),'posts':posts,'source_galleries':galleries,'auto_sources':auto_sources,'sets':self.set_summaries(sets),
                 'individuals':self.individual_imports(),'up_next':self.pinned_ids(state),'later_count':sum(p['status']=='deferred' for p in posts),
                 'match_stills':len(stills),'match_analyzed':len(stills.intersection(self.vector_by_id)),
                 'reference_image':self.image(reference)|{'analyzed':reference in self.vector_by_id} if reference else None,'category_catalog':self.category_catalog(),'state':state,'images':total,'unresolved':sum(bool(r.get('quarantine_only')) for i,r in self.catalog.items() if i not in self.discarded),'indexed':sum(i in self.vector_by_id for i,r in self.catalog.items() if not r.get('quarantine_only') and i not in self.discarded),
@@ -747,6 +766,10 @@ class Organizer:
                 ids=self.post_ids(ident,batch,include_existing) if group else []
             elif kind=='set':
                 group=self.sets().get(ident);ids=group.get('members',[]) if group else []
+            elif kind=='source_gallery':
+                group=self.source_profiles.get(ident)
+                if group and group['source'] not in ('picazor','twpornstars'):group=None
+                ids=self.gallery_ids(group,batch) if group else []
             elif kind=='unsorted':group={'label':'Unsorted'};ids=self.unsorted_ids()
             elif kind=='unmatched':group={'label':'Unmatched photos'};ids=organizer_auto_sets.remaining(self)
             elif kind=='up_next':group={'label':'★ Up next'};ids=self.pinned_ids()
@@ -757,12 +780,13 @@ class Organizer:
             if not group:raise ValueError('Choose an available post or set.')
             ids=[i for i in ids if i in self.catalog]
             source=ident if kind=='post' else None
-            ids=self.ordered(ids,order,source)
+            if kind!='source_gallery' or order!='original':
+                ids=self.ordered(ids,order,source)
             sets=self.sets()
             hidden=0
             revealed_focus=False
             positions={}
-            if hide_assigned and kind in ('post','all_images','unmatched','unsorted','up_next'):
+            if hide_assigned and kind in ('post','source_gallery','all_images','unmatched','unsorted','up_next'):
                 assigned=self.assigned_photos(sets)
                 if source:
                     positions={i:n for n,i in enumerate(self.ordered(self.posts[source]['ids'],'original',source),1)}
@@ -790,7 +814,7 @@ class Organizer:
             held = {}
             if kind=='post' and offset==0:
                 for number,photos in self.held_by_post.get(ident,{}).items():
-                    if not batch or number==batch:
+                    if batch in (0,-1) or number==batch:
                         held.update(photos)
             return {'held_photos':sorted(held.items(),key=lambda row:row[1]),'label':group.get('label',group.get('name')),'total':len(ids),'offset':offset,'ids':ids,'focus_id':focus_id,'hidden_assigned':hidden,'revealed_focus':revealed_focus,
                     'images':[self.image(i)|{'display_name':self.original_name(i,source),'source_position':positions.get(i),'post_position':((self.catalog[i].get('sources',{}).get(source,{}).get('position') or [None])[0] if held else None),'sets':labels.get(i,[])} for i in ids[offset:offset+60]],'job':self.bound[0]}
@@ -1029,7 +1053,7 @@ class Organizer:
     def session_preferences(value):
         if not isinstance(value,dict):raise ValueError('Invalid organizer preferences.')
         result={}
-        choices={'tab':('posts','sets'),'sourceFilter':('all','instagram','twitter','forum'),
+        choices={'tab':('posts','sets'),'sourceFilter':('all','instagram','twitter','forum','picazor','twpornstars','auto'),
             'filter':('pending','all','remaining','large','ignored','deferred','reviewed'),
             'postSort':('default','nameAsc','nameDesc','most','fewest','remaining'),
             'setFilter':('all','favorites','uncategorized','categorized','purgatory','under_review'),
@@ -1048,7 +1072,7 @@ class Organizer:
             n=value.get(key)
             if isinstance(n,(int,float)) and 0<=n<=maximum:result[key]=int(n)
         view=value.get('view')
-        if isinstance(view,dict) and view.get('kind') in ('post','set','unsorted','unmatched','discarded','up_next','imports','all_images') and isinstance(view.get('id'),str):
+        if isinstance(view,dict) and view.get('kind') in ('post','source_gallery','set','unsorted','unmatched','discarded','up_next','imports','all_images') and isinstance(view.get('id'),str):
             n=view.get('offset',0)
             if isinstance(n,(int,float)) and 0<=n<=1000000:
                 result['view']={'kind':view['kind'],'id':view['id'][:500],'offset':int(n)}
