@@ -105,7 +105,6 @@ def discover(install,user,feed,cursor,limited):
                                    creationflags=subprocess.CREATE_NO_WINDOW)
                 if process.poll() is None:
                     process.terminate()
-            process.stdout.close()
             process.wait()
             reader.join()
 
