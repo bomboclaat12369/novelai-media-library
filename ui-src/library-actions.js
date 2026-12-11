@@ -57,24 +57,7 @@
     dialog.showModal();
     return body;
   }
-  const bytes=n=>{
-    const i=Math.min(4,Math.floor(Math.log(Math.max(1,n))/Math.log(1024)));
-    return (n/1024**i).toFixed(i?1:0)+' '+['B','KiB','MiB','GiB','TiB'][i];
-  };
   button(tools,'naiUndoActions','Undo history',()=>id('undoBtn').click());
-  button(tools,'naiStorage','Storage',async()=>{
-    const body=info('Library storage');
-    body.textContent='Measuring files for all characters…';
-    try{
-      const {sizes,skipped,free}=await root.naiOutfitRequest('/api/storage-overview',null,{timeout:120000});
-      body.replaceChildren();
-      const row=(key,n)=>{const r=add(body,'div');add(r,'span',key);add(r,'strong',bytes(n))};
-      row('Library total',Object.values(sizes).reduce((a,b)=>a+b,0));
-      for(const [key,label] of Object.entries({originals:'Originals',thumbnails:'Thumbnails',retained:'Retained originals',backups:'Backups',other:'Other files'}))row(label,sizes[key]);
-      row('Free on this drive',free);
-      add(body,'p','Read-only estimate. Retained originals may be needed for Undo or replacement recovery.'+(skipped?' Skipped '+skipped+' inaccessible paths.':''));
-    }catch(e){body.textContent=e.message}
-  });
   id('search').title='Search within this view. See Tools → Search help for optional filters.';
   button(tools,'naiSearchHelp','Search help',()=>{
     const body=info('Search photos');

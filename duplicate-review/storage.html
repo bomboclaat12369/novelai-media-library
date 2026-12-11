@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Storage · Media Workbench</title>
+<style>
+:root{color-scheme:dark;font:15px/1.5 "Segoe UI",sans-serif;background:#10151b;color:#edf1f3}*{box-sizing:border-box}body{max-width:1180px;margin:auto;padding:30px 40px 64px}a{color:#9fdacf}header,.controls,.summary,.key{display:flex;align-items:center;gap:16px}header{justify-content:space-between;margin:18px 0}h1{font-size:36px;letter-spacing:-.04em;margin:0}h2{font-size:20px;margin:0 0 14px}button,input,select{font:inherit;color:inherit;border:1px solid #43515c;background:#222b35;padding:8px 14px;border-radius:7px}button{cursor:pointer}.primary{background:#91dbca;color:#0e2924;border:0;font-weight:700}button:disabled{opacity:.55;cursor:wait}section,details{background:#192129;border:1px solid #31404b;border-radius:12px;margin:14px 0;padding:21px 24px}.muted,small{color:#b1bdc6}summary{font-weight:650;cursor:pointer}p{margin:8px 0}.summary{gap:32px;flex-wrap:wrap}.ring{width:138px;height:138px;border-radius:100%;position:relative;flex:none}.ring:after{content:"";position:absolute;inset:18px;border-radius:100%;background:#192129}.big{font-size:37px;font-weight:650;letter-spacing:-.045em}.legend{display:grid;gap:5px;margin-left:auto}.key{gap:9px}.dot{width:10px;height:10px;border-radius:50%;flex:none}table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}td,th{padding:8px 6px;text-align:right;border-top:1px solid #2d3841}td:first-child,th:first-child{text-align:left}th{font-weight:500;color:#b9c7cf}td small{display:block}td.path{overflow-wrap:anywhere}details table{margin-top:17px}label{display:grid;gap:5px}form{display:flex;flex-wrap:wrap;gap:12px;align-items:end;margin:18px 0}label:first-child{flex:1;min-width:200px}.issue{color:#edc38f}[hidden]{display:none!important}#progress{overflow-wrap:anywhere}button:hover:enabled,a:hover{filter:brightness(1.1)}
+</style></head><body>
+<a href="/organizer" id="back">← Workbench</a><header><div><h1>Suite storage</h1><span class="muted" id="stamp">Reading saved report…</span></div><button id="scan" class="primary">Scan storage</button></header>
+<p id="progress" role="status"></p><p id="error" class="issue" role="alert"></p>
+<main id="report" hidden><section class="summary"><div class="ring" id="ring" aria-hidden="true"></div><div><span class="muted">Suite space on disk</span><div class="big" id="total"></div><span id="size"></span></div><div class="legend" id="legend"></div></section>
+<section><h2>Where the space goes</h2><div id="areas"></div></section>
+<section><h2>Images in the Library</h2><div id="membership"></div></section>
+<section><h2>Storage by character</h2><div id="owners"></div></section>
+<details><summary>Drive usage and measurement details</summary><div id="drive"></div><p class="muted">Space on disk counts allocated file streams in the listed locations. Overlapping folders and hard links count once. Independent copies count separately. File types use the Library catalog or file extension. Other drive usage includes unrelated files and filesystem overhead. A scan measures files as it visits them.</p></details>
+<details><summary>Included locations and folder sizes</summary><p class="muted">A folder’s subtotal excludes files already attributed to another listed location. A dash means no separately attributed files.</p><div id="paths"></div></details>
+<details id="issues"><summary>Scan coverage</summary><div id="issuesList"></div></details></main>
+<details><summary>Manage additional locations</summary><p class="muted">Add a project folder or file to future scans. Removing a location here changes the report’s scope only.</p><form id="add"><label>Absolute path<input id="path" required></label><label>Category<select id="area"></select></label><label>Character (optional)<input id="owner"></label><button>Add location</button></form><div id="extras"></div></details>
+<script nonce="__TOKEN__">
+const el=id=>document.getElementById(id), fmt=new Intl.NumberFormat(), kinds=['images','videos','other'], labels=['Images','Videos','Other files'],colors=['#87d6c1','#97b8eb','#b99acb'];
+const categories=['Source folders','Development copies','Suite applications and data','Workbench data','Workbench downloads','Quarantine','Installers and archives'];
+for(const name of categories)el('area').add(new Option(name,name));
+if(document.referrer && new URL(document.referrer).origin===location.origin)el('back').href=document.referrer;
+function bytes(n){const units=['B','KiB','MiB','GiB','TiB'];let i=0,v=n||0;while(v>=1024&&i<4){v/=1024;i++}return (i?v.toLocaleString(undefined,{maximumFractionDigits:2}):v)+' '+units[i]}
+function node(tag,value){const n=document.createElement(tag);n.textContent=value??'';return n}
+function disk(n){const v=node('span',bytes(n));v.title=fmt.format(n||0)+' bytes on disk';return v}
+function measure(row,k){const c=node('span');c.append(disk(row[k]),node('small',fmt.format(row[k+'_count']||0)+' files'));return c}
+function table(id,cols,rows){const t=node('table'),head=t.createTHead().insertRow();for(const c of cols)head.append(node('th',c));const body=t.createTBody();for(const row of rows){const tr=body.insertRow();row.forEach((v,i)=>{const td=tr.insertCell();if(!i)td.className='path';td.append(v instanceof Node?v:document.createTextNode(v))})}el(id).replaceChildren(t)}
+function line(id,v){el(id).append(node('p',v))}
+function breakdown(id,title,rows){table(id,[title,...labels,'Total'],rows.map(([name,r])=>[name,...kinds.map(k=>measure(r,k)),disk(r.bytes)]))}
+const sorted=obj=>Object.entries(obj).sort((a,b)=>b[1].bytes-a[1].bytes);
+function render(r){el('report').hidden=!r;if(!r)return;
+ const t=r.totals;el('stamp').textContent='Last scanned '+new Date(r.finished).toLocaleString();el('total').replaceChildren(disk(t.bytes));el('size').textContent=fmt.format(kinds.reduce((a,k)=>a+(t[k+'_count']||0),0))+' files · '+bytes(t.logical)+' logical size';
+ let pos=0;const stops=[];el('legend').replaceChildren();kinds.forEach((k,i)=>{const pct=(t[k]||0)*100/(t.bytes||1);stops.push(colors[i]+' '+pos+'% '+(pos+pct)+'%');pos+=pct;const key=node('div');key.className='key';const dot=node('i');dot.className='dot';dot.style.background=colors[i];key.append(dot,node('span',labels[i]+' · '+fmt.format(t[k+'_count']||0)+' · '),disk(t[k]));el('legend').append(key)});el('ring').style.background=t.bytes?'conic-gradient('+stops.join(',')+')':'#38424a';
+ breakdown('areas','Location',sorted(r.areas));breakdown('owners','Character',sorted(r.owners));
+ const cat=r.membership['Catalog images']||{},inside=r.membership['Other images in Library folder']||{},outside=r.membership['Outside Library folder']||{};
+ table('membership',['Image category','Files','Space on disk'],[['Catalog originals',cat],['Outside the catalog (total)',{count:(inside.count||0)+(outside.count||0),bytes:(inside.bytes||0)+(outside.bytes||0)}],['↳ Other images inside the Library folder',inside],['↳ Images outside the Library folder',outside]].map(([k,v])=>[k,fmt.format(v.count||0),disk(v.bytes)]));
+ table('drive',['Drive','Suite','Other used','Free','Capacity'],Object.entries(r.drives).map(([name,d])=>[name,disk(d.bytes),d.used==null?'Unknown':disk(Math.max(0,d.used-d.bytes)),d.free==null?'Unknown':disk(d.free),d.capacity==null?'Unknown':disk(d.capacity)]));
+ const paths=new Map();for(const x of r.roots){const info=paths.get(x.path)||new Set();info.add(x.note);paths.set(x.path,info)}for(const k of Object.keys(r.folders))if(!paths.has(k))paths.set(k,new Set(['Quarantine']));
+ table('paths',['Location','Included because','Space on disk'],[...paths].sort((a,b)=>(r.folders[b[0]]?.bytes||0)-(r.folders[a[0]]?.bytes||0)).map(([p,notes])=>[p,[...notes].join(' · '),r.folders[p]?disk(r.folders[p].bytes):'—']));
+ el('issuesList').replaceChildren();const summary=Object.entries(r.skipped).map(([k,n])=>fmt.format(n)+' '+k);line('issuesList',fmt.format(t.hardlink_aliases||0)+' hard-link aliases counted under their keeper location.');for(const text of [...summary,...r.warnings,...r.examples])line('issuesList',text);
+ const errors=Object.keys(r.skipped).some(k=>k!=='Unfollowed link or junction')||r.warnings.length;el('issues').querySelector('summary').textContent=errors?'Partial scan · see coverage':'Scan coverage';el('issues').open=!!errors;}
+async function api(path,body){const res=await fetch('/api/storage/'+path,{method:body?'POST':'GET',headers:{'X-Review-Token':'__TOKEN__','Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});const data=await res.json();if(!res.ok||data.error&&!('running'in data))throw Error(data.error||res.statusText);return data}
+let timer;
+function state(s){el('error').textContent=s.error||'';el('scan').disabled=s.running;el('add').querySelector('button').disabled=s.running;el('progress').textContent=s.running?'Scanning · '+fmt.format(s.files||0)+' files checked · '+s.folder:'';
+ if('report'in s){render(s.report);if(!s.report)el('stamp').textContent='Scan to measure your Suite locations.';el('extras').replaceChildren();for(const x of s.extra||[]){const p=node('p'),b=node('button','Remove');b.disabled=s.running;b.onclick=()=>act('folder',{...x,remove:true});p.append(b,' ',x.path);el('extras').append(p)}}
+ clearTimeout(timer);if(s.running)timer=setTimeout(()=>poll(false),1200)}
+async function poll(full){try{const s=await api('status'+(full?'?full=1':''));if(!full&&!s.running)return poll(true);state(s)}catch(e){el('error').textContent=e.message;el('scan').disabled=false}}
+async function act(path,body){try{state(await api(path,body))}catch(e){el('error').textContent=e.message;el('scan').disabled=false}}
+el('scan').onclick=()=>{el('scan').disabled=true;act('scan',{})};el('add').onsubmit=e=>{e.preventDefault();act('folder',{path:el('path').value,area:el('area').value,owner:el('owner').value})};poll(true);
+</script></body></html>
+

@@ -1,9 +1,10 @@
 {
   "schema": 1,
-  "id": "workbench-source-view-toggle-2.0.129",
+  "id": "suite-storage-report-2.0.130",
   "components": [
+    "standalone",
     "workbench"
   ],
   "publish": true,
-  "workbench_notes": "Switch between By source and By post for any source or batch in Posts, including the combined Auto downloads view."
+  "workbench_notes": "Open Storage in Workbench for an on-demand Suite disk report with character, media, Library, source, recovery, and development breakdowns."
 }

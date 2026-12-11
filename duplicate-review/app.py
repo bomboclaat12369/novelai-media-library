@@ -59,6 +59,9 @@ def make_server(engine, port=0, token=None):
     from checkpoints import Checkpoints
     checkpoints=Checkpoints(engine,bulk,organizer)
     checkpoints.recover()
+    from storage_report import StorageReport
+    storage = StorageReport(engine, bulk)
+    storage_html = (Path(__file__).parent / 'storage.html').read_text(encoding='utf-8')
     updater = Updater(engine.state_dir, VERSION)
     operation_lock = threading.RLock()
     download_preview_lock = threading.Lock()
@@ -224,6 +227,8 @@ def make_server(engine, port=0, token=None):
                 return self.send(403, {'error': 'Local access only'})
             url = urlparse(self.path)
             params = parse_qs(url.query, keep_blank_values=url.path == '/organizer')
+            if url.path == '/storage':
+                return self.send(200, storage_html.replace('__TOKEN__', token).encode(), 'text/html; charset=utf-8')
             if url.path == '/bulk':
                 return self.send(200, bulk_html.replace('__TOKEN__', token).encode(), 'text/html; charset=utf-8')
             if url.path == '/organizer':
@@ -237,6 +242,8 @@ def make_server(engine, port=0, token=None):
             if self.headers.get('X-Review-Token') != token and params.get('token', [''])[0] != token:
                 return self.send(403, {'error': 'Reopen the app using its launcher.'})
             try:
+                if url.path == '/api/storage/status':
+                    return self.send(200, storage.status(params.get('full') == ['1']))
                 if url.path == '/api/organizer/archive-review-image':
                     values = {k:v[0] for k,v in params.items()}
                     view = current_review(values['job'],values['snapshot'])
@@ -391,6 +398,10 @@ def make_server(engine, port=0, token=None):
                     body['archives'] = [engine.source_move.current(item) for item in body['archives']]
                 if updater.restart:
                     raise ValueError('The app is restarting to apply an update.')
+                if path == '/api/storage/scan':
+                    return self.send(200, storage.start())
+                if path == '/api/storage/folder':
+                    return self.send(200, storage.configure(body))
                 if path == '/api/organizer/download-preview':
                     with bulk.lock:
                         current = bulk.current or {}
