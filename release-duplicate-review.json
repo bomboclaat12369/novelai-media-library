@@ -1,72 +1,76 @@
 {
   "schema": 1,
-  "version": "2.0.127",
-  "sha256": "ed122cb7547232e4d995c952635c98f867049c27c7bf52e472c9bd2c816e758b",
-  "notes": "Finish Instagram quick checks and release the packaged listing process when Workbench reaches familiar posts.",
+  "version": "2.0.129",
+  "sha256": "820556e9ae50ff20e0e5605c592ddf5d33d22a4cf9dbf73ad0df74ed7bdc068e",
+  "notes": "Switch between By source and By post for any source or batch in Posts, including the combined Auto downloads view.",
   "parts": [
     {
       "sha256": "a0b95321a0cc3004cdfbc0b025fcdfb2c1b56f726034a87cc1d1096f3ad0880a",
-      "url": "https://raw.githubusercontent.com/bomboclaat12369/novelai-media-library/904dbf5b0534276e472c330fbfd18fbedf6853ea/payload/duplicate-review-2.0.127.part01.txt"
+      "url": "https://raw.githubusercontent.com/bomboclaat12369/novelai-media-library/4772cb904d5de7ec80bad4a383f402e6e46471b7/payload/duplicate-review-2.0.129.part01.txt"
     },
     {
-      "sha256": "32f9956acb412e178460f03345bd629a9b12fb32e9b6710a85c68712e02af44f",
-      "url": "https://raw.githubusercontent.com/bomboclaat12369/novelai-media-library/904dbf5b0534276e472c330fbfd18fbedf6853ea/payload/duplicate-review-2.0.127.part02.txt"
+      "sha256": "df506f255fa7b549cb5c3a4eed8ca2e825dbb4e4b58ae66797a46d6c7fc938f3",
+      "url": "https://raw.githubusercontent.com/bomboclaat12369/novelai-media-library/4772cb904d5de7ec80bad4a383f402e6e46471b7/payload/duplicate-review-2.0.129.part02.txt"
     },
     {
-      "sha256": "130ff771cc2a8b69d195a365902de10b84f06aee0c791a74bf043672d18b0b20",
-      "url": "https://raw.githubusercontent.com/bomboclaat12369/novelai-media-library/904dbf5b0534276e472c330fbfd18fbedf6853ea/payload/duplicate-review-2.0.127.part03.txt"
+      "sha256": "c6769214fbf49961f884b0e71f96025c411e7ced09c560f178ea1e9b864973b4",
+      "url": "https://raw.githubusercontent.com/bomboclaat12369/novelai-media-library/4772cb904d5de7ec80bad4a383f402e6e46471b7/payload/duplicate-review-2.0.129.part03.txt"
     },
     {
-      "sha256": "8013132ade6e92bbad09590ae3762791d070dcfd862c3c834ce1960c954bf7ec",
-      "url": "https://raw.githubusercontent.com/bomboclaat12369/novelai-media-library/904dbf5b0534276e472c330fbfd18fbedf6853ea/payload/duplicate-review-2.0.127.part04.txt"
+      "sha256": "24650116d743c6ac6f1a3896fb0f1dd20973cadd0462a684a855c535f0c858b6",
+      "url": "https://raw.githubusercontent.com/bomboclaat12369/novelai-media-library/4772cb904d5de7ec80bad4a383f402e6e46471b7/payload/duplicate-review-2.0.129.part04.txt"
     },
     {
-      "sha256": "04ce6f8972388c0049a95460dfa2b5852fbc8b34184449aea98197e516ea84c1",
-      "url": "https://raw.githubusercontent.com/bomboclaat12369/novelai-media-library/904dbf5b0534276e472c330fbfd18fbedf6853ea/payload/duplicate-review-2.0.127.part05.txt"
+      "sha256": "8746af7146dea84f5297c597d5416e780466bc92bb54a630a8f53456de7aa92c",
+      "url": "https://raw.githubusercontent.com/bomboclaat12369/novelai-media-library/4772cb904d5de7ec80bad4a383f402e6e46471b7/payload/duplicate-review-2.0.129.part05.txt"
     },
     {
-      "sha256": "5b4f55896ca88c769abef3fa751b6cf62c056b785702013da8fdaf0738c41ed5",
-      "url": "https://raw.githubusercontent.com/bomboclaat12369/novelai-media-library/904dbf5b0534276e472c330fbfd18fbedf6853ea/payload/duplicate-review-2.0.127.part06.txt"
+      "sha256": "91f8df0ff830ee6baa3f16d2ee71bf88627119e53f2d1586585fbb2062ff289e",
+      "url": "https://raw.githubusercontent.com/bomboclaat12369/novelai-media-library/4772cb904d5de7ec80bad4a383f402e6e46471b7/payload/duplicate-review-2.0.129.part06.txt"
     },
     {
-      "sha256": "189076a5d9b3d06a6a5ae7afd63a47c406218c24f5fb9b8b276be09853fb9324",
-      "url": "https://raw.githubusercontent.com/bomboclaat12369/novelai-media-library/904dbf5b0534276e472c330fbfd18fbedf6853ea/payload/duplicate-review-2.0.127.part07.txt"
+      "sha256": "fd062e36bc96945a44bd18dfd8fb7ad7b2ee5262d1e96ec232a870b06d4e7b5c",
+      "url": "https://raw.githubusercontent.com/bomboclaat12369/novelai-media-library/4772cb904d5de7ec80bad4a383f402e6e46471b7/payload/duplicate-review-2.0.129.part07.txt"
     },
     {
-      "sha256": "8914a90ef16438f9f00d6b859b2e4870b227537791758585cc371153021ee64a",
-      "url": "https://raw.githubusercontent.com/bomboclaat12369/novelai-media-library/904dbf5b0534276e472c330fbfd18fbedf6853ea/payload/duplicate-review-2.0.127.part08.txt"
+      "sha256": "2e550fe817e1c917564f2307d23d70c2eeac39461b8ebbe87537011b3a1498e0",
+      "url": "https://raw.githubusercontent.com/bomboclaat12369/novelai-media-library/4772cb904d5de7ec80bad4a383f402e6e46471b7/payload/duplicate-review-2.0.129.part08.txt"
     },
     {
-      "sha256": "22d41501e5b72ff5a74563eea17056b474ea739108b3eaa6e874bdca0a5162f3",
-      "url": "https://raw.githubusercontent.com/bomboclaat12369/novelai-media-library/904dbf5b0534276e472c330fbfd18fbedf6853ea/payload/duplicate-review-2.0.127.part09.txt"
+      "sha256": "e697dcb1c0e4945a722c663fa3d604e2d3b9d6a8f995e26f04ff8009acc25c02",
+      "url": "https://raw.githubusercontent.com/bomboclaat12369/novelai-media-library/4772cb904d5de7ec80bad4a383f402e6e46471b7/payload/duplicate-review-2.0.129.part09.txt"
     },
     {
-      "sha256": "b7c3c6fb91591add9441aa7270cd1761dc10e51e1c15ff4c56825f0d32602348",
-      "url": "https://raw.githubusercontent.com/bomboclaat12369/novelai-media-library/904dbf5b0534276e472c330fbfd18fbedf6853ea/payload/duplicate-review-2.0.127.part10.txt"
+      "sha256": "8bafb1343ea7df640babfa4bb573a7053949d87112cc8b31359c0c1aa58b853f",
+      "url": "https://raw.githubusercontent.com/bomboclaat12369/novelai-media-library/4772cb904d5de7ec80bad4a383f402e6e46471b7/payload/duplicate-review-2.0.129.part10.txt"
     },
     {
-      "sha256": "81a8b35f6e06a1d21a3bd1595b5c31c6621e4c4ef9d6e6e7aac1eaf190df1685",
-      "url": "https://raw.githubusercontent.com/bomboclaat12369/novelai-media-library/904dbf5b0534276e472c330fbfd18fbedf6853ea/payload/duplicate-review-2.0.127.part11.txt"
+      "sha256": "881ceb8158ee60bede8c9db042a67d79d3455e96f934144cf408880fc3ac5673",
+      "url": "https://raw.githubusercontent.com/bomboclaat12369/novelai-media-library/4772cb904d5de7ec80bad4a383f402e6e46471b7/payload/duplicate-review-2.0.129.part11.txt"
     },
     {
-      "sha256": "ceb74ddafac5240a58707770c2d99f125a5059102647fcee932703df9474fbf8",
-      "url": "https://raw.githubusercontent.com/bomboclaat12369/novelai-media-library/904dbf5b0534276e472c330fbfd18fbedf6853ea/payload/duplicate-review-2.0.127.part12.txt"
+      "sha256": "d6f5bac52b60de18f92f42f92b42d31a99f5d9950840aaff02c336e5ac6b0ec6",
+      "url": "https://raw.githubusercontent.com/bomboclaat12369/novelai-media-library/4772cb904d5de7ec80bad4a383f402e6e46471b7/payload/duplicate-review-2.0.129.part12.txt"
     },
     {
-      "sha256": "a1de50c261a5720725420288239d9b028564da758b4e8790389889471fbfd5fc",
-      "url": "https://raw.githubusercontent.com/bomboclaat12369/novelai-media-library/904dbf5b0534276e472c330fbfd18fbedf6853ea/payload/duplicate-review-2.0.127.part13.txt"
+      "sha256": "36b6784c8010e92393e5e2df2b5cc7ddddd8aff043b2a2a58133889ad78f1272",
+      "url": "https://raw.githubusercontent.com/bomboclaat12369/novelai-media-library/4772cb904d5de7ec80bad4a383f402e6e46471b7/payload/duplicate-review-2.0.129.part13.txt"
     },
     {
-      "sha256": "5fef40ae9558ddd1ca85d4d3bf61db776669d3424166595a1c1eafc0923b837b",
-      "url": "https://raw.githubusercontent.com/bomboclaat12369/novelai-media-library/904dbf5b0534276e472c330fbfd18fbedf6853ea/payload/duplicate-review-2.0.127.part14.txt"
+      "sha256": "1a6e1dd4cd01867fd7ea9e4a86cb032db1d7de9bb8df0ad008f48e2e52d5ee57",
+      "url": "https://raw.githubusercontent.com/bomboclaat12369/novelai-media-library/4772cb904d5de7ec80bad4a383f402e6e46471b7/payload/duplicate-review-2.0.129.part14.txt"
     },
     {
-      "sha256": "9051d5c6613cbf0ebbd4fdce38bdf0ab7e44424fa4c04998fd8a3a69dfcd4d35",
-      "url": "https://raw.githubusercontent.com/bomboclaat12369/novelai-media-library/904dbf5b0534276e472c330fbfd18fbedf6853ea/payload/duplicate-review-2.0.127.part15.txt"
+      "sha256": "a7ea4c1b806fb25df9a3b8a82f5b84870fdd5b39338889085d1171042de3e2e4",
+      "url": "https://raw.githubusercontent.com/bomboclaat12369/novelai-media-library/4772cb904d5de7ec80bad4a383f402e6e46471b7/payload/duplicate-review-2.0.129.part15.txt"
     },
     {
-      "sha256": "c6268bb62b337266c1737c27c4a2a7afeeec143725aeb038b6d452117e63b03c",
-      "url": "https://raw.githubusercontent.com/bomboclaat12369/novelai-media-library/904dbf5b0534276e472c330fbfd18fbedf6853ea/payload/duplicate-review-2.0.127.part16.txt"
+      "sha256": "dd1e748f69685fe7e3448931a3d34bbc259307b5bdcddf59842532ef9bdc867d",
+      "url": "https://raw.githubusercontent.com/bomboclaat12369/novelai-media-library/4772cb904d5de7ec80bad4a383f402e6e46471b7/payload/duplicate-review-2.0.129.part16.txt"
+    },
+    {
+      "sha256": "eba7dbaadea07af876a75319a8cb9024f28f660cea135db4aaee17740ca90247",
+      "url": "https://raw.githubusercontent.com/bomboclaat12369/novelai-media-library/4772cb904d5de7ec80bad4a383f402e6e46471b7/payload/duplicate-review-2.0.129.part17.txt"
     }
   ]
 }
