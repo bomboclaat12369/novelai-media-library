@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "id": "workbench-source-galleries-2.0.128",
+  "id": "workbench-source-view-toggle-2.0.129",
   "components": [
     "workbench"
   ],
   "publish": true,
-  "workbench_notes": "Browse Picazor and TWPornStars as profile galleries. Auto downloads combines batches by source in source order. Manage sources shows the saved image count for each profile."
+  "workbench_notes": "Switch between By source and By post for any source or batch in Posts, including the combined Auto downloads view."
 }

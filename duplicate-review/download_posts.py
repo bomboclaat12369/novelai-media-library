@@ -340,6 +340,29 @@ def ordered_sources(database, posts):
     return sources
 
 
+def include_folder_sources(groups, posts):
+    """Older folder imports have source identity but may have no download receipt."""
+    covered={sid for group in groups.values() for sid in group['posts']}
+    for sid,post in posts.items():
+        if sid in covered:
+            continue
+        kind=post['kind']
+        parts=sid.split(':',2)
+        if kind=='instagram' and len(parts)==3:
+            name=parts[1]
+            key=f'https://www.instagram.com/{name}/'
+            label=f'Instagram · {name}'
+        elif kind=='forum' and len(parts)==3:
+            name=parts[1]
+            key='forum:'+name
+            label='SocialMediaGirls' if name=='smg' else f'Forum · {name}'
+        else:
+            key='inventory:'+kind
+            label='Local folders' if kind=='folder' else kind.title()
+        group=groups.setdefault(key,dict(id=key,source=kind,label=label,posts=[]))
+        group['posts'].append(sid)
+
+
 def held_post_counts(database, posts):
     """Pending duplicate decisions remain outside the actionable Organizer catalog."""
     if not database.is_file():

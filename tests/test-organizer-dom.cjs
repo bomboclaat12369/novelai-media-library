@@ -464,7 +464,10 @@ test('Edit set renames the library record and never submits replacement membersh
 test('gallery source filters and all auto downloads preserve source order across batches',async()=>{
  const gallery={id:'https://www.twpornstars.com/test',source:'twpornstars',kind:'source_gallery',label:'TWPornStars · test',count:2,auto_count:2,auto_remaining:2,remaining:2,status:'pending'};
  const posts=['old','new'].map((id,i)=>({id,label:id,kind:'twitter',count:1,remaining:1,status:'pending',batches:[i+1],batch_counts:{[i+1]:{count:1,remaining:1}}}));
- const f=await fixture({state:{source_galleries:[gallery],posts,auto_sources:[{id:'x',label:'X · test',posts:['new','old']},{id:gallery.id,label:gallery.label,posts:[]}]}});
+ gallery.post_ids=['picture'];gallery.batch_counts={3:{count:1,remaining:1}};
+ posts.push({id:'picture',kind:'gallery',label:'picture',count:1,remaining:1,status:'pending',batches:[3],batch_counts:{3:{count:1,remaining:1}}});
+ const x={...gallery,id:'x',source:'twitter',label:'X · test',post_ids:['new','old'],batch_counts:{2:{count:1,remaining:1}}};
+ const f=await fixture({state:{source_galleries:[x,gallery],posts}});
  try{
   const select=f.d.getElementById('sourceFilter');
   const change=value=>{select.value=value;select.dispatchEvent(new f.dom.window.Event('change'))};
@@ -472,9 +475,16 @@ test('gallery source filters and all auto downloads preserve source order across
   await ready(()=>f.calls.some(c=>c.query.kind==='source_gallery'&&c.query.id===gallery.id&&c.query.order==='original'));
   await ready(()=>!f.d.getElementById('selectPage').disabled);
   assert.deepEqual([...f.d.querySelectorAll('#postList strong')].map(e=>e.textContent),[gallery.label]);
-  change('auto');
-  await ready(()=>f.calls.some(c=>c.query.kind==='post'&&c.query.batch==='-1'&&c.query.id==='new'));
-  assert.deepEqual([...f.d.querySelectorAll('#postList strong')].map(e=>e.textContent),['new','old',gallery.label]);
+  const idle=()=>ready(()=>!f.dom.window.eval('busy'));
+  const names=()=>[...f.d.querySelectorAll('#postList strong')].map(e=>e.textContent);
+  await idle();
+  f.d.getElementById('byPost').click();await idle();assert.deepEqual(names(),['picture']);
+  change('auto');await idle();assert.deepEqual(names(),['new','old','picture']);
+  f.d.getElementById('bySource').click();await idle();assert.deepEqual(names(),['X · test',gallery.label]);
+  change('batch:2');await idle();assert.deepEqual(names(),['X · test']);
+  assert.ok(f.calls.some(c=>c.query.kind==='source_gallery'&&c.query.batch==='2'));
+  f.d.getElementById('byPost').click();await idle();assert.deepEqual(names(),['new']);
+  assert.ok(f.calls.some(c=>c.query.kind==='post'&&c.query.id==='new'&&c.query.batch==='2'));
   assert.ok([...select.options].some(o=>o.value==='batch:2'));
   assert.deepEqual(f.errors,[]);
  }finally{f.dom.window.close()}

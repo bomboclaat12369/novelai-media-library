@@ -92,13 +92,15 @@ class DownloadPostsTests(unittest.TestCase):
                 queue.receive(post,transfer,lambda p:p.suffix)
                 auto_duplicates.scan(queue,bulk.current,engine,lambda _:None,lambda:False)
             summary=org.summary()
-            gallery,=summary['source_galleries']
+            gallery,=[g for g in summary['source_galleries'] if g['id']==profile]
             self.assertEqual((gallery['count'],gallery['auto_count']),(3,3))
+            self.assertEqual(gallery['batch_counts'][2]['count'],1)
+            self.assertEqual(org.page('source_gallery',profile,batch=2,order='original',remember=False)['ids'],[digests[1]])
             for batch in (0,-1):
                 page=org.page('source_gallery',profile,order='original',batch=batch,remember=False)
                 self.assertEqual(page['ids'],digests)
             self.assertEqual(org.page('post','twpornstars:20',remember=False)['ids'],[digests[1]])
-            self.assertEqual(summary['auto_sources'][0]['posts'],['twpornstars:97','twpornstars:20','twpornstars:81'])
+            self.assertEqual(gallery['post_ids'],['twpornstars:97','twpornstars:20','twpornstars:81'])
 
     def test_collection_posts_exact_reuse_and_review_batch(self):
         with tempfile.TemporaryDirectory() as root:
