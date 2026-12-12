@@ -79,14 +79,23 @@ class IncrementalTests(unittest.TestCase):
                 for start in range(0,len(ordered),256):
                     signature=hashlib.sha256(json.dumps([r['sha'] for r in ordered[start:start+256]]).encode()).hexdigest()
                     for j in range(start+1,len(ordered)):
-                        key=hashlib.sha256(json.dumps(['aligned-v2',crop_match.FEATURE_VERSION,'broad',signature,ordered[j]['sha'],min(j-start,256)]).encode()).hexdigest()
-                        db.execute('INSERT INTO aligned_tasks VALUES (?,\'[]\')',(key,))
+                        for mode in ('strict','balanced','broad'):
+                            key=hashlib.sha256(json.dumps(['aligned-v2',crop_match.FEATURE_VERSION,mode,signature,ordered[j]['sha'],min(j-start,256)]).encode()).hexdigest()
+                            db.execute('INSERT INTO aligned_tasks VALUES (?,\'[]\')',(key,))
             # start() must migrate before deleting the previous files table.
             with patch.object(e,'scan'):
                 e.start([d],[],'broad');e.thread.join()
             with patch('engine.SearchIndexes',FakeIndexes), patch('crop_match.unpack',side_effect=unpack), patch('crop_match.candidates',return_value=[]):
-                e.match_aligned(records(3,258,'2026-10-21')+old,'broad',4)
-            self.assertEqual(e.status['cached_tasks'],257)
+                updated=records(3,258,'2026-10-21')+old
+                e.match_aligned(updated,'strict',4)
+                self.assertEqual(e.status['cached_tasks'],257)
+                # Old results did not test corner overlays. Recheck once, then
+                # reuse the new results without invalidating saved descriptors.
+                for mode in ('balanced','broad'):
+                    e.match_aligned(updated,mode,4)
+                    self.assertEqual(e.status['cached_tasks'],0)
+                    e.match_aligned(updated,mode,4)
+                    self.assertEqual(e.status['cached_tasks'],e.status['total'])
 
     def test_preparation_reuse_changed_file_and_bounded_parallelism(self):
         with tempfile.TemporaryDirectory() as d:
