@@ -26,6 +26,62 @@ def receive(queue,key,post,pos,name,data):
 
 
 class DownloadPostsTests(unittest.TestCase):
+    def test_saved_set_reference_and_cropped_download_across_batches(self):
+        import auto_download,auto_duplicates,hashlib
+        from contextlib import closing
+        from PIL import ImageDraw
+        with tempfile.TemporaryDirectory() as root:
+            engine,bulk,org,ids=fixture(root)
+            queue=DownloadQueue(database(engine.state_dir,bulk.current).parent)
+            auto_download.setup(queue)
+            queue.auto_source='https://forums.socialmediagirls.com/threads/fixture.123/'
+            original=artwork(51)
+            crop=original.crop((84,0,556,840))
+            ImageDraw.Draw(crop).rounded_rectangle((12,88,170,135),radius=10,fill='white')
+            def add(photo,num):
+                data=io.BytesIO()
+                photo.save(data,'JPEG',quality=92)
+                queue.auto_token=str(num)
+                receive(queue,str(num),num,1,str(num)+'.jpg',data.getvalue())
+                return hashlib.sha256(data.getvalue()).hexdigest()
+            full=add(original,701)
+            auto_duplicates.scan(queue,bulk.current,engine,lambda _:None,lambda:False)
+            state=org.summary()
+            org.mutate('save',dict(job=state['job'],revision=state['state']['revision'],
+                                   name='Blue Bikini',ids=[full,ids[6]]))
+            incoming=add(crop,702)
+            auto_duplicates.scan(queue,bulk.current,engine,lambda _:None,lambda:False)
+            def check_pair():
+                result=auto_duplicates.review(queue,bulk.current,engine,{'view':'groups'})
+                self.assertEqual(result['count'],1)
+                group=result['groups'][0]
+                self.assertEqual({f['sha']:f['protected'] for f in group['files']},{full:True,incoming:False})
+                org.summary()
+                self.assertNotIn(incoming,org.catalog)
+                self.assertIn(full,next(g for g in org.sets().values() if g['name']=='Blue Bikini')['members'])
+                return group['id']
+            key=check_pair()
+            # Simulate a pre-upgrade miss with both batches already in Groups.
+            with closing(queue.connect()) as db,db:
+                db.execute('DELETE FROM auto_pairs')
+                db.execute("UPDATE auto_review SET decision='pending'")
+                db.execute("DELETE FROM auto_screen_cache")
+            def recheck(force=False,paused=False):
+                messages=[]
+                auto_duplicates.recheck_saved(queue,bulk.current,org,messages.append,lambda:paused,force=force)
+                return messages
+            self.assertFalse(recheck(paused=True))
+            self.assertTrue(recheck())
+            self.assertEqual(check_pair(),key)
+            self.assertFalse(recheck())
+            self.assertEqual(auto_duplicates.review(queue,bulk.current,engine,{'plan':'visual'})['moves'],[])
+            auto_duplicates.review(queue,bulk.current,engine,dict(pair=key,choice='different'))
+            self.assertTrue(recheck(force=True))
+            self.assertEqual(auto_duplicates.review(queue,bulk.current,engine,{'view':'groups'})['count'],0)
+            org.summary()
+            for digest in (full,incoming):
+                self.assertEqual(sha256(org.original_path(digest)),digest)
+
     def test_auto_batches_use_normal_post_order_matching_and_saved_sets(self):
         import auto_download,auto_duplicates,organizer_auto_sets
         with tempfile.TemporaryDirectory() as root:

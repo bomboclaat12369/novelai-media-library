@@ -44,11 +44,15 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES + '/pl
     await scan.waitFor();
     assert.equal(await scan.inputValue(),'auto');
     await page.locator('.ad-source').getByText(/Full scan/).waitFor();
+    const recheck=page.getByRole('button',{name:'Recheck saved photos',exact:true});
+    await recheck.click();
+    await page.getByText(/Duplicate check · Complete/).waitFor();
+    await recheck.waitFor();
     const groups=page.getByRole('button',{name:'Open in Groups',exact:true});
     await groups.click();
     const source=page.locator('#sourceFilter');
     await page.waitForFunction(()=>document.querySelector('#sourceFilter').value==='batch:1'&&currentId==='twitter:123456'&&!busy);
-    assert.deepEqual(await source.locator('option').allTextContents(),['All sources','Instagram posts','X posts','Picazor items','Forum posts','Auto-download batch #1','Auto-download batch #1 + existing photos']);
+    assert.deepEqual(await source.locator('option').allTextContents(),['All sources','Auto downloads','Instagram posts','X posts','Picazor','TWPornStars','Forum posts','Auto-download batch #1','Auto-download batch #1 + existing photos']);
     assert.equal(await page.locator('#order').inputValue(),'original');
     assert.equal(await page.locator('#postList .post').count(),1);
     await page.waitForFunction(()=>document.querySelector('#grid .card img')?.naturalWidth>0);

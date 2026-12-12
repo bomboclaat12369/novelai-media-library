@@ -35,13 +35,16 @@ def install(db):
         'auto_quarantine':(['digest'],['digest','action','filename'],'download.quarantine.v1'),
         'auto_pairs':(['id'],['id','a','b','evidence','decision','chosen'],
                                                   'download.auto_pair.v1')})
+    db.execute("CREATE TABLE IF NOT EXISTS auto_screen_cache(id INTEGER PRIMARY KEY,version TEXT)")
+    if not db.execute("SELECT 1 FROM auto_review WHERE decision='pending'").fetchone():
+        db.execute("INSERT OR IGNORE INTO auto_screen_cache VALUES(1,?)",(SAVED_CHECK_VERSION,))
     if legacy:
         db.execute("""UPDATE auto_review SET decision='checking' WHERE decision='pending'
             AND digest IN (SELECT digest FROM objects WHERE lower(substr(filename,65)) IN ("""+
             ','.join('?' for _ in EXTENSIONS)+'))',tuple(EXTENSIONS))
 
 
-def inputs(queue,current):
+def inputs(queue,current,*,saved=None):
     root=queue.directory/'files'
     files={}
     targets={}
@@ -68,7 +71,7 @@ def inputs(queue,current):
                 if decision=='checking':
                     raise ValueError('A pending photo is missing. Check the intake folder.')
                 continue
-            incoming=decision=='checking'
+            incoming=decision=='checking' if saved is None else digest in saved
             if incoming:
                 targets[p]=digest
             files[p]=(p,not incoming,root)
@@ -100,6 +103,17 @@ def scan(queue,current,main,progress,paused):
         raise ValueError('No pending photos were readable. Check the intake folder.')
     if paused():
         return
+    matches=compare(queue,current,main,progress,paused,files,targets)
+    if matches is None or paused():
+        return
+    plans=discard_matches.plan(queue,current,main,matches,paused)
+    if paused():
+        return
+    with review_lock:
+        publish(queue,targets,matches,current,main,plans)
+
+
+def compare(queue,current,main,progress,paused,files,targets):
     config=current.get('config',{})
     owner=config.get('character_id','')
     scanner=Engine(queue.directory/'auto-comparison')
@@ -131,11 +145,86 @@ def scan(queue,current,main,progress,paused):
             raise ValueError('A downloaded photo changed during comparison. Check the intake folder.')
         matches=[(records[a],records[b],kind,score) for a,b,kind,score in db.execute(
             'SELECT a,b,kind,score FROM pairs WHERE decision IS NULL')]
-    plans=discard_matches.plan(queue,current,main,matches,paused)
+    return matches
+
+
+# Bump when matching coverage changes. Only successful rechecks advance this cache.
+SAVED_CHECK_VERSION='protected-downloads-v1'
+
+
+def saved_targets(organizer,current,queue):
+    """Choose only unassigned downloads to hold. Everything else remains a reference."""
+    from download_posts import database
+    if (organizer.bulk.current is not current or organizer.job['running'] or current.get('running')
+            or database(organizer.engine.state_dir,current)!=queue.database):
+        raise ValueError('Reopen this collection when idle to recheck saved photos.')
+    organizer.bind(check_downloads=True)
+    state=organizer.state()
+    protected=set(organizer.discarded) | set(organizer.pinned_ids(state)) | set(state.get('selection',()))
+    protected.update(i for g in organizer.sets().values() for i in g['members'])
+    protected.update(row['id'] for row in organizer.individual_imports())
+    parked=set().union(*organizer.parked.values())
+    with closing(queue.connect()) as db:
+        pending={sha for sha, in db.execute("""SELECT digest FROM auto_review WHERE decision='pending'
+            EXCEPT SELECT digest FROM auto_keeps""")}
+    return {r['sha'] for i,r in organizer.catalog.items()
+            if r['sha'] in pending and i not in protected and not r.get('quarantine_only')
+            and not r.get('reference') and r.get('media_type','image')=='image'
+            and Path(r['path']).parent==queue.directory/'files' and not organizer.hashes(i)&parked}
+
+
+@tracking.journal().action('automatic')
+def recheck_saved(queue,current,organizer,progress,paused,*,force=False):
+    with closing(queue.connect()) as db:
+        if not force and db.execute('SELECT 1 FROM auto_screen_cache WHERE version=?',(SAVED_CHECK_VERSION,)).fetchone():
+            return
+        if db.execute("SELECT 1 FROM auto_review WHERE decision='checking'").fetchone():
+            raise ValueError('Finish checking new downloads before rechecking saved photos.')
     if paused():
         return
-    with review_lock:
-        publish(queue,targets,matches,current,main,plans)
+    progress('Checking saved photos across batches')
+    with organizer.lock,organizer.bulk.lock:
+        eligible=saved_targets(organizer,current,queue)
+    files,targets=inputs(queue,current,saved=eligible)
+    if set(targets.values())!=eligible:
+        raise ValueError('Some saved photos are unavailable. Check the collection and retry.')
+    matches=[]
+    if targets:
+        matches=compare(queue,current,organizer.engine,lambda s:progress('Saved photos · '+s),paused,files,targets)
+    if matches is None or paused():
+        return
+    # Set membership or a decision may change during a long scan. Never hold a
+    # newly protected photo or reopen an earlier decision.
+    with organizer.lock,organizer.bulk.lock,review_lock:
+        still_eligible=eligible & saved_targets(organizer,current,queue)
+        with closing(queue.connect()) as db,db:
+            db.execute('BEGIN IMMEDIATE')
+            if paused():
+                return
+            decisions=dict(db.execute('SELECT digest,decision FROM auto_review'))
+            known={tuple(sorted(pair)) for pair in db.execute('SELECT a,b FROM auto_pairs')}
+            library_hashes={r['sha'] for a,b,_,_ in matches for r in (a,b) if r['library']}
+            still_eligible.difference_update(library_hashes)
+            hold=set()
+            protect=set()
+            for a,b,kind,score in matches:
+                pair=tuple(sorted((a['sha'],b['sha'])))
+                if pair in known or pair[0]==pair[1] or not still_eligible.intersection(pair):
+                    continue
+                if any(decisions.get(h) in ('duplicate','checking','skipped','quarantined') for h in pair):
+                    continue
+                if a['sha'] not in still_eligible:
+                    a,b=b,a
+                for r in (a,b):
+                    if stat_key(Path(r['path']))!=r['stamp']:
+                        raise ValueError('A saved photo changed. Recheck saved photos.')
+                    if decisions.get(r['sha'])=='pending':
+                        (hold if r['sha'] in still_eligible else protect).add(r['sha'])
+                save_pair(db,a,b,'Review only · '+kind.removeprefix('Review only · '),score)
+                known.add(pair)
+            db.executemany("UPDATE auto_review SET decision='grouped' WHERE digest=? AND decision='pending'",((s,) for s in protect))
+            db.executemany("UPDATE auto_review SET decision='duplicate' WHERE digest=? AND decision='pending'",((s,) for s in hold))
+            db.execute('INSERT OR REPLACE INTO auto_screen_cache VALUES(1,?)',(SAVED_CHECK_VERSION,))
 
 
 def publish(queue,targets,matches,current=None,main=None,plans=()):
@@ -162,19 +251,7 @@ def publish(queue,targets,matches,current=None,main=None,plans=()):
             # assigned to a Set. A new match must not withdraw that reference.
             if b['reference'] and decisions.get(b['sha'])=='pending':
                 db.execute("UPDATE auto_review SET decision='grouped' WHERE digest=?",(b['sha'],))
-            key=hashlib.sha256('|'.join(sorted((a['sha'],b['sha']))).encode()).hexdigest()
-            evidence=dict(kind=kind,score=score,files=[])
-            for r in (a,b):
-                f={k:r[k] for k in ('sha','path','stamp','w','h','size')}
-                f['library_id']=json.loads(r['library'])['id'] if r['library'] else None
-                f['pixel']=r.get('pixel')
-                evidence['files'].append(f)
-            if db.execute("SELECT 1 FROM auto_pairs WHERE id=? AND decision='discard_upgrade'",(key,)).fetchone():
-                key=hashlib.sha256(('repost:'+key).encode()).hexdigest()
-            db.execute("INSERT OR IGNORE INTO auto_pairs VALUES(?,?,?,?,NULL,NULL)",
-                       (key,a['sha'],b['sha'],json.dumps(evidence)))
-            db.execute("UPDATE auto_pairs SET evidence=?,a=?,b=? WHERE id=? AND decision IS NULL AND evidence!=?",
-                       (json.dumps(evidence),a['sha'],b['sha'],key,json.dumps(evidence)))
+            save_pair(db,a,b,kind,score)
         db.executemany("UPDATE auto_review SET decision='pending' WHERE digest=? AND decision='checking'",
                        ((d,) for d in targets.values()))
         release(db)
@@ -191,6 +268,22 @@ def publish(queue,targets,matches,current=None,main=None,plans=()):
     for path,digest in targets.items():
         if digest in exact and path.parent==queue.directory/'files' and path.stem==digest:
             delete_exact(path,Path(exact[digest]['path']),digest)
+
+
+def save_pair(db,a,b,kind,score):
+    key=hashlib.sha256('|'.join(sorted((a['sha'],b['sha']))).encode()).hexdigest()
+    evidence=dict(kind=kind,score=score,files=[])
+    for r in (a,b):
+        f={k:r[k] for k in ('sha','path','stamp','w','h','size')}
+        f['library_id']=json.loads(r['library'])['id'] if r['library'] else None
+        f['pixel']=r.get('pixel')
+        evidence['files'].append(f)
+    if db.execute("SELECT 1 FROM auto_pairs WHERE id=? AND decision='discard_upgrade'",(key,)).fetchone():
+        key=hashlib.sha256(('repost:'+key).encode()).hexdigest()
+    db.execute("INSERT OR IGNORE INTO auto_pairs VALUES(?,?,?,?,NULL,NULL)",
+               (key,a['sha'],b['sha'],json.dumps(evidence)))
+    db.execute("UPDATE auto_pairs SET evidence=?,a=?,b=? WHERE id=? AND decision IS NULL AND evidence!=?",
+               (json.dumps(evidence),a['sha'],b['sha'],key,json.dumps(evidence)))
 
 
 def release(db):

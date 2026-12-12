@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "id": "workbench-replacement-photos-2.0.132-r2",
+  "id": "workbench-saved-downloads-2.0.133",
   "components": [
     "workbench"
   ],
   "publish": true,
-  "workbench_notes": "Workbench reconnects verified duplicate replacements to previews, posts, Sets and visual matching. Duplicate review catches more copies with corner logos or counters. Additional matches require manual review."
+  "workbench_notes": "Auto-download rechecks earlier batches against saved Set photos once after this update. Use Recheck saved photos in Downloads to repeat the check locally. Earlier decisions are preserved and new suggestions are review only."
 }

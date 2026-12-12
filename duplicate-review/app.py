@@ -69,6 +69,7 @@ def make_server(engine, port=0, token=None):
     from source_relocation import installation
     downloads = DownloadPilot(engine.state_dir)
     downloads.engine=engine
+    downloads.organizer=organizer
     import auto_download
     import archive_post_review
     import download_source_preview as source_preview

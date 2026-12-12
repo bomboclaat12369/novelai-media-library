@@ -515,7 +515,7 @@
   const autoReview=button('Open in Groups',()=>dialog.close('groups'));
   const skipped=button('View skipped',openInbox);
   const pairReview=button('Review duplicates',openDuplicateReview,'primary');
-  const runChecks=()=>autoAction('auto-start',{check_only:true,mode:autoMedia.value});
+  const runChecks=()=>autoAction('auto-start',{check_only:true,recheck_saved:screenAgain.dataset.saved==='yes',mode:autoMedia.value});
   const screenAgain=button('Check duplicates',runChecks);
   const reviewActions=el('div',undefined,'dl-actions');
   reviewActions.append(screenAgain,pairReview,autoReview,skipped);
@@ -683,8 +683,10 @@
     const checking=a.counts?.checking||0;
     pairReview.hidden=!a.pairs&&!a.undo;
     pairReview.textContent=a.pairs?'Review duplicates ('+a.pairs+')':'Duplicate history / Undo';
-    screenAgain.hidden=!!state.running||!checking||!!resumeToken;
-    screenAgain.textContent='Check duplicates ('+checking+')';
+    screenAgain.hidden=!!state.running||(!checking&&!a.counts?.pending)||!!resumeToken;
+    screenAgain.dataset.saved=checking?'no':'yes';
+    screenAgain.textContent=checking?'Check duplicates ('+checking+')':'Recheck saved photos';
+    screenAgain.title=checking?'Check new downloads':'Compare unassigned downloads across all batches with saved photos and Sets. No files will move.';
     if(a.legacy&&checking&&!state.running&&!resumeToken&&!autoBusy&&dialog.open&&!autoAlert.textContent)runChecks();
     autoSummary.replaceChildren();
     if(batch){

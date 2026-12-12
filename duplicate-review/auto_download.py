@@ -589,7 +589,8 @@ def start(pilot,current,collection,body):
         else:
             with closing(queue.connect()) as db,db:
                 db.execute('DELETE FROM auto_positions')
-        batch=dict(mode=mode,token=token,check_only=check_only,running=True,rows=[
+        recheck=previous.get('recheck_saved',False) if resume else check_only and body.get('recheck_saved') is True
+        batch=dict(mode=mode,token=token,check_only=check_only,recheck_saved=recheck,running=True,rows=[
             dict(url=s['url'],kind=s['kind'],phase='Waiting',detail='',full_scan=body.get('full_scan') is True,
                  saved=0,checked=0,known=0,filtered=0,
                  failed=0,silent=0,other_links=0) for s in selected])
@@ -643,6 +644,8 @@ def start(pilot,current,collection,body):
                 with single_worker(directory):
                     try:
                         auto_duplicates.scan(queue,current,getattr(pilot,'engine',None),screen_progress,marker.exists)
+                        if not marker.exists() and getattr(pilot,'organizer',None) is not None:
+                            auto_duplicates.recheck_saved(queue,current,pilot.organizer,screen_progress,marker.exists,force=recheck)
                         if 'screen' in batch:
                             batch['screen']='Paused' if marker.exists() else 'Complete'
                     except Exception as exc:
