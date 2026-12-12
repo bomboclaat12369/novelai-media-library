@@ -9,7 +9,7 @@ const matchWorkspace = (() => {
  menu.append(tools,queue);nav.querySelector('.tabs').after(menu);
  const right=el('section');right.id='matchRelated';right.setAttribute('aria-label','Find the rest');
  $('relatedSidebar').append(right);
- let active=false, priorRelated=false, onLeave=null, cleanupTools=null, queueRows=[];
+ let priorMode, active=false, priorRelated=false, onLeave=null, cleanupTools=null, queueRows=[];
  const side=on=>workspace.classList.toggle('match-show-related',on);
  function closeDrawer(){workspace.classList.remove('shoot-nav-open');$('shootBrowsePosts')?.setAttribute('aria-expanded','false')}
  function browse(){
@@ -18,7 +18,7 @@ const matchWorkspace = (() => {
  }
  function enter(){
   if(active)return;
-  active=true;priorRelated=workspace.classList.contains('show-related');workspace.classList.remove('show-related');
+  active=true;priorMode=suggestionMode();priorRelated=workspace.classList.contains('show-related');workspace.classList.remove('show-related');
   workspace.classList.add('matching');center.hidden=false;queue.replaceChildren();queueRows=[];closeDrawer();side(false);
   $('autoSets').setAttribute('aria-pressed','true');
  }
@@ -28,13 +28,14 @@ const matchWorkspace = (() => {
   center.replaceChildren();center.hidden=true;right.replaceChildren();side(false);closeDrawer();
   workspace.classList.remove('matching');workspace.classList.toggle('show-related',priorRelated);
   $('autoSets').setAttribute('aria-pressed','false');
+  if(priorMode!==suggestionMode())related().catch(e=>toast(e.message));
  }
  function mount(panel,cleanup){
   enter();onLeave?.();onLeave=cleanup;center.replaceChildren(panel);right.replaceChildren();side(false);
  }
  function setQueue(rows,at,go,range){
   if(rows)queueRows=rows;
- queue.replaceChildren(range,el('div',queueRows.length+(range.querySelector('select')?.value==='started'?' Sets with additions':' likely groups'),'nav-label'));
+ queue.replaceChildren(range,el('div',queueRows.length+(range.querySelector('select')?.value==='started'?' Sets with suggestions':' likely groups'),'nav-label'));
   for(const [i,g] of queueRows.entries()){
    const item=button('',()=>{closeDrawer();if(!center.querySelector('#likelyGroups')){task(()=>openLikelyGroups(range.querySelector('select').value,i));return}
     if(i!==at)task(()=>go(i))},'post match-queue-row');
@@ -197,7 +198,7 @@ function groupRelatedPanel(context){
   if(!alive)return;
   only.checked=unassignedOnly||hideAssigned;only.disabled=hideAssigned;
   const params={ids:[...context.state.selected],target:context.state.target,
-   suggestion_reference:context.state.reference||'',unassigned_only:only.checked};
+   suggestion_reference:context.state.reference||'',suggestion_mode:suggestionMode(),unassigned_only:only.checked};
   const signature=JSON.stringify(params);
   if(signature===previous&&!force)return;
   if(signature!==previous)offset=0;

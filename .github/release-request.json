@@ -1,10 +1,9 @@
 {
   "schema": 1,
-  "id": "suite-storage-report-2.0.130",
+  "id": "workbench-visual-set-suggestions-2.0.131",
   "components": [
-    "standalone",
     "workbench"
   ],
   "publish": true,
-  "workbench_notes": "Open Storage in Workbench for an on-demand Suite disk report with character, media, Library, source, recovery, and development breakdowns."
+  "workbench_notes": "Additions for my Sets now checks Library Sets and Workbench drafts across all photo sources. Choose Photoshoot or Outfit per collection. Automatic match results stay separate from manual suggestions."
 }

@@ -125,7 +125,7 @@ async function openMatchReview(period='all'){
   head.append(back,el('h2','Find the rest'));matchWorkspace.right.replaceChildren(head,area);
   tools.append(button('Find the rest',()=>matchWorkspace.side(true),'small match-mobile-related'));
   async function showRelated(at){
-   const result=await api('related',{job,scope:data.scope,target,ids:[],offset:at,unassigned_only:hideAssigned||unassignedOnly});
+   const result=await api('related',{job,scope:data.scope,target,ids:[],offset:at,suggestion_mode:suggestionMode(),unassigned_only:hideAssigned||unassignedOnly});
    if(n!==request||!area.isConnected)return;
    const openSet=id=>task(async()=>{jumping=true;matchWorkspace.leave();$('setsTab').click();await open('set',id)});
    paintRelatedResults(area,result,{inline:true,only:hideAssigned||unassignedOnly,

@@ -184,11 +184,13 @@ function confirmMatchingPostMerge(plan){
 async function openLikelyGroups(breadth='started',at){
  const job=data.job, scope=data.scope;
  let closed=false, saving=false, dirty=false, serial=0, queueChanged=true, invalidateSide=()=>{}, sideControls=null;
+ let mode=suggestionMode();
+ const viewKey=()=>breadth==='started'?breadth+'-'+mode:breadth;
  function remember(){
-  if(page)recentLikelyViews.set(breadth,{job,scope,revision:pageRevision,session,index,choices});
+  if(page)recentLikelyViews.set(viewKey(),{job,scope,revision:pageRevision,session,index,choices});
  }
  function recalled(){
-  const saved=recentLikelyViews.get(breadth);
+  const saved=recentLikelyViews.get(viewKey());
   return saved?.job===job&&saved.scope===scope&&saved.revision===data.state.revision?saved:null;
  }
  matchWorkspace.mount(likelyPanel,()=>{
@@ -213,8 +215,16 @@ async function openLikelyGroups(breadth='started',at){
  tier.add(new Option('Closest matches','closest'));tier.add(new Option('More from post order','broader'));
  tier.add(new Option('Finish partial Sets','partial'));
  tier.value=breadth;range.firstChild.append(tier);
- async function switchList(value){
-  remember();tier.value=breadth=value;const saved=recalled();
+ const modeLabel=el('label','Suggestion mode'), modePicker=el('select');
+ modePicker.add(new Option('Photoshoot','photoshoot'));modePicker.add(new Option('Outfit','outfit'));
+ modePicker.value=mode;
+ modePicker.title='Photoshoot uses outfit, scene and post clues. Outfit compares clothing across sources. Automatic matching stays strict.';
+ modeLabel.append(modePicker);range.append(modeLabel);
+ modePicker.onchange=()=>task(()=>switchList(breadth,modePicker.value));
+ async function switchList(value,nextMode=mode){
+  remember();tier.value=breadth=value;
+  if(mode!==nextMode){mode=nextMode;setSuggestionMode(mode)}
+  const saved=recalled();
   choices=saved?.choices||new Map();session=saved?.session||'';queueChanged=true;page=null;
   matchWorkspace.closeDrawer();await load(saved?.index||0);
  }
@@ -261,13 +271,14 @@ async function openLikelyGroups(breadth='started',at){
  async function load(at=0, destination){
   const request=++serial;
   invalidateSide();sideControls=null;likelyViewerActions=null;
-  matchWorkspace.right.replaceChildren();body.inert=true;tier.disabled=true;
+  matchWorkspace.right.replaceChildren();body.inert=true;tier.disabled=modePicker.disabled=true;
+  modeLabel.style.display=breadth==='started'?'block':'none';
   heading.textContent=breadth==='started'?'Additions for my Sets':breadth==='partial'?'Finish partial Sets':'Likely groups across posts';
   likelyPanel.setAttribute('aria-label',heading.textContent);
-  status.textContent=breadth==='partial'?'Looking for photos from the same post…':'Finding cross-post groups…';
+  status.textContent=breadth==='started'?'Checking Library Sets and Workbench drafts…':breadth==='partial'?'Looking for photos from the same post…':'Finding cross-post groups…';
   try{
    const checked=destination===undefined?undefined:choices.get(page?.key)?.selected;
-   const result=await api('likely-groups',{job,session,breadth,offset:at,include_queue:queueChanged,...(destination===undefined?{}:{destination,checked_ids:[...(checked||[])]})});
+   const result=await api('likely-groups',{job,session,breadth,suggestion_mode:mode,offset:at,include_queue:queueChanged,...(destination===undefined?{}:{destination,checked_ids:[...(checked||[])]})});
    if(closed||request!==serial)return;
    session=result.session;index=result.offset;page=result;pageRevision=data.state.revision;queueChanged=false;
    matchWorkspace.setQueue(result.queue,index,load,range);
@@ -280,7 +291,7 @@ async function openLikelyGroups(breadth='started',at){
    status.textContent=e.message;
    body.replaceChildren();footer.replaceChildren(status,button('Refresh groups',()=>task(restart)));
    prev.disabled=next.disabled=true;
-  }finally{if(!closed&&request===serial){body.inert=false;tier.disabled=false}}
+  }finally{if(!closed&&request===serial){body.inert=false;tier.disabled=modePicker.disabled=false}}
  }
  async function restart(){
   await refresh();
@@ -316,7 +327,7 @@ async function openLikelyGroups(breadth='started',at){
   }
   if(!page.total){
    matchWorkspace.right.replaceChildren();
-   status.textContent=breadth==='started'?'No pending additions for your saved Sets. Save a shoot in Posts, then check here for more photos.':breadth==='partial'?'No partial Sets with suggested photos.':breadth==='broader'?'No pending cross-post groups.':'No pending groups in this list.';
+   status.textContent=breadth==='started'?'No pending suggestions for Library Sets or Workbench drafts in '+(mode==='outfit'?'Outfit':'Photoshoot')+' mode. Try the other suggestion mode.':breadth==='partial'?'No partial Sets with suggested photos.':breadth==='broader'?'No pending cross-post groups.':'No pending groups in this list.';
    const actions=el('div',undefined,'likely-tools');
    if(breadth!=='partial')actions.append(button('Check approved Sets for missing photos',()=>task(()=>switchList('partial')),'primary'));
    if(breadth==='closest')actions.append(button('Review more from post order',()=>task(()=>switchList('broader'))));
@@ -789,7 +800,7 @@ async function openLikelyGroups(breadth='started',at){
    for(const [value,control] of viewButtons)control.setAttribute('aria-pressed',String(value===key));
    browser.open=key==='posts';drawChecked();
   }
-  setPane(state.pane||(posts.length?'posts':'group'));
+  setPane(state.pane||(posts.length&&!page.visual_only?'posts':'group'));
   function runDecision(action,hold=false){
    if(busy){if(!saving)status.textContent='Workbench is finishing the previous action. Try again in a moment.';return}
    return task(()=>decide(action,hold));
@@ -871,7 +882,7 @@ async function openLikelyGroups(breadth='started',at){
   updateSelection();
   const explanation=el('details'),cal=page.training;
   explanation.append(el('summary','How suggestions are ranked'));
-  const wording=breadth==='started'?'These additions share an upload, nearby post positions, or visual evidence with photos already in this Set. Check the photos you want to add.':breadth==='partial'?'Suggestions come from a single post with photos already in the same Set. Each suggested photo has at least two visual matches in that Set.':cal.adapted?'Workbench tuned outfit and setting weights using confirmed Sets. On '+cal.held_out_sets+
+  const wording=breadth==='started'?(mode==='outfit'?'These suggestions use clothing similarity across all sources. Post order and scene scores do not affect the ranking.':'These suggestions use clothing, scene details and shared posts across Library Sets and Workbench drafts.'):breadth==='partial'?'Suggestions come from a single post with photos already in the same Set. Each suggested photo has at least two visual matches in that Set.':cal.adapted?'Workbench tuned outfit and setting weights using confirmed Sets. On '+cal.held_out_sets+
    ' separate Sets, the first cross-post reference matched the shoot '+Math.round(100*cal.baseline)+'% before tuning and '+
    Math.round(100*cal.candidate)+'% after tuning, averaged per Set.':'Workbench is using the standard outfit and setting weights. It checks possible adjustments using confirmed Sets from different posts.';
   explanation.append(el('p',wording));if(page.source_reason)explanation.append(el('p',page.source_reason));suggestions.append(explanation);

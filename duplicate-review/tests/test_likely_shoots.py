@@ -37,6 +37,50 @@ def add_completion_photos(bulk, ids):
 
 
 class LikelyShootTests(unittest.TestCase):
+    def test_outfit_limits_competing_sets_without_promoting_dismissed_matches(self):
+        with tempfile.TemporaryDirectory() as folder:
+            _, _, org, ids = fixture(folder)
+            finder = ShootFinder(org.catalog, org.vector_by_id, org.matrix, org.vector_ids,
+                                 SourceIndex(org.catalog, org.posts), set(), {ids[5]})
+            groups = {i:dict(saved=True, members=[ids[n]]) for n,i in enumerate('abc')}
+            rows = finder.started_sets(groups, set(), set(), {}, outfit=True)
+            self.assertEqual([row['target'] for row in rows], ['a','b'])
+            rows = finder.started_sets(groups, set(), set(), {'a':{ids[5]}}, outfit=True)
+            self.assertEqual([row['target'] for row in rows], ['b'])
+
+    def test_library_set_across_sources_and_outfit_only_proposals(self):
+        with tempfile.TemporaryDirectory() as folder:
+            _, bulk, org, ids = fixture(folder)
+            for i, kind in enumerate(['folder','folder','twitter','gallery','picazor','folder','library']):
+                item = bulk.current['source_catalog'][ids[i]]
+                key = kind + str(i)
+                source = dict(key=key, kind=kind, label=key, path=item['path'])
+                item.update(sources={key:source}, origins=[source])
+            org.bound = None
+            org.bind()
+            job = bulk.current['id']
+            # A loose Library photo has the same outfit but a different scene.
+            v = org.vector_by_id[ids[6]].copy()
+            v[:768] = org.vector_by_id[ids[0]][:768]
+            org.vector_by_id[ids[6]] = org.matrix[org.vector_ids.index(ids[6])] = v
+            original = org.sets()
+            normal = load_page(org, dict(job=job, breadth='started'))
+            self.assertEqual(normal['destination'], 'library:existing')
+            self.assertEqual({p['id'] for p in normal['photos']}, set(ids[2:6]))
+            body = dict(job=job, breadth='started', suggestion_mode='outfit')
+            page = load_page(org, body)
+            self.assertEqual({p['id'] for p in page['photos']}, set(ids[2:7]))
+            self.assertTrue(page['visual_only'])
+            self.assertTrue(all(p['reason']=='Similar outfit' for p in page['photos']))
+            self.assertEqual(org.sets(), original)
+            self.assertIn(ids[6], {p['id'] for p in org.related(dict(body, ids=ids[:2]))['images']})
+            self.assertNotIn(ids[6], {p['id'] for p in org.related(dict(ids=ids[:2]))['images']})
+            org.mutate('approve_likely', dict(job=job, session=page['session'], key=page['key'],
+                       target=page['destination'], revision=org.state()['revision'], ids=[ids[6]], keep_remaining=True))
+            self.assertEqual(org.sets()['library:existing']['members'], [*ids[:2],ids[6]])
+            org.mutate('undo',dict(job=job, revision=org.state()['revision']))
+            self.assertEqual(org.sets(), original)
+
     def test_saved_set_additions_keep_the_destination_across_partial_approval_and_undo(self):
         with tempfile.TemporaryDirectory() as folder:
             _, bulk, org, ids = fixture(folder)
@@ -48,7 +92,8 @@ class LikelyShootTests(unittest.TestCase):
             org.mutate('save',dict(job=job,revision=0,name='Studio Run',ids=ids[12:15]))
             target=next(g['id'] for g in org.sets().values() if g['name']=='Studio Run')
             page=load_page(org,dict(job=job,breadth='started',include_queue=True))
-            self.assertEqual([(row['name'],row['key']) for row in page['queue']],[('Studio Run',page['key'])])
+            self.assertEqual([row['name'] for row in page['queue']],['Studio Run','Existing shoot'])
+            self.assertEqual(page['queue'][0]['key'],page['key'])
             self.assertEqual(page['destination'],target)
             offered={p['id']:p for p in page['photos']}
             self.assertTrue(set(extras+[gap]).issubset(offered))
@@ -90,14 +135,14 @@ class LikelyShootTests(unittest.TestCase):
                           finish_additions=True, keep_remaining=True)
             mutate('approve_likely', ids=[gap], **fields)
             self.assertEqual(org.sets()[target]['members'], ids[12:15] + [gap])
-            self.assertEqual(review()['total'], 0)
+            self.assertEqual([r['name'] for r in review()['queue']], ['Existing shoot'])
             mutate('undo')
             restored = review()
             self.assertEqual({p['id'] for p in restored['photos']}, {p['id'] for p in original['photos']})
             fields.update(session=restored['session'], key=restored['key'])
             mutate('dismiss_likely', ids=[], **fields)
             self.assertEqual(org.sets()[target]['members'], ids[12:15])
-            self.assertEqual(review()['total'], 0)
+            self.assertEqual([r['name'] for r in review()['queue']], ['Existing shoot'])
 
             # A newly discovered candidate can reopen this Set. Old suggestions
             # from the same upload are still available to another saved Set.
@@ -115,9 +160,11 @@ class LikelyShootTests(unittest.TestCase):
                 offered = {p['id'] for p in row['photos']}
                 if row['destination'] == target:
                     self.assertEqual(offered, {fresh})
+                elif row['destination'] == 'library:existing':
+                    self.assertEqual(offered, set(ids[2:6]))
                 else:
                     self.assertIn(extras[2], offered)
-            self.assertEqual({entry['name'] for entry in updated['queue']}, {'Studio Run', 'Second Run'})
+            self.assertEqual({entry['name'] for entry in updated['queue']}, {'Studio Run', 'Second Run', 'Existing shoot'})
 
     def test_saved_held_shoot_keeps_its_review_status_when_approving_an_addition(self):
         with tempfile.TemporaryDirectory() as folder:

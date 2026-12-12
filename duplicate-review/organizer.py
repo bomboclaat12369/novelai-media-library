@@ -13,6 +13,7 @@ import tracking
 import video_matches
 import download_posts
 import organizer_auto_sets
+from likely_shoots import appearance_scores
 import organizer_finish_shoot
 import organizer_likely_sets
 import organizer_post_merge
@@ -577,12 +578,12 @@ class Organizer:
                             recent_updated=max(group.get('updated') or group.get('created') or 0,updated) or None))
         return rows
 
-    def scores(self,seeds):
+    def scores(self,seeds,*,outfit=False):
         vectors=[self.vector_by_id[i] for i in seeds if i in self.vector_by_id]
         if not vectors or not len(self.matrix):return {}
         # Evenly cover the reference pool, including its newest selected image.
         chosen=np.stack([vectors[n] for n in np.linspace(0,len(vectors)-1,min(12,len(vectors)),dtype=int)])
-        values=(self.matrix@chosen.T).max(axis=1)
+        values=appearance_scores(self.matrix,chosen,outfit).max(axis=1)
         return dict(zip(self.vector_ids,values.tolist()))
 
     def original_name(self,ident,source):
@@ -981,7 +982,9 @@ class Organizer:
             context=self.context_key(body,evidence_ids)
             if not evidence_ids:return {'images':[],'posts':[],'sets':[],'total':0}
             evidence=self.state().get('post_evidence',{})
-            visual=self.scores(evidence_ids);selected=set(seeds)|set(evidence_ids);sources={s for i in evidence_ids for s in self.catalog[i]['sources'] if s in self.posts and not self.is_mixed(s,evidence)}
+            outfit=body.get('suggestion_mode')=='outfit'
+            visual=self.scores(evidence_ids,outfit=True) if outfit else self.scores(evidence_ids)
+            selected=set(seeds)|set(evidence_ids);sources={s for i in evidence_ids for s in self.catalog[i]['sources'] if s in self.posts and not self.is_mixed(s,evidence)}
             with self.db() as db:
                 rejected={r[0] for r in db.execute('SELECT id FROM rejected WHERE scope=? AND context=?',(self.scope,context))}
                 held=organizer_finish_shoot.blocked_hashes(allsets.get(str(body.get('target',''))),
@@ -990,16 +993,16 @@ class Organizer:
             assigned=self.assigned_photos(allsets) if body.get('unassigned_only') is True else set()
             for ident,item in self.catalog.items():
                 if ident in selected or ident in rejected or ident in self.discarded or ident in assigned or item.get('quarantine_only') or (held and self.hashes(ident)&held):continue
-                shared=sources & item['sources'].keys();v=visual.get(ident,0)
+                shared=set() if outfit else sources & item['sources'].keys();v=visual.get(ident,0)
                 if not shared and v<.60:continue
                 source_score=sum(1/(max(1,len(self.posts[s]['ids']))**.5) for s in shared)
                 score=min(.35,.3*source_score)+v
-                ranked.append((score,ident,'Shared source post'+(' · visually similar' if v>=.60 else '') if shared else 'Visually similar'))
+                ranked.append((score,ident,'Shared source post'+(' · visually similar' if v>=.60 else '') if shared else ('Similar outfit' if outfit else 'Visually similar')))
             ranked.sort(key=lambda r:(-r[0],r[1]));offset=min(max(0,int(body.get('offset',0))),max(0,(len(ranked)-1)//30*30));sets=[];labels={}
             for g in allsets.values():
                 members=set(g['members']);overlap=len(selected & members)
                 for i in members:labels.setdefault(i,[]).append(g['name'])
-                shared=len(sources & {s for i in members if i in self.catalog for s in self.catalog[i]['sources']})
+                shared=0 if outfit else len(sources & {s for i in members if i in self.catalog for s in self.catalog[i]['sources']})
                 v=max((visual.get(i,0) for i in members),default=0)
                 if overlap or shared or v>=.60:sets.append({'id':g['id'],'name':g['name'],'count':len(members),'overlap':overlap,'score':overlap*10+bool(shared)+v,'library':bool(g.get('library_id')),'in_purgatory':bool(g.get('in_purgatory'))})
             sets.sort(key=lambda g:(-g['score'],g['name']))

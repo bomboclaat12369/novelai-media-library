@@ -6,10 +6,17 @@ import numpy as np
 
 from likely_sets import identities, proposal_key
 from organizer_finish_shoot import MAX_UPLOAD_HINT, explicit_duplicate, independent
-from set_matching import channel_agreement, independent_photos, post_ids
+from set_matching import WEIGHTS, channel_agreement, independent_photos, post_ids
 
 
-RULE = 'likely-shoot-completion-v1'
+def appearance_scores(matrix, references, outfit):
+    # The cached channels have already been scaled by sqrt(weight).
+    if outfit:
+        return (matrix[:, :768] @ references[:, :768].T) / WEIGHTS[0]
+    return matrix @ references.T
+
+
+RULE = 'likely-shoot-completion-v2'
 
 
 def eligible_additions(organizer, state, available, groups):
@@ -42,6 +49,7 @@ class ShootFinder:
         self.vector_ids = vector_ids
         self.sources = sources
         self.free = free
+        self.mixed = mixed
         self.posts = {p for p, order in sources.orders.items()
                       if order and p not in mixed and p in post_ids(items[order[0]])}
 
@@ -123,17 +131,32 @@ class ShootFinder:
                 claimed.update(members)
         return found
 
-    def started_sets(self, groups, excluded, dismissed, holds):
-        """One review entry per saved Workbench Set, using its confirmed members."""
+    def started_sets(self, groups, excluded, dismissed, holds, *, outfit=False):
+        """Use confirmed members of Library Sets and saved Workbench drafts."""
         rows = []
+        proposals = {}
+        contenders = defaultdict(list)
         for gid, group in sorted(groups.items(), key=lambda item: -float(item[1].get('updated') or 0)):
-            if not group.get('saved') or group.get('in_purgatory'):
+            if not (group.get('saved') or group.get('library_id')) or group.get('in_purgatory'):
                 continue
             pending = set(group.get('auto_members', ())) - set(group.get('auto_reviewed', ()))
             seeds = [i for i in group['members'] if i in self.items and i not in excluded and i not in pending]
             if not seeds:
                 continue
-            hits = self.additions({'members': seeds}, skip_hashes=holds.get(gid, ()))
+            # Rank before per-Set dismissals so finishing a review does not promote
+            # progressively weaker destinations the next time the list opens.
+            hits = self.additions({'members': seeds}, skip_hashes=() if outfit else holds.get(gid, ()),
+                                  started=True, outfit=outfit)
+            proposals[gid] = hits
+            if outfit:
+                for ident, hit in hits.items():
+                    contenders[ident].append((hit['rank'], gid))
+        for ident, options in contenders.items():
+            options.sort(key=lambda pair: (-pair[0], pair[1]))
+            for n, (score, gid) in enumerate(options):
+                if n >= 2 or score < options[0][0] - .015 or not identities(self.items[ident]).isdisjoint(holds.get(gid, ())):
+                    del proposals[gid][ident]
+        for gid, hits in proposals.items():
             if not hits:
                 continue
             members = list(hits)
@@ -145,10 +168,10 @@ class ShootFinder:
             rows.append(dict(key=key, members=members, target=gid, references=references[:4],
                              posts={i:h['post'] for i,h in hits.items()}, positions={i:h['position'] for i,h in hits.items()},
                              alternatives=[], source_links=[], reference_evidence=evidence,
-                             seeded_hits=hits, rule_version='started-set-additions-v1'))
+                             seeded_hits=hits, suggestion_mode='outfit' if outfit else 'photoshoot', rule_version='started-set-additions-v2'))
         return rows
 
-    def additions(self, row, references=(), *, skip_hashes=()):
+    def additions(self, row, references=(), *, skip_hashes=(), started=False, outfit=False):
         """Find optional photos from an upload, shared post positions, or two visual matches."""
         src = self.sources
         seeds = list(dict.fromkeys([*row['members'], *references]))
@@ -156,12 +179,12 @@ class ShootFinder:
         known = set(skip_hashes).union(*(identities(self.items[i]) for i in members))
         hits = {}
 
-        def offer(ident, post, rank, reason, refs, upload=None):
+        def offer(ident, post, rank, reason, refs, upload=None, *, visual=False):
             if ident not in self.free or ident in members or identities(self.items[ident]) & known:
                 return
             if ident not in hits or rank > hits[ident]['rank']:
-                hits[ident] = dict(post=post, position=src.positions[post][ident]+1,
-                                   rank=rank, reason=reason, references=refs)
+                hits[ident] = dict(post=post, position=src.positions[post][ident]+1 if post else None,
+                                   rank=rank, reason=reason, references=refs, visual=visual)
                 if upload:
                     hits[ident]['upload_id'] = upload
 
@@ -173,9 +196,11 @@ class ShootFinder:
                     any(self.vectors[ident] @ self.vectors[r] >= .62 for r in available))
 
         anchors = defaultdict(list)
-        for i in seeds:
-            for post in sorted(post_ids(self.items[i]) & self.posts):
-                anchors[post].append(i)
+        if not outfit:
+            for i in seeds:
+                for post, source in self.items[i].get('sources', {}).items():
+                    if post in self.posts or (source.get('kind') == 'twitter' and post not in self.mixed and post in src.orders):
+                        anchors[post].append(i)
         for post, refs in anchors.items():
             order, pos = src.orders[post], src.positions[post]
             for upload, same in groupby(sorted(refs, key=lambda i: src.uploads.get((post, i), '')),
@@ -209,20 +234,28 @@ class ShootFinder:
         analyzed = [i for i in seeds if i in self.vectors]
         sample = [analyzed[n] for n in np.linspace(0,len(analyzed)-1,min(16,len(analyzed)),dtype=int)]
         refs = independent(self.items, sample, 8)
-        if len(refs) >= 2 and len(self.matrix):
-            scores = self.matrix @ np.stack([self.vectors[i] for i in refs]).T
-            second = np.partition(scores, -2, axis=1)[:, -2]
-            candidates = np.flatnonzero((second >= .83) & (scores.max(axis=1) >= .87))
+        if len(refs) >= (1 if started else 2) and len(self.matrix):
+            scores = appearance_scores(self.matrix, np.stack([self.vectors[i] for i in refs]), outfit)
+            best = scores.max(axis=1)
+            if len(refs) == 1:
+                rank = best
+                candidates = np.flatnonzero(best >= (.86 if outfit else .92))
+            else:
+                second = np.partition(scores, -2, axis=1)[:, -2]
+                rank = best if outfit else second
+                candidates = np.flatnonzero((best >= .83) if outfit else (second >= .83) & (best >= .87))
             visual_hits = 0
-            for ix in candidates[np.argsort(-second[candidates], kind='stable')]:
+            for ix in candidates[np.argsort(-rank[candidates], kind='stable')]:
                 ident = self.vector_ids[ix]
                 if ident not in self.free or ident in hits or ident in members:
                     continue
-                posts = post_ids(self.items[ident]) & self.posts
-                if posts and not identities(self.items[ident]) & known:
-                    post = min(posts, key=lambda p: (len(src.orders[p]), p))
-                    top = np.argsort(-scores[ix], kind='stable')[:2]
-                    offer(ident, post, 0, 'Resembles two group photos', [refs[n] for n in top])
+                # A post locates a visual hit. It is not required evidence of a match.
+                posts = (self.items[ident].get('sources', {}).keys() & src.orders.keys()) - self.mixed
+                if (posts or started) and not identities(self.items[ident]) & known:
+                    post = min(posts, key=lambda p: (len(src.orders[p]), p), default='')
+                    top = np.argsort(-scores[ix], kind='stable')[:1 if outfit else 2]
+                    reason = 'Similar outfit' if outfit else ('Resembles two group photos' if len(top) == 2 else 'Similar to Set photo')
+                    offer(ident, post, float(rank[ix]) if started else 0, reason, [refs[n] for n in top], visual=True)
                     visual_hits += 1
                     if visual_hits == 24:
                         break

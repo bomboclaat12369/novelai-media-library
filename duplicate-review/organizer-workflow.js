@@ -10,6 +10,7 @@ viewerStar.id='viewerStar';$('viewerReference').before(viewerStar);
 
 function workflowControls(){
  if(!data)return;
+ for(const id of ['postsTab','setsTab'])$(id).disabled=busy&&matchWorkspace.active;
  for(const b of document.querySelectorAll('#matchingTools button:not([data-match-stop])')){
   if(busy&&!b.disabled){b.disabled=true;b.dataset.matchBusy='1'}
   else if(!busy&&b.dataset.matchBusy){b.disabled=false;delete b.dataset.matchBusy}
@@ -254,7 +255,7 @@ async function openAutoSets(start='started'){
  const holdLabel=el('label'),holdNew=el('input');holdNew.type='checkbox';
  holdLabel.append(holdNew,document.createTextNode(' Keep new auto-matched Sets under review'));
  matchOptions.replaceChildren(holdLabel,status,actions);
- status.textContent=missing?data.match_analyzed+' photos have saved analysis. '+missing+' still need analysis.':'The saved visual analysis is ready.';
+ status.textContent=missing?data.match_analyzed+' photos have saved analysis. '+missing+' still need analysis.':'Visual analysis ready. Match photos makes high-confidence assignments. Suggestion mode only changes manual review.';
  async function run(analyze){
   const revision=data.state.revision;
   holdNew.disabled=true;
@@ -296,8 +297,9 @@ async function openAutoSets(start='started'){
    await refresh();
    if(view){await open(currentKind,currentId,offset,false);await related();await restoreScroll(position);scheduleSession()}
    if(!matchWorkspace.active||closed)return;
-   status.textContent=counts.new_members+' photos in '+counts.created_sets+' new '+(counts.created_sets===1?'Set':'Sets')+' · '+
-    counts.added_members+' added to '+counts.extended_sets+' existing '+(counts.extended_sets===1?'Set':'Sets')+' · '+counts.remaining+' unmatched.';
+   matchWorkspace.tools.open=true;
+   status.textContent='Automatic matches · '+counts.new_members+' photos in '+counts.created_sets+' new '+(counts.created_sets===1?'Set':'Sets')+' · '+
+    counts.added_members+' added to '+counts.extended_sets+' existing '+(counts.extended_sets===1?'Set':'Sets')+' · '+counts.remaining+' unmatched. The review list shows separate suggestions.';
    const matches=button('Review matched photos',()=>task(()=>openMatchReview('latest')),'primary');
    matches.disabled=!data.sets.some(g=>g.auto_members?.length);
    const review=button('Review unmatched photos',()=>task(reviewUnmatched));
@@ -305,6 +307,7 @@ async function openAutoSets(start='started'){
    if(counts.held_fragments)status.textContent+=' '+counts.held_fragments+' possible split '+(counts.held_fragments===1?'group is':'groups are')+' waiting in Review split Sets.';
    actions.replaceChildren(matches,splits,likelyGroups,history,review,close);
    if(data.sets.some(g=>g.under_review))close.before(heldSets);
+   workflowControls();
    await openLikelyGroups(start);
   }catch(error){token=null;close.textContent='Back to Workbench';status.textContent=error.message;actions.replaceChildren(close)}
  }

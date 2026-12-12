@@ -144,7 +144,8 @@ def load_page(organizer, body):
         raise ValueError('The collection changed while finding groups. Refresh to use the current photos.') from None
     review.finder = ShootFinder(review.items, review.vectors, matrix, vector_ids, source_index, mixed, free)
     if breadth == 'started':
-        review.rows = review.finder.started_sets(groups, excluded, dismissed, holds)
+        review.rows = review.finder.started_sets(groups, excluded, dismissed, holds,
+                                                 outfit=body.get('suggestion_mode') == 'outfit')
     if breadth in ('closest','partial'):
         review.rows.extend(review.finder.missed_groups(review.rows, groups, excluded, dismissed, holds,
                                                        partial=breadth == 'partial'))
@@ -327,7 +328,8 @@ def related_page(organizer, review, body, state):
         photo.update(source_key=source, source_label=organizer.posts[source]['label'] if source else '',
                      unavailable_reason=SHOOT_DECISION if ident in blocked else
                      'Already assigned or unavailable' if ident not in available or photo.get('media_type') == 'video' else '')
-        seen[ident] = dict(source=source, reason=photo['reason'], context=result.get('context'))
+        seen[ident] = dict(source=source, reason=photo['reason'], context=result.get('context'),
+                           suggestion_mode='outfit' if body.get('suggestion_mode') == 'outfit' else 'photoshoot')
     return result
 
 
@@ -454,6 +456,8 @@ def page(organizer, review, body, state):
     offset = max(0, min(int(body.get('offset',0)), len(rows)-1))
     answer = {'session': review.token, 'total': len(rows), 'offset': offset,
               'photos_left': sum(len(r['members']) for r in rows), 'training': review.training}
+    if review.breadth == 'started':
+        answer['photos_left'] = len({i for r in rows for i in r['members']})
     if body.get('include_queue'):
         sets = organizer.sets()
         answer['queue'] = [dict(key=r['key'], cover=r['members'][0], count=len(r['members']),
@@ -514,6 +518,8 @@ def page(organizer, review, body, state):
             reason = f'The same surviving photo links nearby images in {labels[0]} and {labels[1]}.'
     if destination:
         answer['destination_members'] = destination_photos(organizer, destination)
+    if review.breadth == 'started':
+        answer['visual_only'] = all(hit.get('visual') for hit in row.get('seeded_hits', {}).values())
     answer.update(key=row['key'], proposed_target=row['target'], destination=chosen, new_name=new_name(used),
                   remaining_group=bool(row.get('parent_group')), separate_name=separate_name,
                   blocked_checked=sorted(blocked),
