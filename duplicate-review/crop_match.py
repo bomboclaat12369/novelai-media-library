@@ -39,6 +39,16 @@ def unpack(data):
     return result
 
 
+def agreement(x, y):
+    x, y = x.astype(float), y.astype(float)
+    x -= x.mean(axis=0)
+    y -= y.mean(axis=0)
+    norm = np.sqrt(np.sum(x*x)*np.sum(y*y))
+    if not norm:
+        return 0., float('inf')
+    return float((x*y).sum()/norm), float(np.abs(x-y).mean())
+
+
 def verify(a, b, mode, mirrored=False):
     prefix = 'mirror_' if mirrored else ''
     da, db = a[prefix+'desc'].astype(np.float32, copy=False), b['desc'].astype(np.float32, copy=False)
@@ -74,17 +84,27 @@ def verify(a, b, mode, mirrored=False):
     # Most of at least one image must be explained by the alignment.
     if max(overlap,min(1,overlap/determinant)) < .55 or overlap < .12:
         return None
-    x,y = warped[mask].astype(float),b['image'][mask].astype(float)
-    # Mild exposure / white balance differences should not defeat matching.
-    x -= x.mean(axis=0); y -= y.mean(axis=0)
-    norm = np.sqrt(np.sum(x*x)*np.sum(y*y))
-    if not norm: return None
-    corr = float((x*y).sum()/norm)
-    error = float(np.abs(x-y).mean())
-    threshold = {'strict':.98,'balanced':.96,'broad':.935}[mode]
-    if corr < threshold or error > {'strict':15,'balanced':23,'broad':30}[mode]:
+    corr,error = agreement(warped[mask], b['image'][mask])
+    label = 'Aligned visual match' + (' · mirrored' if mirrored else ' · crop / rotation')
+    if corr >= (.98 if mode == 'strict' else .96) and error <= (15 if mode == 'strict' else 23):
+        return round(corr*100,1), label
+    if mode == 'strict':
         return None
-    return round(corr*100,1), 'Aligned visual match' + (' · mirrored' if mirrored else ' · crop / rotation')
+    # Require geometric agreement first. Mask fixed corners in both coordinate
+    # systems so a crop can put a logo inside the other frame.
+    if corr >= .80 and error <= 30:
+        interior = np.ones((256,256), np.uint8)
+        for rows in (slice(25), slice(-25,None)):
+            interior[rows,:55] = interior[rows,-55:] = 0
+        clean = mask & interior.astype(bool) & cv2.warpAffine(
+            interior,transform,(256,256),flags=cv2.INTER_NEAREST).astype(bool)
+        if clean.sum() >= mask.sum() * .80:
+            center,delta = agreement(warped[clean], b['image'][clean])
+            if center >= .975 and delta <= 16:
+                return round(center*100,1), 'Review only · matching image under corner overlays'
+    if mode == 'broad' and corr >= .935 and error <= 30:
+        return round(corr*100,1), 'Review only · ' + label
+    return None
 
 
 def candidates(query, index, owners):

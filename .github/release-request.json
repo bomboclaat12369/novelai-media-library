@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "id": "workbench-visual-set-suggestions-2.0.131",
+  "id": "workbench-replacement-photos-2.0.132",
   "components": [
     "workbench"
   ],
   "publish": true,
-  "workbench_notes": "Additions for my Sets now checks Library Sets and Workbench drafts across all photo sources. Choose Photoshoot or Outfit per collection. Automatic match results stay separate from manual suggestions."
+  "workbench_notes": "Workbench reconnects verified duplicate replacements to previews, posts, Sets and visual matching. Duplicate review catches more copies with corner logos or counters. Additional matches require manual review."
 }

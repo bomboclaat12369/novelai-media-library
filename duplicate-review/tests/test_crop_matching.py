@@ -28,6 +28,22 @@ class CropTests(unittest.TestCase):
             with patch('crop_match.describe',side_effect=AssertionError('cache missed')):
                 e.start([str(inc)],[str(ref)],'broad');e.thread.join(30)
             self.assertEqual(e.status['errors'],0)
+    def test_corner_overlays_are_review_only(self):
+        from PIL import ImageDraw
+        import crop_match as cm
+        def features(im):
+            return cm.unpack(cm.describe(im))
+        original=artwork()
+        marked=original.copy()
+        draw=ImageDraw.Draw(marked)
+        for x in (0,530):
+            for y in (0,780):
+                draw.rectangle((x,y,x+110,y+60),fill='white')
+        a,b=features(original),features(marked)
+        self.assertIsNone(cm.verify(a,b,'strict'))
+        self.assertIn('Review only · matching image under corner overlays',cm.verify(a,b,'balanced'))
+        self.assertIsNone(cm.verify(features(artwork(765)),b,'broad'))
+
     def test_decode_failure_is_visible_incomplete_scan(self):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d);inc=root/'incoming';inc.mkdir();(inc/'bad.jpg').write_bytes(b'broken')

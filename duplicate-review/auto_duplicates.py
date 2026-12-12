@@ -110,7 +110,7 @@ def scan(queue,current,main,progress,paused):
         raise ValueError('Reconnect this collection’s Media Library to check duplicates.')
     library_id=scanner.library.catalog()['library_id'] if owner else ''
     seed(scanner,main)
-    scanner.start([str(queue.directory/'files')],[],'balanced',owner,library_id,download_files=files)
+    scanner.start([str(queue.directory/'files')],[],'broad',owner,library_id,download_files=files)
     last=None
     while scanner.thread.is_alive():
         if paused():
@@ -788,6 +788,8 @@ def plan_moves(queue,db,body):
         files=list(records.values())
         if visual:
             separated={tuple(sorted((a,b))) for a in records for b in records if a!=b and frozenset((a,b)) not in links}
+            separated.update(tuple(sorted((edge['a'],edge['b']))) for edge in g['edges']
+                             if edge['kind'].startswith('Review only'))
             offers=[]
             moves=scanner._verified_group(files,set(),separated,scope,offers)
             for u in offers:

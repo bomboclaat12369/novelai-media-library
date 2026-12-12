@@ -42,7 +42,9 @@ def plan(queue, current, main, matches, paused):
                  and photo_hashes(i) & discarded and i.get('media_type','image')=='image'}
     exact = {a['sha'] for a,b,_,_ in matches if a['sha']==b['sha']}
     choices = {}
-    for a,b,_,_ in matches:
+    for a,b,kind,_ in matches:
+        if (kind or '').startswith('Review only'):
+            continue
         if paused():
             return []
         if a['reference']:
@@ -231,6 +233,7 @@ def project(db, catalog, directory):
         preferred=dict(item,sha=new,path=str(path),stamp=stat_key(path),intake_photo=True)
         if live and live.get('reference') and live['sha']==new:
             preferred.update(live,id=ident)
+        preferred.pop('analysis_sha',None)
         catalog[ident]=dict(preferred,
                             origins=origins,sources=sources,copies=copies,retired_hashes=sorted(retired))
         aliases.update({h:ident for h in retired})

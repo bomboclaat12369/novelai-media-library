@@ -50,6 +50,35 @@ def add_instagram(bulk,ids):
 
 
 class OrganizerTests(unittest.TestCase):
+    def test_confirmed_visual_keeper_follows_saved_set_and_undo(self):
+        with tempfile.TemporaryDirectory() as temp:
+            engine,bulk,org,ids=fixture(temp)
+            old,new=ids[0],ids[7]
+            source=Path(org.catalog[old]['path'])
+            keeper=org.original_path(new)
+            original=org.preview(old,300)
+            version=org.image_revision
+            moved=Path(temp)/'quarantined.jpg'
+            source.rename(moved)
+            with engine.db() as db:
+                db.execute("INSERT INTO moves(id,src,dst,sha,state,created,keeper_sha,keeper_path) VALUES (?,?,?,?,?,?,?,?)",
+                           ('m',str(source),str(moved),old,'moved',1,new,str(keeper)))
+            engine.revision+=1
+            org.bind(check_downloads=True)
+            self.assertNotIn(old,org.catalog)
+            self.assertIn(new,org.sets()['library:existing']['members'])
+            self.assertIn(new,org.post_ids('post:1'))
+            self.assertIn(old,org.hashes(new))
+            self.assertNotEqual(version,org.image_revision)
+            self.assertNotEqual(original,org.preview(new,300))
+            moved.rename(source)
+            with engine.db() as db:db.execute("UPDATE moves SET state='restored' WHERE id='m'")
+            engine.revision+=1
+            org.bind(check_downloads=True)
+            self.assertIn(old,org.sets()['library:existing']['members'])
+            self.assertNotIn(new,org.post_ids('post:1'))
+            self.assertEqual(org.image_revision,version)
+
     def test_exact_move_keeps_original_post_and_preview(self):
         with tempfile.TemporaryDirectory() as temp:
             engine,bulk,org,ids=fixture(temp)
@@ -359,6 +388,34 @@ class OrganizerTests(unittest.TestCase):
             g=next(g for g in result['sets'] if g['id']=='library:existing');self.assertEqual(set(g['members']),{ids[0],ids[1],ids[3]})
             self.assertEqual({i:Path(r['path']).read_bytes() for i,r in org.catalog.items()},before)
             self.assertEqual(bulk.current['library_sets']['existing']['name'],'Existing shoot')
+
+    def test_library_slot_refreshes_thumbnail_and_only_reindexes_replacement(self):
+        with tempfile.TemporaryDirectory() as temp:
+            engine,bulk,org,ids=fixture(temp)
+            ident=ids[0]
+            old=bulk.current['source_catalog'][ident]
+            mid='a'*32
+            path=Path(old['path'])
+            before=org.preview(ident,400)
+            old.update(reference=True,path=str(path.with_name(mid+'_missing.jpg')))
+            new=path.with_name(mid+'_replacement.jpg')
+            Image.new('RGB',(700,900),'blue').save(new)
+            bulk.current['config'].update(character_id='owner',library_instance='instance')
+            row=dict(id=mid,character_id='owner',sha=sha256(new),path=str(new),set_ids=['existing'])
+            snapshot=('owner','instance',dict(files=[row],sets=[],library_id='library'))
+            cache=engine.state_dir/'bulk-models'/'.outfit-search'
+            cache.mkdir(parents=True,exist_ok=True)
+            for name in ('fashion-siglip.onnx','dinov2-base.onnx'):(cache/name).touch()
+            with patch.object(org,'index') as refresh:
+                org.summary(placement=snapshot)
+                org.summary(placement=snapshot)
+                refresh.assert_called_once_with(only=[ident])
+            self.assertEqual(org.original_path(ident),new)
+            self.assertNotEqual(org.preview(ident,400),before)
+            self.assertIn(ident,org.sets()['library:existing']['members'])
+            self.assertIn(ident,org.post_ids('post:1'))
+            self.assertNotIn(ident,org.vector_by_id)
+            self.assertIn(ident,org.hashes(ident))
 
     def test_visual_analysis_resumes_only_missing_features(self):
         with tempfile.TemporaryDirectory() as temp:

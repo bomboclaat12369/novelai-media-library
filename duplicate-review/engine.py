@@ -27,7 +27,7 @@ import crop_match
 import same_photo
 from search_index import SearchIndexes
 
-VERSION = '2.0.131'
+VERSION = '2.0.132'
 ALGORITHM = 1
 QUARANTINE = '_Duplicate_Review_Quarantine'
 EXTENSIONS = {'.jpg', '.jpeg', '.jpe', '.jfif', '.png', '.webp', '.bmp', '.tif', '.tiff', '.avif', '.gif'}
@@ -686,7 +686,10 @@ class Engine:
                             continue
                         result = similarity(r, other, mode)
                         if result:
-                            self.add_pair(db, other, r, result[1], result[0], ignored)
+                            label = result[1]
+                            if mode == 'broad' and not similarity(r, other, 'balanced'):
+                                label = 'Review only · ' + label
+                            self.add_pair(db, other, r, label, result[0], ignored)
                     by_sha[r['sha']] = r
                     if r.get('pixel'):
                         by_pixel[r['pixel']] = r
@@ -780,7 +783,7 @@ class Engine:
                 query_ids = queries(start,stop)
                 for j in query_ids:
                     if self.cancel.is_set(): raise InterruptedError()
-                    parts = ['aligned-v2',crop_match.FEATURE_VERSION,mode,signature,unique[j]['sha'],min(j-start,stop-start)]
+                    parts = ['aligned-v3-corners',crop_match.FEATURE_VERSION,mode,signature,unique[j]['sha'],min(j-start,stop-start)]
                     if targets is not None:parts.extend(['targeted-v1',target_signature,targets[j]])
                     key = hashlib.sha256(json.dumps(parts).encode()).hexdigest()
                     cached = db.execute('SELECT results FROM aligned_tasks WHERE key=?',(key,)).fetchone()
@@ -1268,6 +1271,9 @@ class Engine:
             with self.db() as db:
                 ignored = {r[0] for r in db.execute('SELECT key FROM ignored')}
                 separated = {tuple(r) for r in db.execute('SELECT a,b FROM separations')}
+                separated.update(tuple(sorted(r)) for r in db.execute(
+                    "SELECT a.sha,b.sha FROM pairs p JOIN files a ON a.id=p.a JOIN files b ON b.id=p.b "
+                    "WHERE p.decision IS NULL AND p.kind LIKE 'Review only%'"))
             self.exact_plan = None
             self.cancel.clear()
             workers = max(1, min(8, int(self.config().get('workers', 8))))

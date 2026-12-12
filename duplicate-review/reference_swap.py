@@ -52,6 +52,7 @@ def project(db, catalog):
             base.update(fresh)
         else:
             base.update(path=str(path),stamp=preferred['stamp'])
+        base.pop('analysis_sha',None)
         catalog[ident]=dict(base,id=ident,sha=new,sources=sources,origins=origins,
                             copies=copies,retired_hashes=sorted(prior))
         aliases.update({d:ident for d in prior})

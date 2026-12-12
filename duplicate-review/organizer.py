@@ -111,14 +111,17 @@ class Organizer:
             with db:yield db
         finally:db.close()
 
-    def bind(self, *, check_downloads=False):
+    def bind(self, *, check_downloads=False, library_relinks=None):
         current=self.bulk.current or {};cat=current.get('source_catalog',{})
         base=(current.get('id'),len(cat),id(cat) if 'source_catalog' in current else None)
         intake=download_posts.database(self.engine.state_dir, current)
         if check_downloads or not self.bound or self.bound[:3] != base:
             receipt=download_posts.revision(intake)
-            self.intake_revision=(receipt,self.engine.revision) if receipt else 0
-        key=(*base,self.intake_revision)
+            self.intake_revision=(receipt,self.engine.revision)
+        if library_relinks is None:
+            library_relinks=self.library_relinks if self.bound and self.bound[:3]==base else {}
+        signature=tuple(sorted((mid,r['sha'],r['path'],r['stamp']) for mid,r in library_relinks.items()))
+        key=(*base,self.intake_revision,signature)
         if self.bound==key:return
         if self.job['running']:return
         if self.match_preparation:
@@ -128,9 +131,13 @@ class Organizer:
         self.download_review_index = None
         self.bound=key;self.catalog=dict(cat);self.posts={};self.order_cache={}
         self.recovered_refs=set()
-        download_posts.current_library_paths(self.catalog,self.engine,intake.parent)
+        self.library_relinks=library_relinks
+        download_posts.current_library_paths(self.catalog,self.engine,intake.parent,library_relinks)
         download_posts.attach(self.catalog, intake, self.intake_stamps)
         download_posts.attach_versions(self.catalog, self.engine, intake.parent)
+        self.keeper_aliases=download_posts.project_kept_versions(self.catalog,self.engine)
+        switches=sorted((i,r['sha'],r['stamp']) for i,r in self.catalog.items() if r.get('retired_hashes'))
+        self.image_revision=hashlib.sha256(repr(switches).encode()).hexdigest()[:16]
         self.intake_videos={item['path']:item for item in self.catalog.values() if item.get('media_type')=='video' and item.get('download_name')}
         for video in self.intake_videos.values():
             del self.catalog[video['id']]
@@ -289,8 +296,10 @@ class Organizer:
                 g.setdefault('favorite',bool(result.get(sid,{}).get('favorite')))
                 g.setdefault('in_purgatory',bool(result.get(sid,{}).get('in_purgatory')))
                 # Existing library members remain visible alongside locally reviewed additions.
-                removed=set(g.get('removed_members',[]))
-                g['members']=list(dict.fromkeys(i for i in result.get(sid,{}).get('members',[])+g['members'] if i not in removed))
+                aliases=getattr(self,'keeper_aliases',{})
+                removed={aliases.get(i,i) for i in g.get('removed_members',[])}
+                members=(aliases.get(i,i) for i in result.get(sid,{}).get('members',[])+g['members'])
+                g['members']=list(dict.fromkeys(i for i in members if i not in removed))
                 g['saved']=True;result[sid]=g
         for g in result.values():g['colors']=set_name_colors(g['name'],g.get('colors',[]))
         if not include_discarded:
@@ -528,9 +537,26 @@ class Organizer:
             preset['category_names']=[names[ident] for ident in preset['categories']]
         return queued, {'queued':len(queued),'skipped':len(selected)-len(queued),'next_id':next_id}, placement
 
+    def refresh_replacement_vectors(self):
+        if (self.job['running'] or self.engine.status['running'] or (self.bulk.current or {}).get('running')
+                or self.match_preparation or not self.vector_by_id):
+            return
+        missing=[i for i,r in self.catalog.items() if r.get('retired_hashes') and i not in self.vector_by_id
+                 and i not in self.discarded and not r.get('quarantine_only') and r.get('media_type','image')=='image']
+        if not missing:
+            return
+        key=(self.scope,self.image_revision)
+        if key==getattr(self,'refreshed_replacements',None):
+            return
+        cache=Path(self.bulk.current.get('model_root') or self.engine.state_dir/'bulk-models')/'.outfit-search'
+        if all((cache/name).is_file() for name in ('fashion-siglip.onnx','dinov2-base.onnx')):
+            self.refreshed_replacements=key
+            self.index(only=missing)
+
     def summary(self, *, placement=None):
         with self.lock,self.bulk.lock:
             self.bind(check_downloads=True);self.refresh_library_placement(force=True, snapshot=placement,recover=True)
+            self.refresh_replacement_vectors()
             state=self.state();state.pop('save_receipts',None);state['selection']=[i for i in state.get('selection',[]) if i in self.catalog and i not in self.discarded]
             sets=self.sets(show_hidden_counts=True);assigned={i for g in sets.values() for i in g['members']}
             reference=state.get('suggestion_reference')
@@ -558,7 +584,7 @@ class Organizer:
             posts.sort(key=lambda p:(p['status']!='pending',p['remaining']==0,natural(p['label'])))
             total=sum(not r.get('quarantine_only') and i not in self.discarded for i,r in self.catalog.items())
             stills=organizer_auto_sets.available_stills(self)
-            return {'job':(self.bulk.current or {}).get('id'),'section_id':(self.bulk.current or {}).get('section_id'),'roots':(self.bulk.current or {}).get('config',{}).get('roots',[]),'inventory_running':bool((self.bulk.current or {}).get('running')),'scope':self.scope,'collections':self.bulk.collections(),'posts':posts,'source_galleries':galleries,'sets':self.set_summaries(sets),
+            return {'job':(self.bulk.current or {}).get('id'),'section_id':(self.bulk.current or {}).get('section_id'),'roots':(self.bulk.current or {}).get('config',{}).get('roots',[]),'inventory_running':bool((self.bulk.current or {}).get('running')),'scope':self.scope,'collections':self.bulk.collections(),'posts':posts,'source_galleries':galleries,'image_revision':self.image_revision,'sets':self.set_summaries(sets),
                 'individuals':self.individual_imports(),'up_next':self.pinned_ids(state),'later_count':sum(p['status']=='deferred' for p in posts),
                 'match_stills':len(stills),'match_analyzed':len(stills.intersection(self.vector_by_id)),
                 'reference_image':self.image(reference)|{'analyzed':reference in self.vector_by_id} if reference else None,'category_catalog':self.category_catalog(),'state':state,'images':total,'unresolved':sum(bool(r.get('quarantine_only')) for i,r in self.catalog.items() if i not in self.discarded),'indexed':sum(i in self.vector_by_id for i,r in self.catalog.items() if not r.get('quarantine_only') and i not in self.discarded),
@@ -706,6 +732,10 @@ class Organizer:
                           library_id=catalog.get('library_id'),instance=instance)
             if 'set_dates' in catalog:result['set_dates']=catalog['set_dates']
             if recover and expected and config.get('character_id')==owner:
+                links=download_posts.library_relinks(self.bulk.current.get('source_catalog',{}),catalog['files'],owner)
+                if links or self.library_relinks:
+                    self.bind(library_relinks=links)
+                    self.library_placement=result
                 self.recover_library_jpegs(owner,catalog)
             name_version=(owner,catalog.get('library_id'),catalog.get('revision'))
             if prior.get('reserved_name_version')==name_version and name_version[2] is not None:

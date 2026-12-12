@@ -8,7 +8,8 @@ import sqlite3
 import tracking
 
 from download_queue import file_stamp, intake_directory, reviewed_move, verified_file
-from engine import EXTENSIONS
+from functools import lru_cache
+from engine import EXTENSIONS, linked
 from download_instagram import account
 
 
@@ -74,16 +75,52 @@ def compare_downloads(organizer, body):
         return {'photos':count}
 
 
-def current_library_paths(catalog, engine, directory):
+def library_slot(item):
+    memberships = [s for s in item.get('sources', {}) if s.startswith('library:')]
+    if memberships:
+        return memberships[0] if len(memberships) == 1 else None
+    if item.get('reference') and not item.get('quarantine_only'):
+        match = re.match(r'([a-f0-9]{32})_', Path(item['path']).name)
+        if match:
+            return 'library:' + match[1]
+
+
+@lru_cache(maxsize=4096)
+def verified_slot(path, stamp, digest):
+    return (verified_file(path, digest, path.stat().st_size) and file_stamp(path) == stamp)
+
+
+def library_relinks(catalog, files, owner):
+    """Only recover missing paths from the connected character's live inventory."""
+    rows = {'library:'+r['id']:r for r in files if r.get('id') and r.get('character_id',owner)==owner}
+    links = {}
+    for item in catalog.values():
+        mid = library_slot(item)
+        row = rows.get(mid)
+        if not row or not row.get('path') or not row.get('sha'):
+            continue
+        old, new = Path(item['path']), Path(row['path'])
+        if new == old and row['sha'] == item['sha']:
+            continue
+        try:
+            if old != new and old.exists():
+                continue
+            if new.parent != old.parent or not new.name.startswith(mid[8:]+'_'):
+                continue
+            links[mid] = dict(path=str(new),sha=row['sha'],stamp=file_stamp(new))
+        except OSError:
+            continue
+    return links
+
+
+def current_library_paths(catalog, engine, directory, live=None):
     """Use verified replacement/Undo receipts without breaking draft member IDs."""
-    if not directory.is_dir():
-        return
     latest = {}
     first = {}
     with engine.db() as db:
         for raw, in db.execute("SELECT payload FROM replacements WHERE state IN ('complete','undone') ORDER BY created"):
             op = json.loads(raw)
-            if not op.get('current_file') or Path(op['source']['path']).parent != directory/'files':
+            if not op.get('current_file'):
                 continue
             mid = 'library:'+op['meta']['id']
             first.setdefault(mid,op['target']['sha'])
@@ -102,25 +139,78 @@ def current_library_paths(catalog, engine, directory):
                     mid='library:'+rep['id']
                     first.setdefault(mid,rep['old'])
                     latest[mid]=dict(current_file=dict(path=site[0],stamp=site[1],sha=rep['new']))
-    if not latest:
+    if not latest and not live:
         return
     for ident,item in list(catalog.items()):
-        memberships = [s for s in item['sources'] if s.startswith('library:')]
-        if len(memberships) != 1 or memberships[0] not in latest:
+        mid = library_slot(item)
+        rec = (live or {}).get(mid) or latest.get(mid,{}).get('current_file')
+        if not rec:
             continue
-        mid = memberships[0]
-        rec = latest[mid]['current_file']
-        stable = first[mid]
-        if (stable != ident and stable in catalog) or item['sha'] not in (stable,rec['sha']):
+        stable = first.get(mid,ident)
+        if (stable != ident and stable in catalog) or (rec['sha'] != ident and rec['sha'] in catalog):
+            continue
+        if mid not in (live or {}) and item['sha'] not in (stable,rec['sha']):
+            continue
+        path = Path(rec['path'])
+        if mid not in item.get('sources',{}) and (
+                path.parent != Path(item['path']).parent or not path.name.startswith(mid[8:]+'_')):
             continue
         try:
-            if file_stamp(Path(rec['path'])) != rec['stamp']:
+            if (path.suffix.lower() not in EXTENSIONS or linked(path) or file_stamp(path) != rec['stamp']
+                    or not verified_slot(path,rec['stamp'],rec['sha'])):
                 continue
-        except OSError:
+        except (OSError,ValueError):
             continue
+        retired = {stable,item['sha'],*item.get('retired_hashes',())} - {rec['sha']}
+        copies = [c for c in item.get('copies',()) if c['sha'] not in retired]
+        updated = dict(item, **rec, id=stable, retired_hashes=sorted(retired), copies=copies)
+        updated.pop('analysis_sha',None)
         if stable != ident:
             del catalog[ident]
-        catalog[stable] = dict(item, **rec, id=stable)
+        catalog[stable] = updated
+
+
+def project_kept_versions(catalog, engine):
+    """Follow recorded visual moves only when the survivor is in this collection."""
+    with engine.db() as db:
+        moves={(src,sha):(dest,digest) for src,sha,dest,digest in db.execute(
+            "SELECT src,sha,keeper_path,keeper_sha FROM moves WHERE state='moved' "
+            "AND keeper_path IS NOT NULL AND keeper_sha IS NOT NULL ORDER BY created,rowid")}
+    if not moves:
+        return {}
+    slots={(r['path'],r['sha']):i for i,r in catalog.items() if not r.get('quarantine_only')}
+    aliases={}
+    for key,ident in slots.items():
+        if key not in moves or Path(key[0]).exists():
+            continue
+        seen=set()
+        dest=key
+        while dest in moves and dest not in seen:
+            seen.add(dest)
+            dest=moves[dest]
+        sid=slots.get(dest)
+        if not sid or dest in seen or sid==ident or dest[1]==key[1]:
+            continue
+        path=Path(dest[0])
+        kept=catalog[sid]
+        try:
+            if (linked(path) or file_stamp(path)!=kept['stamp']
+                    or not verified_slot(path,kept['stamp'],dest[1])):
+                continue
+        except (OSError,ValueError):
+            continue
+        old=catalog.pop(ident)
+        origins=list(kept.get('origins',()))
+        for origin in old.get('origins',()):
+            record=dict(origin,matched_version_sha=origin.get('matched_version_sha',old['sha']))
+            if record not in origins:
+                origins.append(record)
+        retired={old['sha'],*old.get('retired_hashes',()),*kept.get('retired_hashes',())}
+        memberships=list(dict.fromkeys([*kept.get('existing_sets',()),*old.get('existing_sets',())]))
+        catalog[sid]=dict(kept,origins=origins,existing_sets=memberships,retired_hashes=sorted(retired),
+                          sources={**old.get('sources',{}),**kept.get('sources',{})})
+        aliases[ident]=sid
+    return aliases
 
 
 def attach(catalog, database, legacy_stamps, *, only_versions=None):
@@ -144,6 +234,8 @@ def attach(catalog, database, legacy_stamps, *, only_versions=None):
                 by_sha.setdefault(c['sha'], ident)
                 if not c['quarantine']:
                     by_path[c['path']] = (c['sha'], ident)
+            for prior in item.get('retired_hashes',()):
+                by_sha.setdefault(prior,ident)
             by_sha[item['sha']] = ident
             if not item.get('quarantine_only'):
                 by_path[item['path']] = (item['sha'], ident)

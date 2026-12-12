@@ -194,6 +194,19 @@ class AutoScreen(unittest.TestCase):
         self.assertEqual(self.pair()['count'],1)
         self.assertTrue((self.q.directory/'files'/(h+'.png')).exists())
 
+    def test_review_only_never_enters_visual_batch(self):
+        import json
+        self.photo(101)
+        self.photo(102,86,(320,420))
+        self.scan()
+        self.assertEqual(len(self.pair(plan='visual')['moves']),1)
+        with closing(self.q.connect()) as db,db:
+            key,raw=db.execute('SELECT id,evidence FROM auto_pairs').fetchone()
+            evidence=dict(json.loads(raw),kind='Review only · matching image under corner overlays')
+            db.execute('UPDATE auto_pairs SET evidence=? WHERE id=?',(json.dumps(evidence),key))
+        self.assertEqual(self.pair()['count'],1)
+        self.assertEqual(self.pair(plan='visual')['moves'],[])
+
     def test_exact_and_visual_gate_preserves_reposts(self):
         first=self.photo(101)
         self.assertEqual(first,self.photo(102))

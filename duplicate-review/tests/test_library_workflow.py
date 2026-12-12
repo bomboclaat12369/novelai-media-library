@@ -44,6 +44,30 @@ class LibraryWorkflowTests(unittest.TestCase):
         return group['id'],next(r for r in files if not r['reference']),next(r for r in files if r['library'])
     def replace(self):
         group,source,target=self.choices();return self.engine.replace_library(group,source['id'],target['id'],self.engine.revision)
+    def test_missing_library_folder_reference_uses_verified_current_slot(self):
+        from download_posts import library_relinks,current_library_paths
+        mid=self.item['id']
+        path=self.base/(mid+'_new.jpg')
+        self.new.rename(path)
+        row=dict(id=mid,path=str(path),sha=sha256(path),character_id=self.owner['id'])
+        old=self.oldsha
+        item=dict(id=old,sha=old,path=str(self.base/(mid+'_old.jpg')),reference=True,
+                  sources={'folder':{}},existing_sets=['blue'],origins=[{'post_id':'123'}],
+                  analysis_sha=old,copies=[dict(sha=old)])
+        catalog={old:item}
+        self.assertFalse(library_relinks(catalog,[row],'other'))
+        for digest in ('0'*64,row['sha']):
+            links=library_relinks(catalog,[dict(row,sha=digest)],self.owner['id'])
+            current_library_paths(catalog,self.engine,self.base/'absent',links)
+            if digest!=row['sha']:self.assertEqual(catalog[old],item)
+        current=catalog[old]
+        self.assertEqual((current['id'],current['sha'],current['path']),(old,row['sha'],str(path)))
+        self.assertEqual(current['existing_sets'],['blue'])
+        self.assertEqual(current['origins'],item['origins'])
+        self.assertEqual(current['retired_hashes'],[old])
+        self.assertEqual(current['copies'],[])
+        self.assertNotIn('analysis_sha',current)
+
     def test_existing_workbench_copy_routes_to_exact_library_item(self):
         from contextlib import closing
         from engine import stat_key
