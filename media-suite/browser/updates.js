@@ -128,12 +128,31 @@ function finishTab(state) {
   requested = false;
 }
 
+let activityClock;
+function updateActivity(active) {
+  byId('update-activity').hidden = !active;
+  if (!active) {
+    clearInterval(activityClock);
+    activityClock = undefined;
+    return;
+  }
+  if (activityClock !== undefined) return;
+  const start = performance.now();
+  function tick() {
+    const elapsed = Math.floor((performance.now()-start)/1000);
+    byId('update-time').textContent = Math.floor(elapsed/60)+'m '+String(elapsed%60).padStart(2,'0')+'s elapsed';
+  }
+  tick();
+  activityClock = setInterval(tick, 1000);
+}
+
 function handleUpdate(state) {
   if (!state?.id || (lastRun?.id === state.id && lastRun.phase === state.phase)) return;
   lastRun = state;
   statusLine.textContent = state.message;
   const active = ['checking','preparing','applying','restarting'].includes(state.phase);
   installButton.disabled = active;
+  updateActivity(active && updateDialog.open);
   if (state.phase === 'preparing') prepareTab(state);
   else if (state.phase === 'restarting') watchLauncher();
   else if (!active) {
@@ -157,14 +176,16 @@ async function showUpdates() {
     if (!updateDialog.open) return;
     showPrograms(state.apps);
     // Presence delivers phase transitions in order. Poll only the program list.
-    if (state.checking || tabPreparation || requested) updateTimer = setTimeout(showUpdates, 1250);
-  } catch (error) { if (!tabPreparation) statusLine.textContent = error.message; }
+    const running = !!(state.checking || tabPreparation || requested || installButton.disabled);
+    updateActivity(running);
+    if (running) updateTimer = setTimeout(showUpdates, 1250);
+  } catch (error) { if (!tabPreparation) { updateActivity(false); statusLine.textContent = error.message; } }
 }
-byId('updates').onclick = () => { picker.close(); updateDialog.showModal(); showUpdates(); };
+byId('updates').onclick = () => { picker.close(); updateDialog.showModal(); updateActivity(true); showUpdates(); };
 installButton.onclick = async () => {
-  installButton.disabled = true; requested = true;
+  installButton.disabled = true; requested = true; updateActivity(true);
   try { const state = await request('updates/install', {tab:tabId}); showPrograms(state.apps); showUpdates(); }
-  catch (error) { requested = false; installButton.disabled = false; statusLine.textContent = error.message; }
+  catch (error) { requested = false; installButton.disabled = false; updateActivity(false); statusLine.textContent = error.message; }
 };
 byId('close-updates').onclick = () => updateDialog.close();
-updateDialog.onclose = () => { clearTimeout(updateTimer); modeToggle.focus(); };
+updateDialog.onclose = () => { updateActivity(false); clearTimeout(updateTimer); modeToggle.focus(); };

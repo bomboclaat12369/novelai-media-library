@@ -26,6 +26,9 @@
     <h1 id="update-title">Suite updates</h1>
     <p>Update all connected programs here. Your current mode reopens in this tab if it needs to refresh.</p>
     <p id="update-message" role="status"></p>
+    <div id="update-activity" hidden>
+      <progress aria-label="Suite update progress"></progress><span id="update-time"></span>
+    </div>
     <dl id="update-list" aria-live="polite"></dl>
     <footer><button type="button" id="check-updates">Update Media Suite</button><button type="button" id="close-updates">Close</button></footer>
   </dialog>

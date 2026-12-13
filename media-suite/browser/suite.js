@@ -57,7 +57,7 @@ async function connect(page) {
   if (page.busy) return;
   const attempt = Symbol();
   page.busy = attempt; page.loaded = false; page.retry.hidden = true;
-  page.feedback.hidden = false; page.message.textContent = 'Opening ' + page.button.textContent + '…';
+  page.feedback.hidden = false; page.progress.hidden = false; page.message.textContent = 'Opening ' + page.button.textContent + '…';
   try {
     const {url} = await request('open/' + page.button.id);
     if (page.busy !== attempt) return;
@@ -72,7 +72,7 @@ async function connect(page) {
     frame.hidden = true;
     frame.addEventListener('load', async () => {
       if (page.frame !== frame) return;
-      page.loaded = true; page.feedback.hidden = true; frame.hidden = false;
+      page.loaded = true; page.feedback.hidden = page.progress.hidden = true; frame.hidden = false;
       if (page.restoreOwner) {
         const owner = page.restoreOwner;
         delete page.restoreOwner;
@@ -84,7 +84,7 @@ async function connect(page) {
     page.frame?.remove(); page.frame = frame; page.panel.append(frame);
   } catch (error) {
     if (page.busy !== attempt) return;
-    page.message.textContent = error.message; page.retry.hidden = false;
+    page.progress.hidden = true; page.message.textContent = error.message; page.retry.hidden = false;
   } finally { if (page.busy === attempt) page.busy = false; }
 }
 function select(id) {
@@ -110,9 +110,12 @@ for (const button of picker.querySelectorAll('nav button')) {
   button.setAttribute('aria-controls', panel.id);
   const feedback = document.createElement('div'), message = document.createElement('p'), retry = document.createElement('button');
   feedback.className = 'feedback'; message.setAttribute('role','status'); retry.textContent = 'Retry'; retry.hidden = true;
-  const page = {button, panel, feedback, message, retry};
+  const progress = document.createElement('progress');
+  progress.hidden = true;
+  progress.setAttribute('aria-label', 'Opening '+button.textContent);
+  const page = {button, panel, feedback, message, progress, retry};
   retry.onclick = () => connect(page);
-  feedback.append(message, retry); panel.append(feedback);
+  feedback.append(message, progress, retry); panel.append(feedback);
   document.querySelector('main').append(panel); pages.set(button.id, page);
   button.onclick = () => { select(button.id); picker.close(); };
 }

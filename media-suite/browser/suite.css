@@ -18,6 +18,9 @@ button:focus-visible, input:focus-visible { outline: 2px solid #246a9a; outline-
 [hidden] { display: none !important }
 .feedback { padding: 20px; max-width: 680px; line-height: 1.5 }
 .feedback p { margin-top: 0 }
+.feedback progress, #update-activity progress { width: 100%; height: 9px; accent-color: #157864 }
+#update-activity { display: flex; align-items: center; gap: 12px; font-size: 13px }
+#update-time { white-space: nowrap; font-variant-numeric: tabular-nums }
 #settings { width: min(590px, 94vw); padding: 18px; border: 1px solid #9b9b9b; background: #f0f0f0; box-shadow: 0 8px 36px #0004 }
 #settings::backdrop { background: #0004 }
 dialog h1 { margin: 0 0 15px; font-size: 15px; font-weight: 600 }
