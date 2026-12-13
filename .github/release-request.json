@@ -1,11 +1,6 @@
 {
   "schema": 1,
-  "id": "library-fast-sets-2.9.64-r2",
-  "components": [
-    "standalone",
-    "runtime",
-    "workbench"
-  ],
-  "publish": true,
-  "workbench_notes": "Bundles the Library companion for faster browsing and edits, pending Set reviews and Duo or Trio creation from thumbnails."
+  "id": "library-shortlist-toggle-2.9.65",
+  "components": ["standalone"],
+  "publish": true
 }

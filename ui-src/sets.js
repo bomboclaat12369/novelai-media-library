@@ -95,11 +95,16 @@
   style.id = 'nai-media-v250-style';
   style.textContent = `
     .naiSetCover216{position:absolute;top:5px;left:5px;z-index:3;padding:2px 5px!important;font-size:18px!important;line-height:1.2;background:rgba(8,10,25,.85)!important;color:#fff}
-    #grid .tile .naiPickMain{position:absolute;top:5px;left:50%;transform:translateX(-50%);z-index:4;min-width:24px;height:23px;padding:0 5px!important;color:#dbfff7;background:#102d30ed;border:1px solid #71d7bd;border-radius:6px;font:700 12px system-ui;white-space:nowrap}
-    #grid .tile .naiPickMain[aria-pressed=false]{opacity:0;background:#10162ee6;border-color:#dde0ff;font-size:18px}
-    #grid .tile:hover .naiPickMain,#grid .tile .naiPickMain:focus-visible{opacity:1}
-    #grid #naiShortlistOnly[aria-pressed=true]{background:#17554a;border-color:#77ddc4}
-    @media(hover:none){#grid .tile .naiPickMain[aria-pressed=false]{opacity:1}}
+    #grid .tile .naiPickMain{position:absolute;top:5px;left:50%;transform:translateX(-50%);z-index:4;display:grid;place-items:center;min-width:19px;height:19px;box-sizing:border-box;padding:0 4px;color:#dcfff3;background:#12483df5;border:1px solid #71d7bd;border-radius:6px;font:700 12px system-ui;white-space:nowrap;pointer-events:none}
+    #grid .naiShortlistActions{display:inline-flex;align-items:stretch}
+    #grid .naiSetBreadcrumb:has(#naiShortlistPick[aria-pressed=true]){position:sticky;top:0;background:#13162d;z-index:12;box-shadow:0 3px 0 #13162d}
+    #grid #naiShortlistOnly{border-radius:6px 0 0 6px}
+    #grid #naiShortlistPick{border-radius:0 6px 6px 0;min-width:46px;margin-left:-1px}
+    #grid .naiShortlistActions button[aria-pressed=true]{background:#17554a;border-color:#77ddc4;color:#defff6;z-index:1}
+    #grid:has(#naiShortlistPick[aria-pressed=true]) .tile.libInsideSet:not(.naiPickEligible){opacity:.5;cursor:default}
+    #grid:has(#naiShortlistPick[aria-pressed=true]) .tile.naiPickEligible:is(:hover,:focus-visible){outline:2px solid #9df7df;outline-offset:-2px}
+    #grid:has(#naiShortlistPick[aria-pressed=true]) .tile.naiPickEligible:has(.naiPickMain){outline:3px solid #67e2bf;outline-offset:-3px}
+    #grid:has(#naiShortlistPick[aria-pressed=true]) .tile .naiSetCover216{visibility:hidden}
     .naiSetCover216[aria-pressed="true"]{color:#ffdb66}
     .naiSetsCat { white-space:nowrap; }
     .naiSetTile .naiSetCoverStatus{position:absolute;top:4px;right:4px;z-index:3;padding:3px 4px;border-radius:4px;background:rgba(12,15,32,.9);color:#ffd78c;font:600 9px system-ui}
@@ -1011,16 +1016,47 @@
   function picks(set) {
     return pendingPicks.get(set.id)?.desired || set.main_shortlist || {};
   }
+  let pickingSetId = null;
+  function setPicking(button, active) {
+    pickingSetId = active ? openSetId : null;
+    button.textContent = active ? 'Done' : 'Pick';
+    button.title = active ? 'Finish picking. Changes save automatically.' : 'Click Set-only photos to add or remove them from the shortlist';
+    button.setAttribute('aria-label',active ? 'Done picking for Main shortlist' : 'Pick photos for Main shortlist');
+    button.setAttribute('aria-pressed',String(active));
+  }
+  root.naiEndShortlistPicking = () => {
+    const button = grid.querySelector('#naiShortlistPick');
+    if (button) setPicking(button,false);
+    else pickingSetId = null;
+  };
   function shortlistButton(set) {
+    const wrap = document.createElement('div');
+    wrap.className = 'naiShortlistActions';
     const b = document.createElement('button');
     b.type = 'button';
     b.id = 'naiShortlistOnly';
     b.textContent = 'Shortlist · ' + Object.keys(picks(set)).length;
-    b.title = 'Show shortlisted photos only. Use the check on a Set-only photo to add it.';
+    b.title = shortlistOnly ? 'Show all photos' : 'Show shortlisted photos only';
     b.setAttribute('aria-pressed', String(shortlistOnly));
     b.disabled = arranging;
     b.onclick = () => { shortlistOnly = !shortlistOnly; newOnly=false; renderOpenSet(); };
-    return b;
+    const toggle = document.createElement('button');
+    toggle.type = 'button';
+    toggle.id = 'naiShortlistPick';
+    toggle.disabled = arranging || !set.media_ids.some(id=>canPick(set,mediaById(id)));
+    const active = pickingSetId === set.id && !toggle.disabled;
+    setPicking(toggle, active);
+    if (toggle.disabled && !arranging) toggle.title = 'No available Set-only photos';
+    toggle.onclick = () => {
+      const start = pickingSetId !== set.id;
+      setPicking(toggle,start);
+      if (start && shortlistOnly && !Object.keys(picks(set)).length) {
+        shortlistOnly = false;
+        renderOpenSet();
+      }
+    };
+    wrap.append(b,toggle);
+    return wrap;
   }
   async function savePicks(queue) {
     queue.busy = true;
@@ -1049,39 +1085,44 @@
       else if (setsView && !openSetId) renderSetsView();
     }
   }
+  function canPick(set, photo) {
+    return photo?.media_type === 'image' && !isInMain(photo) && !photo.in_review &&
+      !photo.in_purgatory && !photo.flagged_for_removal && !set.in_purgatory;
+  }
   function decoratePick(tile, set, photo) {
     tile.querySelector('.naiPickMain')?.remove();
-    if (!photo || photo.media_type !== 'image' || isInMain(photo) || arranging ||
-        photo.in_review || photo.in_purgatory || photo.flagged_for_removal || set.in_purgatory) return;
-    const pick = document.createElement('button');
-    pick.type = 'button';
-    pick.className = 'naiPickMain';
-    function paint() {
-      const state = picks(set)[photo.id];
-      pick.textContent = state === 'switched' ? '✓ Switched' : state ? '✓' : '+';
-      pick.setAttribute('aria-pressed', String(!!state));
-      pick.title = state ? 'Remove from Main shortlist' : 'Shortlist for Main';
-      pick.setAttribute('aria-label', pick.title);
-    }
-    pick.onclick = event => {
-      event.stopPropagation();
-      const queue = pendingPicks.get(set.id) || {
-        id:set.id, owner:set.character_id, members:[...set.media_ids],
-        saved:set.main_shortlist || {}, desired:{...set.main_shortlist}, changes:new Map()
-      };
-      pendingPicks.set(set.id,queue);
-      const add = !queue.desired[photo.id];
-      if (add) queue.desired[photo.id] = queue.saved[photo.id] || 'shortlisted';
-      else delete queue.desired[photo.id];
-      queue.changes.set(photo.id,add);
-      paint();
-      const count = grid.querySelector('#naiShortlistOnly');
-      if (count) count.textContent = 'Shortlist · ' + Object.keys(queue.desired).length;
-      if (!queue.busy) queue.promise = savePicks(queue);
-    };
-    paint();
-    tile.append(pick);
+    const eligible = !arranging && canPick(set,photo);
+    tile.classList.toggle('naiPickEligible',eligible);
+    const state = eligible && picks(set)[photo.id];
+    if (!state) return;
+    const label = document.createElement('span');
+    label.className = 'naiPickMain';
+    label.textContent = state === 'switched' ? '✓ Switched' : '✓';
+    label.setAttribute('aria-label',state === 'switched' ? 'Switched, on Main shortlist' : 'On Main shortlist');
+    tile.append(label);
   }
+  grid.addEventListener('click', event => {
+    if (!openSetId || pickingSetId !== openSetId || arranging || root.naiSelectingImages?.()) return;
+    const tile = event.target.closest('.tile[data-id]');
+    if (!tile) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    const set = setById(openSetId), photo = mediaById(tile.dataset.id);
+    if (!set || !canPick(set,photo) || !set.media_ids.includes(photo.id)) return;
+    const queue = pendingPicks.get(set.id) || {
+      id:set.id, owner:set.character_id, members:[...set.media_ids],
+      saved:set.main_shortlist || {}, desired:{...set.main_shortlist}, changes:new Map()
+    };
+    pendingPicks.set(set.id,queue);
+    const add = !queue.desired[photo.id];
+    if (add) queue.desired[photo.id] = queue.saved[photo.id] || 'shortlisted';
+    else delete queue.desired[photo.id];
+    queue.changes.set(photo.id,add);
+    decoratePick(tile,set,photo);
+    const count = grid.querySelector('#naiShortlistOnly');
+    if (count) count.textContent = 'Shortlist · ' + Object.keys(queue.desired).length;
+    if (!queue.busy) queue.promise = savePicks(queue);
+  },true);
   root.naiFinishShortlists = () => Promise.all([...pendingPicks.values()].map(q => q.promise));
 
   let reviewChoice='', mainChoice='', imageCategory='', shortlistChoice='';
@@ -1506,7 +1547,7 @@
     const q=String(searchInput.value || '').trim().toLowerCase();
     const shown=ids;
     const empty=document.createElement('div'); empty.className='empty';
-    empty.textContent=newOnly ? 'No new photos match these filters.' : shortlistOnly ? 'No matching picks. Turn off Shortlist and use + on Set-only photos.' :
+    empty.textContent=newOnly ? 'No new photos match these filters.' : shortlistOnly ? 'No matching picks. Use Pick to select Set-only photos.' :
       q ? 'No matching media in this collection.' : 'This collection has no media.';
     root.naiRenderSetMedia216(library,shown,{
       key:`set:${set.id}:${q}:${root.naiCombinedFilterKey?.() || ''}`, header:head, headerKey:`${set.id}:${counts(set)}:${newOnly}:${set.review_new_ids?.length}:${shortlistOnly}:${Object.keys(picks(set)).length}:${!!set.reviewed}:${set.name}:${ids.length}:${aliceSetSort}:${!!set.favorite}:${!!set.possible_duo}:${!!set.possible_evolution}:${arranging}:${orderSaving}`,
@@ -1606,6 +1647,7 @@
         search: String(searchInput.value || ''), scrollTop:grid.scrollTop, searchScope
       };
     }
+    pickingSetId = null;
     arranging = shortlistOnly = newOnly = false;
     aliceSetSort = 'set-order';
     openSetId = setId;
@@ -2148,7 +2190,7 @@
     const press=blankPress;blankPress=null;
     if(!press || !openSetId || press.id!==openSetId || !blankSetTarget(event.target) || event.button!==0 || Math.hypot(event.clientX-press.x,event.clientY-press.y)>5)return;
     const rect=grid.getBoundingClientRect();if(event.clientX>=rect.left+grid.clientWidth)return;
-    if(arranging||orderSaving||root.naiSelectingImages?.())return;
+    if(arranging||orderSaving||pickingSetId===openSetId||root.naiSelectingImages?.())return;
     // Only the open area past the final thumbnail is a Back target. A virtualized
     // scroll spacer, a row gutter or a few pixels beside a photo must do nothing.
     const ids=root.naiViewerCollectionIds?.()||[];

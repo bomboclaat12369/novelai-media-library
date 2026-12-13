@@ -223,6 +223,7 @@
     if(selection||root.naiSetBrowserActive?.()||root.naiSetArranging?.())return;
     const char=library()?.characters.find(c=>c.id===owner());
     if(!char||![...grid.querySelectorAll('.tile[data-id]')].some(t=>selectable(item(t.dataset.id))))return;
+    root.naiEndShortlistPicking?.();
     selection={character_id:owner(),revision:library().revision};
     category.replaceChildren(new Option('Choose category',''));
     for(const c of char.categories||[])if(c.media_type!=='video')category.append(new Option(c.name,c.id));
