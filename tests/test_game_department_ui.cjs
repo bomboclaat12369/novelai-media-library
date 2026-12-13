@@ -20,7 +20,12 @@ async function run(){
  page.on('pageerror',error=>errors.push(error.message));
  await page.goto(url);
  const nav=async name=>{
-  await page.locator('.nav [data-screen="'+name+'"]').click();
+  if (['play','packs','collection','saves'].includes(name)) {
+   await page.locator('.nav [data-screen="'+name+'"]').click();
+  } else {
+   await page.locator('.nav [data-screen=manage]').click();
+   await page.locator('.manage-grid [data-screen="'+name+'"]').click();
+  }
   await page.locator('.layout[data-page="'+name+'"]').waitFor();
  };
  const size=async(width,height)=>{

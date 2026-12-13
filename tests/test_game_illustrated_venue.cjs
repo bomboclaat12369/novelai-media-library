@@ -25,6 +25,7 @@ function check(name,condition){assert.ok(condition,name);checks.push(name);}
  page.on('pageerror',error=>errors.push(error.message));
  page.on('response',response=>{if(response.status()>=500)errors.push(response.status()+' '+response.url());});
  await page.goto(url);
+ await page.locator('.play-plan [data-screen=club]').click();
  await page.locator('.illustrated-venue').waitFor();
  await page.evaluate(()=>{clearInterval(interval);});
  await page.locator('.booking-photo').evaluate(img=>img.decode());

@@ -22,11 +22,11 @@ function fixture() {
       addEventListener: (event, callback) => { documentEvents[event] = callback; }},
     crypto: {randomUUID: () => 'fixture-request'},
     setTimeout: callback => { callback(); return 1; }, clearTimeout() {},
-    calls, studio() {}, resort() {}, saves() {}, expansion() {}, phone() {}, phoneAction() {return false;},
+    calls, play() {}, manage() {}, studio() {}, resort() {}, saves() {}, expansion() {}, phone() {}, phoneAction() {return false;},
     window,
   });
   vm.runInContext(source, context);
-  vm.runInContext(`const actualRender=render;
+  vm.runInContext(`const actualRender=render; screen='club';
     save={phase:'night',night:{paused:false,decisions:[],elapsed:0}};
     boot={token:'fixture-token'}; render=()=>{}; notify=()=>{};
     accept=result=>{save=result.state;};

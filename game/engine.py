@@ -8,7 +8,8 @@ from . import management as m
 from . import evolution, flavor, videos, wardrobe
 from . import meetings, stage_labels, bookings, engagement, story_reader
 
-VERSION = '1.10.0-local'
+VERSION = '1.11.0-local'
+REST_THRESHOLD = 34
 NIGHT_SPEEDS = (1, 2, 4, 8)
 PACK_RARITY_WEIGHTS = (55, 27, 12, 5, 1)
 PACKS = {'standard': {'name':'Standard','price':100,'count':5},
@@ -106,7 +107,7 @@ def auto_assign(state):
         worker = state['people'][owner]
         if m.reservations(state, owner):
             continue
-        if worker['energy'] < 34:
+        if worker['energy'] < REST_THRESHOLD:
             worker['role'] = 'rest'
         elif room_left:
             worker['role'] = 'room'; room_left -= 1
@@ -116,9 +117,31 @@ def auto_assign(state):
             worker['role'] = 'rest'
 
 
-def start_night(state):
+def suggested_rest(state):
+    """Keep planned roles and equipment. Only offer to rest tired or excess Club staff."""
+    if state['phase'] != 'prepare':
+        return []
+    week = state.get('engagement', {})
+    pending = week.get('pending')
+    committed = set(pending['shifts']) | {week['owner']} if pending else set()
+    slots = {'room': state['facilities']['rooms'], 'lounge': state['facilities']['lounge']}
+    result = []
+    for owner in sorted(state['people'], key=lambda p:(p not in committed,-state['people'][p]['energy'],p)):
+        role = m.assignment(state,owner)
+        if role not in slots:
+            continue
+        if owner not in committed and (state['people'][owner]['energy'] < REST_THRESHOLD or slots[role] <= 0):
+            result.append(owner)
+        else:
+            slots[role] -= 1
+    return result if min(slots.values()) >= 0 else []
+
+
+def start_night(state, rest=None):
     prep_only(state)
-    if m.club_staffing_conflicts(state):
+    if rest is not None and rest != suggested_rest(state):
+        raise RuleError('The lineup changed. Review tonight’s team again.')
+    if not rest and m.club_staffing_conflicts(state):
         raise RuleError('More girls are assigned than available positions. Use Auto assign or adjust the plan.')
     if state['pending_pack']:
         raise RuleError('Finish opening your pack first.')
@@ -129,6 +152,9 @@ def start_night(state):
                       'earnings':{p:0 for p in state['people']}, 'energy_spent':{p:0 for p in state['people']}}
     state['night'].update(stage_tracking=2, duration=bookings.NIGHT_SECONDS,
                           booking_rules_version=bookings.BOOKING_RULES_VERSION)
+    if rest:
+        state['night']['suggested_rest'] = rest
+        record(state,'rest_for_tonight',owners=rest)
     m.prepare_night(state)
     record(state,'night_started',pricing=state['pricing'],assignments=copy.deepcopy(state['people']))
 
@@ -381,7 +407,9 @@ def command(original,catalog,action,body=None,labels=None):
         state['pass_routine_extras'] = body['pass_extras']
     elif action=='next_choice':
         if state['phase'] == 'prepare':
-            start_night(state)
+            if 'day' in body and body['day'] != state['day']:
+                raise RuleError('That night has already finished.')
+            start_night(state,body.get('rest'))
             prepare_meetings(state, catalog, labels or stage_labels.bundled())
         night = state['night']
         while state['night']:

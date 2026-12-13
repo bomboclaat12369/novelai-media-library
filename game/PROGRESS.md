@@ -1,5 +1,13 @@
 # After Hours — game development and releases
 
+## 1.11.0 — a shorter path from the first night to a photo
+
+Play advances to each decision, then shows the night’s net result.
+Suggested rest applies to one shift. The pack shop previews remaining
+cash and next night’s fixed costs. The standard pack is first, with
+other packs and odds available on request. Cards explain the equipped
+benefit alongside the photo. Manage and Saves provide the full controls.
+
 ## 1.10.0 — original photos and career favorites
 
 Revealed pack slots and album cards now open original images in a separate

@@ -41,12 +41,16 @@ async function check() {
         current = await response.json();
         assert.ok(response.ok(), action+' '+(current.error||response.status()));
     }
-    const nav = screen => page.locator('.nav [data-screen="'+screen+'"]').click();
+    const nav = async screen => {
+        if (['play','packs','collection','saves'].includes(screen)) return page.locator('.nav [data-screen="'+screen+'"]').click();
+        await page.locator('.nav [data-screen=manage]').click();
+        await page.locator('.manage-grid [data-screen="'+screen+'"]').click();
+    };
     const nextDepartment = page.locator('.next-opening');
     const night = async () => {
         await act('auto'); await act('start');
         if (current.state.day===1) {
-            await page.reload();
+            await page.reload(); await nav('club');
             await page.waitForFunction(()=>save?.phase==='night');
             await page.evaluate(()=>clearInterval(interval));
             assert.equal(await nextDepartment.count(),0);
@@ -55,7 +59,7 @@ async function check() {
         await act('finish');
     };
     await act('new',{selected:['demo-0','demo-2'],seed:19});
-    await page.goto(url);
+    await page.goto(url); await nav('club');
     await page.setViewportSize({width:390,height:844});
     assert.match(await nextDepartment.innerText(),/Next opening · Studio/);
     assert.match(await nextDepartment.innerText(),/\$50 short of \$650/);
@@ -71,8 +75,10 @@ async function check() {
     await nav('packs');
     await page.evaluate(() => clearInterval(interval));
     const standard = page.locator('.pack.standard');
-    assert.deepEqual(await standard.locator('.budget-line strong').allTextContents(), ['$404 left','$46 left']);
-    assert.equal(await page.locator('.pack.spotlight .budget-line strong').last().textContent(), '$54 short');
+    assert.deepEqual(await standard.locator('.budget-line strong').allTextContents(), ['$500 left']);
+    assert.match(await standard.locator('.pack-budget').innerText(),/\$404 left after/);
+    await page.locator('[data-action=toggle-packs]').click();
+    assert.match(await page.locator('.pack.spotlight .pack-budget').innerText(),/\$304 left after/);
     assert.ok(await page.locator('.pack.spotlight [data-action=pack]').isEnabled());
     await standard.screenshot({path:path.join(output,'standard-pack.png')});
     await standard.getByRole('button',{name:'Open pack'}).click();
@@ -96,7 +102,7 @@ async function check() {
     const rested = () => Object.keys(current.state.people).sort((a,b)=>current.state.people[b].energy-current.state.people[a].energy);
     const schedule = (department,kind,owner,start=current.state.day) => act('schedule',{department,kind,owner,start});
     async function openFromClub(kind, name) {
-        await page.reload();
+        await page.reload(); await nav('club');
         assert.equal(await nextDepartment.getByRole('heading').textContent(),name+' is ready to open');
         await nextDepartment.getByRole('button',{name:'View '+name}).click();
         const remaining=current.state.cash-current.derived.department_costs[kind]-current.derived.recurring-departments[kind].upkeep;
@@ -121,7 +127,7 @@ async function check() {
         await night();
         const award=current.state.contracts.find(c=>c.end===current.state.day-1 && c.special_card);
         if (award && !openedAward) {
-            await page.reload();
+            await page.reload(); await nav('club');
             const activity=page.locator('[data-venue-section=activity]');
             await activity.locator(':scope > summary').click();
             await activity.getByRole('button',{name:/View awarded card/}).click();
@@ -137,7 +143,7 @@ async function check() {
     const [creator,host] = rested(), firstDay=current.state.day;
     await schedule('studio','portrait',host,firstDay+2);
     const beforeQuote = current;
-    await page.reload();
+    await page.reload(); await nav('club');
     await nav('resort');
     await page.evaluate(() => clearInterval(interval));
     const choose = (dept,field,value) => page.locator('[data-quote-'+field+'="'+dept+'"]').selectOption(String(value));
@@ -187,7 +193,7 @@ async function check() {
     const finished = current.state.contracts.filter(c=>c.status==='completed' && c.end===firstDay+1);
     assert.equal(finished.length,2);
     const report = current.state.reports.at(-1);
-    await page.reload();
+    await page.reload(); await nav('club');
     const section = page.locator('[data-venue-section=activity]');
     assert.match(await section.locator(':scope > summary').textContent(),/1 Studio project · 1 Resort checkout/);
     await section.locator(':scope > summary').click();
@@ -243,7 +249,7 @@ async function check() {
     await schedule('studio','portrait',returning);
     await act('plan',{owner:cover,role:'lounge'});
     await act('start');await act('finish');
-    await page.reload();
+    await page.reload(); await nav('club');
     const clash=page.locator('.staffing-conflicts');
     assert.match(await clash.innerText(),/Lounge · 2 assigned to 1 position/);
     assert.match(await clash.innerText(),/is back from the Studio/);

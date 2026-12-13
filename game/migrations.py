@@ -205,6 +205,9 @@ def validate(state, catalog):
             if not finite(n['revenue']) or not isinstance(n['decisions'],list): raise ValueError()
             if not finite(n['department_revenue']) or not finite(n['decision_costs']): raise ValueError()
             if any(role not in (*engine.ROLES,'studio','resort') for role in n['assignments'].values()): raise ValueError()
+            resting = n.get('suggested_rest',[])
+            if not isinstance(resting,list) or any(n['assignments'].get(p)!='rest' for p in resting):
+                raise ValueError('Invalid one-night rest assignment.')
             suites = n.get('suite_contracts', [])
             expected = {c['id'] for c in state['contracts'] if any(m['day'] == state['day'] for m in c.get('private_bookings', []))}
             if not isinstance(suites, list) or not all(type(i) is int for i in suites) or len(suites) != len(expected) or set(suites) != expected:

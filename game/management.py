@@ -120,7 +120,10 @@ def assignment(state, owner, day=None):
         return booked[0]['department']
     date = state.get('engagement',{}).get('pending')
     if date and date['day'] == (state['day'] if day is None else day):
-        return date['shifts'].get(owner,state['people'][owner]['role'])
+        if owner in date['shifts']:
+            return date['shifts'][owner]
+    if day in (None,state['day']) and owner in (state.get('night') or {}).get('suggested_rest',[]):
+        return 'rest'
     return state['people'][owner]['role']
 
 

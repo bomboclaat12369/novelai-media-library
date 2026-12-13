@@ -24,7 +24,7 @@ from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 if __package__ in (None,''):
     sys.path.insert(0,str(Path(__file__).resolve().parent.parent))
 from game.catalog import demo_catalog,read_library,public_catalog
-from game.engine import PACKS,PACK_RARITY_WEIGHTS,UPGRADES,NIGHT_SPEEDS,RuleError,forecast,upkeep,recurring_cost,hire_cost,upgrade_cost
+from game.engine import PACKS,PACK_RARITY_WEIGHTS,UPGRADES,NIGHT_SPEEDS,RuleError,forecast,upkeep,recurring_cost,hire_cost,upgrade_cost,suggested_rest
 from game.store import GameStore,Conflict
 from game import bookings, evolution, management, meetings, stage_labels, videos, wardrobe, writing, engagement, story_reader
 
@@ -71,6 +71,7 @@ class Handler(BaseHTTPRequestHandler):
         if s:
             visible = evolution.visible_owned(s)
             result['derived']={'demand':forecast(s)[0],'recurring':recurring_cost(s),'upkeep':upkeep(s),
+                                'suggested_rest':suggested_rest(s),
                                 'week':engagement.planner(s),'story_credits':story_reader.unlocked(s),
                                 'hire_cost':hire_cost(s),'upgrade_costs':{k:upgrade_cost(s,k) for k in UPGRADES},
                                 'meetings':meetings.views(s,self.server.store.catalog),
@@ -271,7 +272,7 @@ class Handler(BaseHTTPRequestHandler):
             if root not in file.parents or not file.is_file(): return self.send(404,{'error':'Asset not found.'})
             return self.send(200,file.read_bytes(),mimetypes.guess_type(file.name)[0] or 'application/octet-stream')
         name='index.html' if path in ('/','/game','/game/') else path.lstrip('/')
-        if name not in ('index.html','app.js','gallery.js','phone.js','style.css','favicon.svg','renderer.js','management-ui.js','departments.js','venue.js','venue.css','illustrations/characters.json','illustrations/patricia-front.png','illustrations/alice-front.png','illustrations/patricia-side.png','illustrations/alice-side.png'): return self.send(404,{'error':'Not found.'})
+        if name not in ('index.html','app.js','play.js','gallery.js','phone.js','style.css','favicon.svg','renderer.js','management-ui.js','departments.js','venue.js','venue.css','illustrations/characters.json','illustrations/patricia-front.png','illustrations/alice-front.png','illustrations/patricia-side.png','illustrations/alice-side.png'): return self.send(404,{'error':'Not found.'})
         file=WEB/name
         return self.send(200,file.read_bytes(),mimetypes.guess_type(file.name)[0] or 'text/plain')
 

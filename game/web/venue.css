@@ -1,4 +1,61 @@
 /* Illustrated lounge. Collection/card styling stays with the approved renderer. */
+.illustrated-layout .nav .main-links,.illustrated-layout .nav .more-links{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+.illustrated-layout .nav .main-links button{font-size:15px;padding:10px 18px}
+.illustrated-layout .nav .more-links{border-left:1px solid var(--line);margin-left:10px;padding-left:12px}
+.illustrated-layout .nav .more-links button:not(.active){background:transparent}
+.illustrated-layout[data-page=packs] .topbar,.illustrated-layout[data-page=collection] .topbar,.illustrated-layout[data-page=manage] .topbar{display:none}
+.illustrated-layout .nav .main-links button.active{background:#d6bc88;color:#172118}
+.illustrated-layout .play-stage{display:grid;grid-template-columns:minmax(330px,1fr) minmax(290px, .96fr);gap:clamp(32px,5vw,90px);max-width:1140px;margin:clamp(8px,3vh,38px) auto;align-items:start}
+.play-plan{padding-top:clamp(8px,4vh,42px);min-width:0}
+.play-plan h1,.play-hub h1{font:normal clamp(32px,3.8vw,54px)/1.08 Georgia,serif;margin:12px 0;letter-spacing:-.03em}
+.play-plan p,.play-plan small,.play-caption small,.manage-grid span{color:var(--muted);line-height:1.55}
+.play-plan p strong{color:var(--text)}
+.play-plan .play-next{display:block;margin:26px 0 9px;min-width:200px;padding:14px 25px;font-size:16px}
+.play-plan>.actions{margin:17px 0 10px;flex-wrap:wrap}
+.play-plan .decision{background:var(--panel);padding:22px;margin:20px 0;border:1px solid var(--gold)}
+.play-plan .decision .actions{flex-wrap:wrap}
+.play-plan .decision .actions button{white-space:normal}
+.play-plan .net-result{font-size:clamp(44px,6vw,78px);color:var(--gold)}
+.daily-balance{margin:24px 0 10px;padding:16px 0;border-block:1px solid var(--line);display:flex;justify-content:space-between}
+.quick-lineup{border-top:1px solid var(--line);margin-top:28px;padding-top:20px}
+.lineup-heading,.play-caption,.shift-person{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.play-plan .lineup-heading h2,.play-caption h2{font:normal 24px Georgia,serif;margin:0}
+.play-portrait{min-width:0;width:100%;max-width:min(520px,60dvh);justify-self:center}
+.play-frame{display:grid;place-items:center;aspect-ratio:4/5;overflow:hidden;background:#0a100d;border-radius:10px}
+.play-frame img,.play-frame .booking-photo{display:block;width:100%;height:100%;min-height:0;object-fit:contain;max-height:none}
+.play-initial{font:normal 110px Georgia,serif;color:var(--gold)}
+.play-caption{margin-top:12px}.play-caption .photo-open{flex-shrink:0;margin:0}
+.shift-list{display:grid;gap:5px;max-height:270px;overflow:auto;margin:12px 0}
+.illustrated-layout .shift-list .shift-person{padding:10px 14px;width:100%;text-align:left;color:var(--muted);background:transparent;border:1px solid transparent}
+.shift-list .shift-person strong,.shift-list .shift-person small{display:block}
+.shift-list .shift-person strong{font-size:16px;color:#f6eee2}
+.illustrated-layout .shift-person[aria-pressed=true]{border-color:#83764e;background:#252f24}
+.rest-offer{padding:12px 14px;background:var(--panel);border-radius:10px}
+.rest-offer p{font-size:13px;margin:0 0 8px}
+.play-hub{max-width:940px;margin:24px auto}
+.manage-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(255px,100%),1fr));gap:12px;margin:26px 0}
+.manage-grid button{display:grid;gap:8px;text-align:left;align-content:start;padding:20px;white-space:normal}
+.manage-grid strong{font:normal 24px Georgia,serif}
+.illustrated-layout[data-page=packs] .content{max-width:1340px}
+.illustrated-layout[data-page=packs]:has(.quick-packs) .content{max-width:860px}
+.illustrated-layout .quick-packs{display:block}
+.illustrated-layout .quick-packs .pack.standard{display:grid;grid-template-columns:36% 1fr;gap:12px 32px;align-items:center;min-height:0;padding:26px}
+.quick-packs .pack .pack-art{grid-row:1/5;grid-column:1;height:260px;margin:0}
+.quick-packs .pack>h2,.quick-packs .pack>p,.quick-packs .pack>.purchase,.quick-packs .pack>.pack-budget{grid-column:2;margin:0}
+.quick-packs .pack>.purchase{padding:0}
+.pack-budget p{margin:5px 0;font-size:13px}.more-packs,.pack-rules{margin-top:20px}
+.card-facts{margin:10px 0 0;color:var(--muted);font-size:12px}
+.card-facts summary,.pack-rules summary{cursor:pointer}
+.cardinfo .card-benefit{font-size:13px;line-height:1.45;margin:6px 0}
+.cardinfo .photo-open{border-color:var(--gold);color:var(--gold)}
+@media(max-width:760px){
+ .illustrated-layout .play-stage{grid-template-columns:1fr;gap:20px;max-width:500px}
+ .illustrated-layout .nav .more-links{margin:0;padding:0;border:0}
+ .illustrated-layout .nav .main-links button{font-size:14px;padding:9px 12px}
+ .illustrated-layout .quick-packs .pack.standard{display:flex;flex-direction:column;align-items:stretch;padding:16px}
+ .quick-packs .pack .pack-art{height:190px}
+ .play-plan{padding-top:0}.play-portrait{max-width:360px}
+}
 .photo-open{margin:8px 0 2px}
 dialog .reveal-grid{grid-template-columns:repeat(5,minmax(0,1fr));align-items:start}
 dialog .reveal-grid>.card,dialog .reveal-grid>.card-back{min-width:0;width:100%}

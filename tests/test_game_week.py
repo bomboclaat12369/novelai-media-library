@@ -80,6 +80,39 @@ class FirstWeek(unittest.TestCase):
             self.assertEqual(len(finished['engagement']['receipts']),2)
             self.assertEqual(finished['engagement']['receipts'][-1]['paid'],55)
 
+    def test_recommended_rest_only_lasts_one_shift(self):
+        s=copy.deepcopy(self.start)
+        first,second=self.team
+        s['people'][first]['energy']=19
+        s=self.command(s,'plan',owner=second,role='train')
+        before={p:(w['role'],w['card']) for p,w in s['people'].items()}
+        self.assertEqual(engine.suggested_rest(s),[first])
+        with self.assertRaises(engine.RuleError):
+            self.command(s,'next_choice',rest=[second])
+        s=self.command(s,'next_choice',rest=[first],day=s['day'])
+        if s['night']:
+            migrations.validate(s,self.catalog)
+            s=self.command(s,'finish')
+        self.assertEqual(s['reports'][-1]['assignments'],{first:'rest',second:'train'})
+        self.assertEqual(before,{p:(w['role'],w['card']) for p,w in s['people'].items()})
+        self.assertEqual(engine.suggested_rest(s),[])
+        with self.assertRaises(engine.RuleError):
+            self.command(s,'next_choice',day=1)
+
+    def test_suggestion_honors_signed_work_and_promised_coverage(self):
+        s=copy.deepcopy(self.start)
+        first,second=self.team
+        s.update(day=7,cash=3000)
+        s['totals']['services']=30
+        s=self.command(s,'department',kind='studio')
+        s=self.command(s,'schedule',department='studio',kind='portrait',owner=first)
+        s=self.book(s,'host')
+        for worker in s['people'].values():
+            worker['energy']=20
+        self.assertEqual(engine.suggested_rest(s),[])
+        s=self.command(s,'start')
+        self.assertEqual(s['night']['assignments'],{first:'studio',second:'lounge'})
+
     def test_fast_play_matches_manual_declines(self):
         self.start=engine.new_game(self.catalog,self.team,seed=1)
         s=self.command(self.start,'routine_orders',pass_extras=True)

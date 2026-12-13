@@ -16,7 +16,7 @@ night.
    An unfinished night keeps its speed and running or paused state. Time spent
    with the server shut down does not advance the night.
 
-To apply local code updates, click **Restart game** at the top right. It makes
+To apply local code updates, open **Saves & new career** and click **Restart game**. It makes
 a backup, restarts the local server and reconnects the page automatically.
 Keep the launcher window open. If the game was already running before this
 button was added, close and reopen the launcher once to enable it. The button
@@ -46,7 +46,20 @@ companion was not replaced or updated.
 
 ## The operating loop
 
-Open **Phone → Calendar** before a shift to start a seven-night engagement
+Choose two founders, then select **Play tonight**. The night runs to the
+next decision and continues after each choice. The morning shows your
+net earnings. **Choose a pack** opens the shop. Review the cash left after
+the purchase and the next night’s wages and upkeep before choosing **Open
+pack**. Turn over a card and select **View photo** to see its original.
+
+**Play** uses the current assignments. When the Club has tired staff or
+more people than positions, you can preview a suggested lineup. It rests
+the affected staff for one night and keeps signed work, booked coverage,
+training and equipment in place. **Watch in the Club** opens the live
+view. **Manage** gives access to the full venues, team, phone, expansion
+and reports. Backups and the option to start over are in **Saves & new career**.
+
+Open **Manage → Phone → Calendar** before a shift to start a seven-night engagement
 with someone on your team. The quote lists the fee, assignment and any
 one-night coverage. Signed Studio and Resort reservations take priority.
 Your usual plan returns the next night. On the third and seventh nights,
@@ -58,7 +71,7 @@ The phone can remember an order to pass private-room extras in this mode.
 Other choices still stop the clock. The weekend album deal exchanges
 some of the cash fee for a Standard pack voucher on completion.
 
-**Phone → Story** opens selections from a separately configured local
+**Manage → Phone → Story** opens selections from a separately configured local
 export. A completed night or a pack unlocks the first selection. Reading
 progress is saved per career. The game checks the source, index and
 paragraphs before displaying them. On Windows the private configuration

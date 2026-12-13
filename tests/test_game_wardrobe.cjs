@@ -31,6 +31,7 @@ async function run(){
  const roomArt = page.locator('.illustrated-room[data-room="room-0"] .room-figure');
  const gate = ()=>page.request.get(new URL(route,url).href);
  await page.goto(url);
+ await page.locator('.play-plan [data-screen=club]').click();
  await wardrobe.click();
  assert.match(await modal.innerText(),/Red gingham[\s\S]+Locked/);
  assert.match(await modal.innerText(),/Level 10 \+ matching photo[\s\S]+9 \/ 10[\s\S]+Matching photo collected/);
@@ -57,7 +58,7 @@ async function run(){
  await roomArt.evaluate(img=>img.decode());
  for(const img of [venueArt,roomArt])assert.equal(await img.getAttribute('src'),route);
  assert.equal(await page.locator('.figure-turn').count(),0);
- await page.reload();
+ await page.reload();await page.locator('.play-plan [data-screen=club]').click();
  await venueArt.waitFor();
  assert.equal(await venueArt.getAttribute('src'),route);
  await wardrobe.click();
@@ -77,7 +78,7 @@ async function run(){
  await page.locator('#restore-file').setInputFiles({name:'wardrobe-review.json.gz',mimeType:'application/gzip',
   buffer:require('node:zlib').gzipSync(JSON.stringify(exported))});
  await page.waitForFunction(id=>derived.wardrobe[id].outfits.every(o=>o.unlocked),owner);
- await page.locator('.nav [data-screen=club]').click();await wardrobe.click();
+ await page.locator('.nav [data-screen=manage]').click();await page.locator('.manage-grid [data-screen=club]').click();await wardrobe.click();
  await modal.locator('[data-outfit-preview]').selectOption(triple);
  await modal.getByRole('button',{name:'Wear pastel floral bikini'}).click();
  await modal.locator('[data-outfit="'+triple+'"]:disabled').waitFor();await close();
