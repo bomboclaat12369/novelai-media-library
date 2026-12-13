@@ -82,8 +82,9 @@ async function openMatchReview(period='all'){
    catch(e){status.textContent=e.message}
   }
   const openPhoto=(photo,list)=>{
+   const priorRevision=data.state.revision;
    $('viewer').addEventListener('close',async()=>{
-    if(n!==request||!matchedDialog.isConnected||!viewerDirty)return;
+    if(n!==request||!matchedDialog.isConnected||data.state.revision===priorRevision)return;
     const top=body.scrollTop;dirty=true;await render();body.scrollTop=top;
    },{once:true});
    for(const item of list)images.set(item.id,item);

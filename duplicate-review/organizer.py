@@ -1236,9 +1236,11 @@ class Organizer:
                 if self.engine.status['running'] or (self.bulk.current or {}).get('running'):
                     raise ValueError('Wait until the inventory is ready before saving this shoot.')
                 self.refresh_library_placement(force=True,include_rapid=True)
-            if likely_action or split_action or action=='merge_likely_post' or (action=='undo' and (state.get('undo') or {}).get('split_review')):
+            viewer_change=body.get('viewer_photo') and action in ('save','queue_individuals','discard')
+            if viewer_change or likely_action or split_action or action=='merge_likely_post' or (action=='undo' and (state.get('undo') or {}).get('split_review')):
                 self.check_collection_idle(body)
-                self.refresh_library_placement(force=True,include_set_names=action in ('approve_likely','merge_likely_post'))
+                self.refresh_library_placement(force=True,include_rapid=bool(viewer_change),
+                    include_set_names=action in ('approve_likely','merge_likely_post'))
             if action=='auto_sets':
                 self.check_collection_idle(body)
                 self.refresh_library_placement(force=True)
@@ -1266,8 +1268,13 @@ class Organizer:
                     item=self.catalog.get(viewer_id)
                     if not item or item.get('quarantine_only') or item.get('media_type','image')!='image':
                         raise ValueError('This photo is unavailable.')
-                    if action in ('save','discard') and item.get('reference'):
+                    if viewer_change and item.get('reference'):
                         raise ValueError('This Library reference is protected.')
+                    if viewer_change and item['sha'] in (self.library_placement or {}).get('held_hashes',()):
+                        raise ValueError('This photo is protected by an existing Library review.')
+                    if action=='queue_individuals' and any(viewer_id in g['members'] and (
+                            g.get('under_review') or g.get('in_purgatory')) for g in self.sets().values()):
+                        raise ValueError('Finish the Set review before queueing this photo.')
                     viewer_selection=state.get('selection',[])
                     if body.get('viewer_session'):
                         viewer_review=organizer_likely_sets.session(self,{'session':body['viewer_session']},state)
@@ -1276,8 +1283,15 @@ class Organizer:
                             raise ValueError('Reopen this group before making changes.')
                         if action in ('save','discard') and viewer_id in viewer_row['references']:
                             raise ValueError('Use the original Set to edit a saved reference.')
+                        if action in ('save','discard','queue_individuals'):
+                            groups,_,mixed,free=organizer_likely_sets.reviewable_photos(self,state,db)
+                            pending=body.get('viewer_checks',[])
+                            if not isinstance(pending,list) or any(not isinstance(i,str) for i in pending):
+                                raise ValueError('Review the checked photos again.')
+                            retained=organizer_likely_sets.checked_photos(self,viewer_row,
+                                {'ids':[i for i in pending if i!=viewer_id]},mixed,free,
+                                viewer_review.visual.get(viewer_row['key'],{}))
                         if action=='save':
-                            groups,_,_,free=organizer_likely_sets.reviewable_photos(self,state,db)
                             destination=organizer_likely_sets.destination_group(self,groups,body.get('target'))
                             eligible=organizer_likely_sets.eligible_additions(self,state,{viewer_id} & free,groups)
                             if not eligible or organizer_likely_sets.blocked_for_destination(self,db,destination,[viewer_id]):
@@ -1701,8 +1715,10 @@ class Organizer:
                         state['undo']['viewer_photo']=viewer_id
                     if viewer_review and consumed:
                         affected=viewer_row if consumed.intersection(viewer_row['members']) else None
+                        # Keep extra checks reachable if the last proposed photo was just handled.
+                        extras=[i for i in retained if i not in consumed] if affected and consumed.issuperset(viewer_row['members']) else []
                         rows,remaining_key=organizer_likely_sets.advance(
-                            self,viewer_review,affected,consumed,state,set(),True,
+                            self,viewer_review,affected,consumed,state,set(),True,retained=extras,
                             discarded=consumed if action=='discard' else ())
                         if not affected:
                             remaining_key=viewer_row['key']

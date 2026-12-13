@@ -365,7 +365,7 @@ const openFinishShoot=(()=>{
   const row=workbenchTools.parentElement;
   if(phone.matches){
    for(const node of [...row.children]){
-    if(node===workbenchTools||node===applyDrafts||['collectionPicker','collectionLabel','totals'].includes(node.id))continue;
+    if(node===workbenchTools||node===applyDrafts||['collectionPicker','collectionLabel','totals','browseVideos'].includes(node.id))continue;
     const marker=document.createComment('Workbench tool');
     node.before(marker);originalParents.set(node,marker);workbenchToolsList.append(node);
    }
@@ -415,6 +415,7 @@ const openFinishShoot=(()=>{
  const previousControls=controls;
  controls=function(){
   previousControls();scheduleInbox();
+  if(zoom.open)updateZoomActions();
  };
  const previousReference=renderReference;
  renderReference=function(){previousReference();updateLaunch()};

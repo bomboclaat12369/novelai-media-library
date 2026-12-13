@@ -242,5 +242,7 @@ function groupRelatedPanel(context){
   }catch(error){if(current(n)){status.textContent=error.message;list.inert=false;list.replaceChildren(button('Back to suggestions',()=>schedule(true)))}}
  }
  only.onchange=()=>{unassignedOnly=only.checked;$('unassignedOnly').checked=only.checked;scheduleSession();schedule()};
- return {reference,schedule,restoreScroll(top){restoreTop=top},dispose(){alive=false;++seq;clearTimeout(timer)}};
+ return {reference,schedule,position:()=>({offset,top:list.scrollTop}),
+  restoreScroll(position){restoreTop=position.top;offset=position.offset;if(offset)schedule(true)},
+  dispose(){alive=false;++seq;clearTimeout(timer)}};
 }

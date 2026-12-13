@@ -57,7 +57,11 @@ def downloads(database):
 def collect(org):
     current = org.bulk.current
     roots = [Path(p).absolute() for p in current['config']['roots']]
-    refs = [Path(p).resolve() for p in org.engine.config().get('reference', [])]
+    config = org.engine.config()
+    refs = [Path(p).resolve() for p in config.get('reference', [])]
+    for settings in (config,current['config']):
+        if settings.get('library_root'):
+            refs.append(Path(settings['library_root']).resolve())
     assigned = {i for g in org.sets(include_discarded=True).values() for i in g['members']}
     records = {Path(r['path']): r for r in org.catalog.values() if r.get('media_type') == 'video'}
     clips = {}
@@ -107,7 +111,7 @@ def collect(org):
         library = {}
     for item in library.values():
         path = item['path']
-        add(path,item['name'],'Library',path.parent,records.get(path,{}).get('origins',[]),
+        add(path,item['name'],'Library',path.parent,item.get('origins') or records.get(path,{}).get('origins',[]),
             item['digest'],'Library original')
     return clips, notice
 
@@ -115,7 +119,8 @@ def collect(org):
 def fingerprint(tool, path):
     # Keep a steady time base across re-encodes. Bound memory even for long videos.
     seconds = video_matches.duration(tool, path)
-    args = ['-i',str(path),'-map','0:V:0','-an','-sn','-vf','fps=2,scale=32:24:flags=area',
+    step = max(.5, math.ceil(seconds/900)/2)
+    args = ['-i',str(path),'-map','0:V:0','-an','-sn','-vf',f'fps=1/{step},scale=32:24:flags=area',
             '-frames:v','1800','-pix_fmt','gray','-f','rawvideo','pipe:1']
     raw, log = video_matches.decode(tool, path, *args)
     stream = next((s for s in log.splitlines() if 'Video:' in s and 'attached pic' not in s), '')
@@ -126,17 +131,20 @@ def fingerprint(tool, path):
     frames = np.frombuffer(raw, np.uint8).reshape(-1,24,32).astype(np.float32)
     small = frames.reshape(-1,12,2,16,2).mean(axis=(2,4))
     sharp = float(np.median(np.abs(np.diff(frames,axis=2)).mean(axis=(1,2))))
-    return dict(seconds=seconds,width=int(dims[1]),height=int(dims[2]),fps=float(fps[1]) if fps else 0,
+    if len(frames)*step < seconds*.9:
+        raise ValueError('Incomplete video samples.')
+    return dict(seconds=seconds,step=step,width=int(dims[1]),height=int(dims[2]),fps=float(fps[1]) if fps else 0,
                 audio='Audio:' in log,detail=round(sharp,2),kbps=round(path.stat().st_size*8/seconds/1000)),small.astype(np.uint8)
 
 
-def alignment(a, b):
+def alignment(a, b, step_a, step_b):
     """Compare the sequence along plausible time offsets, with a minimum shared duration."""
-    n,m = len(a),len(b)
+    interval = max(step_a,step_b)
+    n,m = int(len(a)*step_a/interval),int(len(b)*step_b/interval)
     shortest = min(n,m)
     if shortest<4:
         return None
-    margin = min(60, max(3,round(shortest*.2)))
+    margin = min(math.ceil(30/interval), max(3,abs(n-m),round(shortest*.2)))
     offsets = np.arange(-margin,margin+1)
     start = np.maximum(0,-offsets)
     length = np.minimum(n-start,m-start-offsets)
@@ -147,6 +155,8 @@ def alignment(a, b):
     sample = np.linspace(0,1,min(shortest,24))
     ia = start[:,None]+np.rint((length[:,None]-1)*sample).astype(int)
     ib = ia+offsets[:,None]
+    ia = np.rint(ia*interval/step_a).astype(int)
+    ib = np.rint(ib*interval/step_b).astype(int)
     x,y = a[ia].astype(np.float32),b[ib].astype(np.float32)
     delta = np.abs(x-y).mean(axis=(2,3))
     # Reject blank frames and unrelated static slates even if their average color matches.
@@ -156,8 +166,8 @@ def alignment(a, b):
     best = int(np.argmax(scores))
     if agreement[best]<.78 or scores[best]<.68 or x[best].std(axis=0).mean()<2:
         return None
-    return dict(offset=float(offsets[best])/2,agreement=round(float(agreement[best])*100),
-                samples=len(sample), compared_seconds=float(length[best])/2)
+    return dict(offset=float(offsets[best])*interval,agreement=round(float(agreement[best])*100),
+                samples=len(sample), compared_seconds=float(length[best])*interval)
 
 
 def compare(left,right):
@@ -168,7 +178,7 @@ def compare(left,right):
         return
     if abs(math.log(a['width']*b['height']/(a['height']*b['width'])))>.1:
         return
-    match = alignment(left['frames'],right['frames'])
+    match = alignment(left['frames'],right['frames'],a['step'],b['step'])
     if not match:
         return
     def quality(q):
@@ -223,7 +233,7 @@ class VideoReview:
                 raise ValueError('A duplicate scan is still running in another collection.')
             if not self.running:
                 clips,notice = collect(org)
-                if self.job!=body['job'] or {i:r['stamp'] for i,r in clips.items()}!={i:r['stamp'] for i,r in self.clips.items()}:
+                if self.job!=body['job'] or self.scope!=body['scope'] or {i:r['stamp'] for i,r in clips.items()}!={i:r['stamp'] for i,r in self.clips.items()}:
                     self.pairs.clear()
                     self.progress = {}
                 else:
@@ -264,11 +274,15 @@ class VideoReview:
         digest=sha256(path,self.cancel)
         if clip['expected'] and digest!=clip['expected']:
             raise ValueError('Video content changed.')
+        if stat_key(path)!=clip['stamp']:
+            raise ValueError('Video changed during hashing.')
         clip['sha']=digest
         row=db.execute('SELECT quality,frames FROM video_analysis WHERE sha=? AND rule=?',(digest,RULE)).fetchone()
         if row:
             quality,frames=json.loads(row[0]),np.frombuffer(row[1],np.uint8).reshape(-1,12,16)
         else:
+            if not tool:
+                raise ValueError('Video decoder is unavailable.')
             quality,frames=fingerprint(tool,path)
             if stat_key(path)!=clip['stamp']:
                 raise ValueError('Video changed during analysis.')
@@ -282,11 +296,17 @@ class VideoReview:
             with self.org.engine.db() as db:
                 decided={r[0] for r in db.execute("""SELECT c.pair FROM video_choices c LEFT JOIN moves m ON c.move=m.id
                     WHERE c.scope=? AND (c.move IS NULL OR m.state='moved')""",(self.scope,))}
-                tool=self.helpers()['local_video_tool'](self.org.engine.state_dir/'video-tools')
+                try:
+                    tool=self.helpers()['local_video_tool'](self.org.engine.state_dir/'video-tools')
+                except (OSError,RuntimeError,ValueError,subprocess.SubprocessError):
+                    tool=None
+                    self.progress['error']='Video decoding unavailable. Checking exact files and cached comparisons only.'
                 previous=[]
                 for clip in self.clips.values():
                     if self.cancel.is_set():
                         break
+                    clip.pop('sha',None)
+                    clip.pop('quality',None)
                     try:
                         self.analyze(db,clip,tool)
                     except (OSError,ValueError,subprocess.SubprocessError):
@@ -303,6 +323,8 @@ class VideoReview:
                                         self.pairs[key]=dict(key=key,ids=[other['id'],clip['id']],**match)
                         previous.append(clip)
                     self.progress['done']+=1
+        except InterruptedError:
+            self.progress['error']='Scan stopped.'
         except Exception as error:
             self.progress['error']=str(error)
         finally:

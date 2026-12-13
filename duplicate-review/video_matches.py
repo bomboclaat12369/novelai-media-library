@@ -695,6 +695,7 @@ def library_videos(org):
         if not path.resolve().is_relative_to(root/'media') or not path.is_file() or linked(path):
             continue
         out['library:'+item['id']] = dict(path=path, digest=item['sha256'],
+            origins=(item.get('source') or {}).get('origins',[]),
             name=item.get('original_name') or path.name, assigned=item['id'] in assigned,
             seconds=(item.get('video_match_frame') or {}).get('seconds'))
     return out

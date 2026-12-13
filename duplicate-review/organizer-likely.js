@@ -420,6 +420,7 @@ async function openLikelyGroups(breadth='started',at){
       if(!strip.isConnected)return;
       const photo=loaded.images.find(p=>p.id===id);
       if(!photo){toast('This Set photo is no longer available.');return}
+      for(const item of loaded.images)item.savedMember=savedIds.has(item.id);
       preview(photo,loaded.images,'',target,setName,true);
      }));
      const pending=!savedIds.has(id);
@@ -886,6 +887,7 @@ async function openLikelyGroups(breadth='started',at){
    for(const saved of choices.values())for(const id of left.consumed){
     saved.selected?.delete(id);saved.discards?.delete(id);
     if(saved.reference===id)saved.reference='';
+    if(saved.destinationAnchor===id)delete saved.destinationAnchor;
    }
    choices.delete(groupKey);
    if(left.key){
@@ -893,11 +895,11 @@ async function openLikelyGroups(breadth='started',at){
     choices.set(left.key,state);
    }
    queueChanged=true;
-   const bodyTop=body.scrollTop,sideTop=matchWorkspace.right.querySelector('.match-related-list')?.scrollTop;
+   const bodyTop=body.scrollTop,sidePosition=sideControls?.position();
    await load(left.offset??index);
    if(left.key){
     body.scrollTop=bodyTop;
-    if(sideTop)sideControls?.restoreScroll(sideTop);
+    if(sidePosition)sideControls?.restoreScroll(sidePosition);
    }
   }};
   updateSelection();

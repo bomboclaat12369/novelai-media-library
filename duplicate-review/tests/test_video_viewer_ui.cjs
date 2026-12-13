@@ -26,8 +26,10 @@ const {chromium}=require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/playwr
   await dialog.locator('.clips-list button').first().click();
   await page.waitForFunction(()=>document.querySelector('#collectionVideos video')?.currentTime>0);
   await dialog.getByText('Check duplicates',{exact:true}).click();
+  await dialog.locator('progress').waitFor();
   await dialog.getByText('Duplicates (3)',{exact:true}).waitFor();
   await dialog.getByText('Identical files',{exact:true}).first().click();
+  assert(await dialog.locator('progress').isHidden());
   assert.equal(await dialog.locator('video').count(),2);
   await dialog.getByText('Play aligned',{exact:true}).click();
   await page.waitForFunction(()=>Array.from(document.querySelectorAll('#collectionVideos video')).every(v=>v.currentTime>0));
@@ -54,6 +56,7 @@ const {chromium}=require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/playwr
   await panel.getByRole('button',{name:/^Group \(/}).click();
   await panel.locator('.likely-suggestions .likely-enlarge').first().click();
   const id=await active();
+  await page.waitForFunction(()=>document.querySelector('#largeImage').naturalWidth>0);
   const checked=await page.evaluate(()=>[...groupViewer().state.selected]);
   await viewer.locator('#viewerStar').click();await idle();
   assert((await page.evaluate(()=>data.up_next)).includes(id));
@@ -75,6 +78,9 @@ const {chromium}=require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/playwr
   assert.deepEqual(await page.evaluate(()=>[...selection]),basket);
   await viewer.locator('#viewerClose').click();await idle();
   assert(!await panel.getByText('Refresh groups',{exact:true}).count());
+  await panel.getByRole('button',{name:'Undo last review',exact:true}).click();await idle();
+  assert.equal(await page.evaluate(()=>data.discarded_count),0);
+  assert.deepEqual(await page.evaluate(()=>[...selection]),basket);
   assert.deepEqual(errors,[]);
   console.log('Verified playback, manual quarantine and Undo, individual queue, Up next, Add to Set and Discard with a separate saved basket.');
  }finally{if(browser)await browser.close();server.kill()}

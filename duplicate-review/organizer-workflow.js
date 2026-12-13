@@ -375,6 +375,10 @@ async function editIndividualImports(owner='',ids=[...selection],queue=mutate){
    // page, viewer and Back history; the queue button is explicit navigation.
    grid.scrollTop=gridScroll;nav.scrollTop=navScroll;scheduleSession();
    toast(ids.length+' images saved in the import queue.');
+  }catch(error){
+   let message=dialog.querySelector('[role=alert]');
+   if(!message){message=el('p');message.setAttribute('role','alert');dialog.append(message)}
+   message.textContent=error.message;
   }finally{save.disabled=false}
  }),'primary');save.id='saveIndividualImports';dialog.append(save,button('Cancel',()=>dialog.close()));dialog.showModal();
 }

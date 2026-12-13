@@ -58,7 +58,23 @@ async function openManualBrowser(compare=null,historyFirst=false){
   try{const response=await api('manual-search',{job:data.job,character_id:owner,source:scope.value,kind:kind.value,match_origin:origin.value,query:query.value,category:category.value,placement:placement.value,offset,...(compare&&scanOnly?{duplicate_source:sourceId}:{})});if(seq!==serial||!dialog.open)return;
    if(response.choose_character){grid.replaceChildren();status.textContent='Choose the girl to search.';for(const c of response.choose_character)grid.append(button(c.name,()=>{owner=c.id;load(true);}));return;}
    result=response;owner=result.character_id||owner;const old=category.value;category.replaceChildren(option('','All categories'),option('__none','Uncategorized'),...result.categories.map(c=>option(c.id,c.name)));category.value=old||'';status.textContent=result.total+' results'+(scanOnly?' from the saved duplicate scan. No new scan was run; search all images if needed.':'');grid.replaceChildren();
-   for(const row of result.rows){const card=el('article');card.className='card';card.append(el('strong',row.name),el('small',row.placement));if(row.cover){const img=el('img');img.src=scope.value==='library'?libraryImageURL(owner,row.cover):imageURL(row.cover,600);img.loading='lazy';img.alt=row.name;img.style.cssText='height:210px;width:100%;object-fit:contain';img.onclick=()=>zoom(scope.value==='library'?libraryImageURL(owner,row.cover,true):'/api/organizer/original?id='+encodeURIComponent(row.cover)+'&token='+TOKEN,row.name);card.append(img);}card.append(button(compare?'Compare':kind.value==='sets'?'Use this Set':'Add to selection',()=>act(row)));grid.append(card);}
+   for(const row of result.rows){
+    const card=el('article');card.className='card';card.append(el('strong',row.name),el('small',row.placement));
+    if(row.cover){
+     const img=el('img'),library=scope.value==='library';
+     img.src=library?libraryImageURL(owner,row.cover):imageURL(row.cover,600);
+     img.loading='lazy';img.alt=row.name;img.style.cssText='height:210px;width:100%;object-fit:contain';
+     img.onclick=()=>task(async()=>{
+      if(library)return zoom(libraryImageURL(owner,row.cover,true),row.name);
+      const page=await api('selection-images',{job:data.job,scope:data.scope,ids:[row.cover]});
+      if(!page.images.length){status.textContent='This photo is unavailable.';return}
+      images.set(row.cover,page.images[0]);showViewer(row.cover,false,[row.cover]);
+     });
+     card.append(img);
+    }
+    card.append(button(compare?'Compare':kind.value==='sets'?'Use this Set':'Add to selection',()=>act(row)));
+    grid.append(card);
+   }
    pages.replaceChildren();for(const [label,delta] of [['Previous',-60],['Next',60]]){const b=button(label,()=>{offset+=delta;load();});b.disabled=offset+delta<0||offset+delta>=result.total;pages.append(b);}
   }catch(e){status.textContent=e.message;}finally{if(seq===serial)run.disabled=false;}
  }

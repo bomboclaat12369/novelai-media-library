@@ -67,7 +67,15 @@ async function openSplitReview(start='',afterChange=null){
    const photos=el('div',undefined,'match-grid');photos.style.gridTemplateColumns='repeat(auto-fill,minmax(100px,1fr))';
    for(const photo of side.photos){
     const im=el('img');im.src=imageURL(photo.id,400);im.alt=photo.name;im.loading='lazy';im.style.cssText='width:100%;height:130px;object-fit:contain';
-    const zoom=button('',()=>{for(const i of side.photos)images.set(i.id,i);viewerIds=side.photos.map(i=>i.id);viewerAt=viewerIds.indexOf(photo.id);drawViewer();$('viewer').showModal()});
+    const zoom=button('',()=>{
+     const revision=data.state.revision;
+     $('viewer').addEventListener('close',async()=>{
+      if(!dialog.isConnected||data.state.revision===revision)return;
+      const top=dialog.scrollTop;dirty=true;await render();dialog.scrollTop=top;
+     },{once:true});
+     for(const i of side.photos)images.set(i.id,i);
+     showViewer(photo.id,false,side.photos.map(i=>i.id));
+    });
     zoom.title=photo.name;zoom.append(im);photos.append(zoom);
    }
    area.append(photos);

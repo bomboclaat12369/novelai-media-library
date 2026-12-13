@@ -14,6 +14,7 @@ document.head.append(el('style',`
  .clips-bar .clips-close{margin-left:auto}
  .clips-status{padding:9px 16px;color:var(--muted);font-size:13px;overflow-wrap:anywhere}
  .clips-status:empty{display:none}
+ #collectionVideos progress{width:calc(100% - 32px);margin:0 16px 10px;accent-color:var(--accent);height:9px;flex:none}
  .clips-body{display:flex;min-height:0;flex:1}
  .clips-list{overflow:auto;flex:0 0 clamp(235px,23vw,380px);padding:8px;border-right:1px solid var(--line)}
  .clips-list button{display:block;width:100%;text-align:left;overflow-wrap:anywhere;white-space:normal;background:transparent;border-color:transparent;margin:2px 0;padding:10px}
@@ -52,7 +53,8 @@ async function openCollectionVideos(initial='',parent=null){
  const undo=button('Undo quarantine',()=>request('clip-decision',{undo:state.undo}));
  const close=button('Close',()=>dialog.close(),'small quiet clips-close');
  bar.append(el('h2','Videos'),all,pairs,source,search,scan,stop,undo,close);
- body.append(list,stage);dialog.append(bar,status,body);document.body.append(dialog);
+ const progress=el('progress');progress.setAttribute('aria-label','Video progress');
+ body.append(list,stage);dialog.append(bar,status,progress,body);document.body.append(dialog);
  let state={videos:[],pairs:[]},review=false,at=0,rows=[],timer,working=false,byId=new Map(),drawn=0;
  const release=()=>stage.querySelectorAll('video').forEach(v=>{v.pause();v.removeAttribute('src');v.load()});
  dialog.onclose=()=>{clearTimeout(timer);release();dialog.remove()};
@@ -155,6 +157,11 @@ async function openCollectionVideos(initial='',parent=null){
   if(working||!dialog.open)return;
   working=true;clearTimeout(timer);
   const writing=route==='clip-decision';
+  if(route!=='clip-status'){
+   progress.hidden=false;progress.removeAttribute('value');
+   status.textContent=writing?(params.undo?'Restoring video…':'Verifying both originals…'):
+    route==='clip-scan'?'Starting duplicate check…':'Loading videos…';
+  }
   if(writing){release();body.inert=true;undo.disabled=true}
   try{
    const result=await api(route,{...context,...params});
@@ -162,11 +169,12 @@ async function openCollectionVideos(initial='',parent=null){
    state={...state,...result};
    if(state.running){
     const p=state.progress;
+    progress.max=Math.max(1,p.total);progress.value=p.done;
     status.textContent='Checking '+p.done+' of '+p.total+' videos · '+state.pairs.length+' possible pairs';
     timer=setTimeout(()=>request('clip-status'),750);
    }else{
     const p=state.progress||{};
-    status.textContent=[state.notice,p.error,p.failed?p.failed+' clips unavailable for visual comparison.':'',state.undo?'Can undo · '+state.undo_name:''].filter(Boolean).join(' ');
+    status.textContent=[state.notice,p.error,p.total!=null?'Checked '+p.done+' of '+p.total+' videos.':'',p.failed?p.failed+' clips unavailable for visual comparison.':'',state.undo?'Can undo · '+state.undo_name:''].filter(Boolean).join(' ');
     if(route==='clip-status'||route==='clip-scan'){
      const refreshed=await api('clip-list',context);state={...state,...refreshed};review=true;at=0;
     }
@@ -177,7 +185,7 @@ async function openCollectionVideos(initial='',parent=null){
   }catch(error){
    status.textContent=error.message;status.append(button('Refresh',()=>request('clip-list')));
    if(writing)show();
-  }finally{body.inert=false;working=false}
+  }finally{progress.hidden=!state.running;body.inert=false;working=false}
  }
  search.oninput=source.onchange=()=>{at=0;render()};
  await request('clip-list');

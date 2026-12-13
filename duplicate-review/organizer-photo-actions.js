@@ -13,9 +13,10 @@ function photoActions(host, current, completed, existing={}) {
   star.textContent=pinned?'★ Up next':'☆ Up next';star.setAttribute('aria-pressed',String(!!pinned));
   const queued=data?.individuals?.find(item=>item.id===id);
   queue.textContent=queued?'Edit queued image…':'Individual / Main…';
-  queue.disabled=star.disabled||!!photo?.reference||!!photo?.in_review||!!photo?.in_purgatory;
-  add.disabled=star.disabled||!!photo?.reference||!!photo?.protectedMember||!!photo?.unavailable_reason;
-  discard.disabled=disabled||!!photo?.reference||!!photo?.protectedMember;
+  const held=data?.sets.some(g=>(g.under_review||g.in_purgatory)&&g.members?.includes(id));
+  queue.disabled=star.disabled||!!photo?.reference||!!photo?.in_review||!!photo?.in_purgatory||held;
+  add.disabled=star.disabled||!!photo?.reference||!!photo?.savedMember||!!photo?.unavailable_reason||photo?.eligible===false;
+  discard.disabled=disabled||!!photo?.reference||!!photo?.savedMember;
   discard.textContent=photo?.discarded?'Restore':'Discard';
   if(status.dataset.photo!==id){status.textContent='';status.dataset.photo=id||''}
  }
@@ -24,7 +25,8 @@ function photoActions(host, current, completed, existing={}) {
    const photo=current(), id=photo?.id;
    if(!id)return;
    const group=existing.star&&groupViewer();
-   const request={scope:data.scope,viewer_photo:id,viewer_session:group?.session,viewer_key:group?.key};
+   const request={scope:data.scope,viewer_photo:id,viewer_session:group?.session,viewer_key:group?.key,
+    viewer_checks:group?[...group.state.selected]:undefined};
    const job=data.job,revision=data.state.revision;
    async function commit(kind,params){
     if(current()?.id!==id||job!==data.job||data.scope!==request.scope||data.state.revision!==revision)
@@ -32,6 +34,7 @@ function photoActions(host, current, completed, existing={}) {
     const result=await mutate(kind,{...params,...request});
     if(!result)return;
     if(kind==='discard'||kind==='restore_discard')photo.discarded=kind==='discard';
+    if(group&&['save','queue_individuals'].includes(kind))photo.unavailable_reason='Already saved';
     if(group)await group.changed(result);
     await completed(photo,kind,result);
     update();
@@ -86,14 +89,10 @@ dialog.viewer-set-picker[open]{width:min(430px,94vw);height:auto;padding:20px;di
 #viewer>.row{flex-wrap:wrap;padding-bottom:2px}
 #viewer>.row button{font-size:12px;padding:6px 9px}
 #viewer .viewer-photo-actions{order:1}
-#viewer>small:last-child{order:2}
+#viewer>small.muted:not([role=status]){order:2}
 `);
 document.head.append(photoActionStyle);
-const viewerPhoto=()=>{
- const photo=images.get(viewerIds[viewerAt]);
- if(photo)photo.protectedMember=!!groupViewer()&&$('viewer').dataset.memberPreview==='1';
- return photo;
-};
+const viewerPhoto=()=>images.get(viewerIds[viewerAt]);
 let viewerDirty=false;
 const updatePhotoActions=photoActions($('viewer'),viewerPhoto,async(photo,kind)=>{
  if(kind!=='pin'||currentKind==='up_next')viewerDirty=true;
@@ -106,7 +105,7 @@ const beforePhotoDraw=drawViewer;
 drawViewer=function(){beforePhotoDraw();updatePhotoActions()};
 $('viewer').addEventListener('close',async()=>{
  if(!viewerDirty)return;
- if(matchWorkspace.active){queueMicrotask(()=>{viewerDirty=false});return}
+ if(matchWorkspace.active){viewerDirty=false;return}
  viewerDirty=false;
  if(!view||!currentId)return;
  const saved=captureSession();
