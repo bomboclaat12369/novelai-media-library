@@ -53,7 +53,7 @@ async function openCollectionVideos(initial='',parent=null){
  const undo=button('Undo quarantine',()=>request('clip-decision',{undo:state.undo}));
  const close=button('Close',()=>dialog.close(),'small quiet clips-close');
  bar.append(el('h2','Videos'),all,pairs,source,search,scan,stop,undo,close);
- const progress=el('progress');progress.setAttribute('aria-label','Video progress');
+ const progress=el('progress');progress.dataset.job='videos';progress.setAttribute('aria-label','Video progress');
  body.append(list,stage);dialog.append(bar,status,progress,body);document.body.append(dialog);
  let state={videos:[],pairs:[]},review=false,at=0,rows=[],timer,working=false,byId=new Map(),drawn=0;
  const release=()=>stage.querySelectorAll('video').forEach(v=>{v.pause();v.removeAttribute('src');v.load()});
