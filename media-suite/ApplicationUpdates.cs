@@ -290,7 +290,7 @@ internal sealed class ApplicationUpdates
                 var gameTask = !gameReady ? Task.CompletedTask : Report(Game, async ct => {
                     using var bounded = CancellationTokenSource.CreateLinkedTokenSource(ct);
                     bounded.CancelAfter(TimeSpan.FromSeconds(20));
-                    return await game.Apply(folder,bounded.Token);
+                    return await game.Apply(folder,bounded.Token,fromTab);
                 });
                 await Task.WhenAll(benchTask,gameTask);
             }

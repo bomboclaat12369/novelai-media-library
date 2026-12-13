@@ -142,7 +142,7 @@ internal sealed class GameUpdates
         return r != null && r != Read(state, "active");
     }
 
-    internal async Task<string> Apply(string folder, CancellationToken token)
+    internal async Task<string> Apply(string folder, CancellationToken token, bool fromTab)
     {
         if (!await gate.WaitAsync(0,token)) return null;
         try
@@ -151,7 +151,16 @@ internal sealed class GameUpdates
             var r = Read(state, "staged");
             if (r == null || r == Read(state, "active")) return null;
             int exit = await run(Command(state, folder, r, "Apply"), token);
-            if (exit == 75) return "Waiting for the game to finish";
+            // During an in-tab update the host holds new proxy requests until Apply returns.
+            // The last one-second poll can still be inside After Hours' three-second idle window.
+            if (exit == 75 && fromTab)
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(3500), token);
+                // Retry only the same verified adapter. The game still owns the idle test and backup.
+                if (Read(state, "staged") != r || Read(state, "active") == r) return null;
+                exit = await run(Command(state, folder, r, "Apply"), token);
+            }
+            if (exit == 75) return "After Hours is busy. Pause the night or close a separate game window, then try again.";
             if (exit != 0) throw new IOException("Game activation deferred.");
             Save(Path.Combine(state, "active.json"), JsonSerializer.SerializeToUtf8Bytes(r));
             return "Installed · " + r.version;

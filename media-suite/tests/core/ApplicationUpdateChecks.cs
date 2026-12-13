@@ -65,11 +65,13 @@ internal sealed class ApplicationUpdateChecks : HttpMessageHandler
         using var http=new HttpClient(mock);
         var calls=new List<string>();
         bool inUse=true, gameBusy=true;
+        var settling = new System.Diagnostics.Stopwatch();
         var game=new GameUpdates(root,http,(info,_)=>{
             string phase=info.ArgumentList[info.ArgumentList.IndexOf("-Phase")+1];
             calls.Add(phase);
             if (!info.ArgumentList.Contains(settings.GameFolder) || !info.CreateNoWindow) throw new Exception("Lost game installation context.");
-            return Task.FromResult(phase=="Apply" && gameBusy ? 75 : 0);
+            if (phase=="Apply" && !gameBusy && !settling.IsRunning) settling.Start();
+            return Task.FromResult(phase=="Apply" && (gameBusy || settling.ElapsedMilliseconds<3000) ? 75 : 0);
         });
         var services=new Services(settings,root,mock, info=>throw new Exception("Running services should be reused."));
         var apps=new ApplicationUpdates(settings,services,http,game,()=>Task.FromResult("Host is current"),async action=>{
@@ -96,8 +98,12 @@ internal sealed class ApplicationUpdateChecks : HttpMessageHandler
         await apps.ApplyFromTab();
         if (mock.installed || !game.Pending(settings.GameFolder) || !Report().Contains("Workbench is idle"))
             throw new Exception("Busy releases were not deferred.");
+        if (calls.Count(c=>c=="Apply")!=2 || !Report().Contains("After Hours is busy"))
+            throw new Exception("An active game must stay deferred after one retry.");
         mock.busy=false; gameBusy=false;
         await apps.ApplyFromTab();
+        if (calls.Count(c=>c=="Apply")!=4 || settling.ElapsedMilliseconds<3000 || !apps.Applied(plan).game)
+            throw new Exception("The last game poll blocked the in-tab update or the frame was not marked for reload.");
         var launch=new GameUpdates(root,http).LaunchCommand(settings.GameFolder,root);
         if (!mock.installed || mock.installs!=1 || launch==null || !launch.ArgumentList.Contains("Launch")
             || !launch.ArgumentList.Contains(root) || game.Pending(settings.GameFolder))
