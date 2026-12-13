@@ -1,11 +1,9 @@
 {
   "schema": 1,
-  "id": "library-main-shortlists-2.9.63-parts",
+  "id": "workbench-video-review-viewer-2.0.137",
   "components": [
-    "standalone",
-    "runtime",
     "workbench"
   ],
   "publish": true,
-  "workbench_notes": "Adds progress while checking or recovering missing originals. Includes the updated companion for Set shortlists, switching Main photos in Battles and the Favorite position profile field."
+  "workbench_notes": "Open Videos to play collection clips and downloads. Check duplicates compares footage across encodes and small trims. Every pair needs your decision, including exact copies. Quarantine has Undo. Full-screen photo actions work on the open photo across Organizer and Auto-match. Added progress bars for longer tasks including matching, imports, video checks and storage."
 }
