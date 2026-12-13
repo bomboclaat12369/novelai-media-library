@@ -3568,6 +3568,7 @@ class LibraryStore:
         self.lock = threading.RLock()
         self.revision = uuid.uuid4().hex
         self.last_import_debug: dict[str, Any] = {}
+        self._thumbnail_revisions = {}
         self._thumbnail_queue = queue.Queue()
         self._thumbnail_worker = None
         self._preview_lock = threading.Lock()
@@ -4152,7 +4153,7 @@ class LibraryStore:
                     changed = True
         return changed
 
-    def save(self, media_ids=None) -> None:
+    def save(self, media_ids=None, *, thumbnail_id=None) -> None:
         with self.lock:
             started=time.perf_counter()
             positions=getattr(self,'_saved_positions',{})
@@ -4188,6 +4189,14 @@ class LibraryStore:
                 self._saved_data=copy.deepcopy(self.data)
                 self._saved_positions={m['id']:i for i,m in enumerate(self.data['media'])}
             self._media_lookup=None
+            # A bulk edit may span background previews of unrelated photos.
+            # Any other commit breaks the chain, including a real edit in another tab.
+            if thumbnail_id is None:
+                self._thumbnail_revisions.clear()
+            else:
+                self._thumbnail_revisions[self.revision] = thumbnail_id
+                if len(self._thumbnail_revisions) > 256:
+                    del self._thumbnail_revisions[next(iter(self._thumbnail_revisions))]
             self.revision = uuid.uuid4().hex
             self._tracking_queue=[]
             try:
@@ -4302,8 +4311,14 @@ class LibraryStore:
                     or not all(isinstance(i,str) and i for i in ids)
                     or field not in ('main','favorite','needs_replacement','category') or type(value) is not bool):
                 raise ValueError('Choose images and an action.')
-            if body.get('revision') != self.revision:
-                raise ValueError('The Library changed. Refresh and review the selection again.')
+            previews = set()
+            revision = body.get('revision')
+            if revision != self.revision:
+                prior = list(self._thumbnail_revisions)
+                if revision in prior:
+                    previews = {self._thumbnail_revisions[key] for key in prior[prior.index(revision):]}
+                if not previews or previews.intersection(ids):
+                    raise ValueError('The Library changed. Refresh and review the selection again.')
             if field == 'category':
                 category = body.get('category')
                 if not isinstance(category,str) or self._validate_categories(owner,[category],'image')!=[category]:
@@ -4334,7 +4349,7 @@ class LibraryStore:
                                      label='Edit '+str(len(plan))+' images · '+field.replace('_',' ')))
             result = {'changed':len(plan)}
             if body.get('partial'):
-                changed = {change['id'] for change in plan}
+                changed = previews | {change['id'] for change in plan}
                 groups = [g for g in self.data['sets'] if changed.intersection(g.get('media_ids', []))]
                 result.update(self._library_patch(body['revision'], groups, changed))
             return result
@@ -7593,7 +7608,10 @@ class LibraryStore:
                         item["file_bytes"] = original.stat().st_size
                     except Exception:
                         pass
-                    self.save()
+                    if self.media_item(media_id) is item:
+                        self.save(media_ids=[media_id], thumbnail_id=media_id)
+                    else:
+                        self.save()
             except Exception:
                 # A bad image or failed thumbnail save must not stop the remaining queue.
                 try:

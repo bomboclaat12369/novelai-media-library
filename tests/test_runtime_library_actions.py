@@ -116,6 +116,26 @@ class LibraryActionsTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.store.set_operation(op)
 
+    def test_unrelated_background_thumbnails_do_not_cancel_bulk_edits(self):
+        a,b,c = map(self.import_image,range(3))
+        self.store._thumbnail_queue.join()
+        op = dict(character_id=self.character['id'],ids=[a['id']],revision=self.store.revision,
+                  field='favorite',value=True,partial=True)
+        for item in (b,c):
+            item['width'] = 1280
+            self.store.save(media_ids=[item['id']],thumbnail_id=item['id'])
+        with self.assertRaises(ValueError):
+            self.store.edit_images(dict(op,ids=[b['id']]))
+        patch = self.store.edit_images(op)
+        self.assertEqual(patch['previous_revision'],op['revision'])
+        self.assertEqual({m['id'] for m in patch['media']},{a['id'],b['id'],c['id']})
+        self.assertEqual(patch['changed'],1)
+        with self.assertRaises(ValueError):
+            self.store.edit_images(op)
+        reopened = type(self.store)(self.store.root)
+        self.assertTrue(reopened.media_item(a['id'])['favorite'])
+        self.assertEqual(reopened.media_item(b['id'])['width'],1280)
+
     def test_bulk_changes_are_atomic_and_undoable(self):
         a, b = map(self.import_image, range(2))
         self.group('First', a, b)
