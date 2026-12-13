@@ -1,4 +1,11 @@
 /* Illustrated lounge. Collection/card styling stays with the approved renderer. */
+.boss-notice,.scene-keepsake{border:1px solid #8f7850;border-radius:12px;background:#2b291f;color:#efd39c;padding:14px 18px;margin:14px 0}
+.boss-notice{display:grid;gap:4px}.boss-notice strong,.scene-keepsake h3{font:normal 21px Georgia,serif}
+.boss-notice span,.scene-keepsake p{font-size:14px;line-height:1.5;color:#eee5d7}
+.scene-keepsake{display:flex;gap:16px;align-items:center;flex-wrap:wrap}
+.scene-keepsake>div:nth-child(2){flex:1 1 180px}.scene-keepsake h3,.scene-keepsake p{margin:3px 0}
+.bookmark-mark{display:grid;place-items:center;width:44px;height:66px;padding-bottom:10px;background:#635d4e;color:#f4ecdc;clip-path:polygon(0 0,100% 0,100% 100%,50% 80%,0 100%);font:22px Georgia,serif}
+.earned .bookmark-mark{background:linear-gradient(115deg,#b68d4e,#f5dfa8,#c79f60);color:#302619}
 .illustrated-layout .nav .main-links,.illustrated-layout .nav .more-links{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
 .illustrated-layout .nav .main-links button{font-size:15px;padding:10px 18px}
 .illustrated-layout .nav .more-links{border-left:1px solid var(--line);margin-left:10px;padding-left:12px}

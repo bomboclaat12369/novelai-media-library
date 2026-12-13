@@ -45,7 +45,7 @@ function teamHeader(){
 }
 function initManagementUI(){
  const baseSaves=saves;saves=()=>baseSaves()+writingPanel();
- const baseCollection=collection;collection=()=>baseCollection()+earnedClipsPanel(filter.owner??save.collection_target);
+ const baseCollection=collection;collection=()=>baseCollection()+storyKeepsake()+earnedClipsPanel(filter.owner??save.collection_target);
  navigation.splice(3,0,['phone','◷','Phone'],['studio','◈','Studio'],['resort','☼','Resort']);navigation.push(['saves','↺','Saves & catalog']);
  const oldPacks=packs;packs=()=>(save.pack_vouchers?`<section class="panel voucher"><div><h3>Earned pack rewards</h3><p>${save.pack_vouchers} Standard ${save.pack_vouchers===1?'voucher':'vouchers'} available · one free Standard pack each.</p></div><button data-action="voucher" ${dis(save.phase!=='prepare'||!save.pack_vouchers)}>Redeem a voucher</button></section>`:'')+oldPacks()+(morePacks?voucherHistory():'');
  const oldTeam=team;team=()=>oldTeam()+development();
@@ -54,13 +54,13 @@ function head(kicker,title,text){return `<div class="pagehead"><div><div class="
 function meetingCaption(meeting,activity,worker){
  const text=meeting?meeting.text:activity?activity.label+' · '+activity.status:worker?'Following your prepared assignment.':'Assign a team member or schedule a reservation.';
  const progress=meeting?.progress;
- return `<p class="meeting-text">${esc(text)}</p>${meeting?`<div class="meeting-meta"><span>${esc(meeting.phase)}</span>${progress!==null?`<span>${meeting.remaining}s remaining</span>`:''}</div>${progress!==null?`<div class="progress-track" role="progressbar" aria-label="Meeting progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progress}"><div class="progress-fill" style="width:${progress}%"></div></div>`:''}${meeting.timeline?.length?`<div class="booking-heading">Booking ${meeting.booking_number} · ${meeting.finish_count} finish${meeting.finish_count===1?'':'es'} so far</div>${bookingTimeline(meeting.timeline)}`:''}${bookingHistory(meeting)}${meeting.last?`<p class="note meeting-last">Last booking: ${esc(meeting.last.text)} · +${money(meeting.last.value)}</p>`:''}`:''}`;
+ return `${meeting?.boss?'<strong class="boss-label">♛ Boss client · Two rounds · '+money(meeting.value)+' total · '+meeting.boss.energy+' extra energy</strong>':''}<p class="meeting-text">${esc(text)}</p>${meeting?`<div class="meeting-meta"><span>${esc(meeting.phase)}</span>${progress!==null?`<span>${meeting.remaining}s remaining</span>`:''}</div>${progress!==null?`<div class="progress-track" role="progressbar" aria-label="Meeting progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progress}"><div class="progress-fill" style="width:${progress}%"></div></div>`:''}${meeting.timeline?.length?`<div class="booking-heading">Booking ${meeting.booking_number} · ${meeting.finish_count} finish${meeting.finish_count===1?'':'es'} so far</div>${bookingTimeline(meeting.timeline)}`:''}${bookingHistory(meeting)}${meeting.last?`<p class="note meeting-last">Last booking: ${esc(meeting.last.text)} · +${money(meeting.last.value)}</p>`:''}`:''}`;
 }
 function bookingTimeline(rows){
  return `<ol class="booking-timeline" aria-label="Booking stages in order">${rows.map(row=>`<li class="${row.status==='current'?'is-current':row.status==='paused'?'is-paused':'is-done'}" ${row.status==='current'?'aria-current="step"':''}><div class="booking-step-meta"><strong>${row.status==='current'?'NOW':row.status==='paused'?'PAUSED':'DONE'}</strong><span>${Math.floor(row.at/60)}:${String(Math.floor(row.at%60)).padStart(2,'0')} · ${esc(row.phase)}${row.participants?' · '+esc(row.participants):''}${row.cycle>1?` · Round ${row.cycle}`:''}</span></div><span>${esc(row.text)}</span></li>`).join('')}</ol>`;
 }
 function bookingHistory(meeting){
- return (meeting?.history||[]).map(past=>`<details class="booking-history" data-booking-history="${esc(past.id)}" ${openBookingHistory.has(past.id)?'open':''}><summary>Booking ${past.number} · ${past.duration}s · ${past.finish_count} finish${past.finish_count===1?'':'es'} · +${money(past.value)}</summary>${bookingTimeline(past.timeline)}</details>`).join('');
+ return (meeting?.history||[]).map(past=>`<details class="booking-history" data-booking-history="${esc(past.id)}" ${openBookingHistory.has(past.id)?'open':''}><summary>${past.boss?'♛ Boss client · ':''}Booking ${past.number} · ${past.duration}s · ${past.finish_count} finish${past.finish_count===1?'':'es'} · +${money(past.value)}</summary>${bookingTimeline(past.timeline)}</details>`).join('');
 }
 function contractsEndingOn(day){
  return (save.contracts||[]).filter(c=>c.end===day && c.status==='completed');
@@ -140,6 +140,7 @@ function nightReports(){
  const records=recent.map(row=>`<tr><th scope="row">${row.day}</th><td>${esc(row.demand)}</td><td>${money(row.revenue)}</td><td>${money(row.expenses)}</td><td>${money(row.profit)}</td><td>${row.served} completed · ${row.missed} missed</td></tr>`).join('');
  return header+stats+`<section class="panel night-balance"><div class="report-heading"><h2>Night ${r.day} · ${money(r.profit)} after costs</h2>${picker}</div>
   ${r.engagement?`<div class="phone-strip"><div><strong>${esc(r.engagement.title)} · ${r.engagement.met?money(r.engagement.paid)+' paid':'missed'}</strong><small>${esc(person(r.engagement.owner).name)} · ${esc(dateResult(r.engagement))}</small></div><button class="ghost small" data-screen="phone">View calendar</button></div>`:''}
+  ${bossNotice(r)}
   <div class="report-columns"><div><h3>Revenue received · ${money(r.revenue)}</h3>${nightlyRevenue(r)}<p class="note">Studio fees arrive on delivery. Resort lodging pays each night.</p></div>
   <div><h3>Operating costs · ${money(r.expenses)}</h3><dl class="night-costs">${costLines}</dl>${!r.costs?'<p class="note">This older report combines wages and upkeep in its total.</p>':''}</div></div></section>
   ${contracts.length||vouchers||unlocks?`<section class="panel report-receipts"><h2>Completed work and rewards</h2>${unlocks}${contractReceipts(r,contracts)}${vouchers}</section>`:''}
@@ -223,7 +224,7 @@ function bookingReports(report){
    const text=s.label.text.replace(/\{(worker|partner)\}/g,(_,key)=>key==='partner'||s.workers==='joining'?partner:name);
    return {text,participants,at:s.start-meeting.start,cycle:s.cycle,status:'done',phase:s.slot==='meeting.stage'?`Stage ${s.stage_index}`:s.slot.slice(8)};
   });
-  return `<h3>${esc(name)}</h3>`+bookingHistory({history:[{id:meeting.id,number:meeting.sequence,value:meeting.value,duration:Math.round(meeting.end-meeting.start),finish_count:meeting.finish_count,timeline:rows}]});
+  return `<h3>${esc(name)}</h3>`+bookingHistory({history:[{id:meeting.id,boss:meeting.boss,number:meeting.sequence,value:meeting.value,duration:Math.round(meeting.end-meeting.start),finish_count:meeting.finish_count,timeline:rows}]});
  }).join('')||'<p>No private-room bookings that night.</p>'}</section>`;
 }
 function decisionContext(decision){

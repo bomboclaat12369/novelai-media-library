@@ -41,6 +41,8 @@ def views(state, catalog):
         view = {'phase': 'Between bookings', 'text': meeting.get('waiting', 'Waiting for the next client.'),
                 'progress': None, 'timeline': rows, 'history': []}
         if rows:
+            if meeting.get('boss'):
+                view.update(boss=meeting['boss'],value=meeting['base_value'])
             view.update(phase=rows[-1]['phase'], text=rows[-1]['text'], booking_number=meeting['sequence'],
                         finish_count=meeting['finish_count'],
                         remaining=max(0, math.ceil(meeting['end'] - elapsed)),
@@ -53,6 +55,7 @@ def views(state, catalog):
             if past['owner'] != owner or past['id'] == meeting.get('id'):
                 continue
             view['history'].append({'id': past['id'], 'number': past['sequence'], 'value': past['value'],
+                'boss':past.get('boss'),
                 'duration': round(past['end'] - past['start']), 'finish_count': past['finish_count'],
                 'reason': past['completion_reason'], 'timeline': timeline(past, name, elapsed, catalog['people'])})
         serving=next((m for m in current.values() if m.get('group',{}).get('partner')==owner and not m.get('completed')),None)
@@ -133,6 +136,9 @@ def validate(state):
         raise ValueError('Duplicate completed booking.')
     pending = n['paused'] and any(d['choice'] is None and d['at'] <= n['elapsed'] < d['until'] for d in decisions.values())
     all_meetings = n['booking_history'] + list(n['meetings'].values())
+    boss_ids = {m['id'] for m in all_meetings if 'boss' in m}
+    if len(boss_ids)>1:
+        raise ValueError('Only one boss client can visit per night.')
     partner_bookings={}
     for meeting in all_meetings:
         owner = meeting['owner']
@@ -151,6 +157,15 @@ def validate(state):
         if not integer(meeting['client_funds'], high=280) or type(meeting['no_finish']) is not bool or not number(meeting['base_value'], high=10000):
             raise ValueError('Invalid client facts.')
         paid = meeting['paid_extras']
+        boss = meeting.get('boss')
+        if 'boss' in meeting:
+            if (version < 7 or not bookings.boss_roll(state,meeting['id']) or not isinstance(boss,dict)
+                    or not integer(boss.get('regular_price'),1,10000)
+                    or boss.get('bonus')!=bookings.BOSS_BONUS or boss.get('energy')!=bookings.BOSS_ENERGY
+                    or meeting['base_value'] != boss['regular_price'] + bookings.BOSS_BONUS
+                    or paid or meeting['no_finish'] or meeting['client_funds'] or meeting.get('request_candidate')
+                    or any(d.get('meeting_id')==meeting['id'] for d in decisions.values())):
+                raise ValueError('Invalid boss booking.')
         linked = [d for d in decisions.values() if d.get('meeting_id') == meeting['id'] and d.get('worker') == owner and d['choice'] == 'accept']
         if len(paid) != len(linked) or {p['id'] for p in paid} != {d['id'] for d in linked}:
             raise ValueError('Invalid booking payments.')
@@ -201,7 +216,7 @@ def validate(state):
                 raise ValueError('Invalid booking cycle.')
             if s['cycle'] > cycle:
                 prior=sum(who==client for who in clients_by_cycle.values())
-                authorization=(client=='joining' and prior==0 and two_clients) or any(
+                authorization=(boss and prior==1 and client=='original') or (client=='joining' and prior==0 and two_clients) or any(
                     p['kind']=={1:'second_round',2:'third_round'}.get(prior) and p['at']==s['start'] and p.get('client','original')==client for p in paid)
                 if segments[i-1]['slot']!='meeting.finishing' or not authorization or ('joining' in clients_by_cycle.values() and client=='original'):
                     raise ValueError('Another cycle needs its own payment.')
@@ -247,6 +262,8 @@ def validate(state):
             at = s['end']
         if at != meeting['end'] or segments[-1]['start'] != meeting['end'] or meeting.get('actual_activity_id') != actual:
             raise ValueError('Invalid booking progress.')
+        if boss and (cycle!=2 or planned_finishes!=[1,2]):
+            raise ValueError('A boss booking must include two rounds.')
         if two_clients and 'joining' not in clients_by_cycle.values(): raise ValueError('Missing second guest round.')
         if meeting.get('outcome_id') != (outcomes[-1] if outcomes else None) or not integer(meeting['finish_count'], high=6 if two_clients else 3) or meeting['finish_count'] != len(finishes):
             raise ValueError('Invalid finish history.')

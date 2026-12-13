@@ -8,7 +8,7 @@ from . import management as m
 from . import evolution, flavor, videos, wardrobe
 from . import meetings, stage_labels, bookings, engagement, story_reader
 
-VERSION = '1.11.0-local'
+VERSION = '1.12.0-local'
 REST_THRESHOLD = 34
 NIGHT_SPEEDS = (1, 2, 4, 8)
 PACK_RARITY_WEIGHTS = (55, 27, 12, 5, 1)

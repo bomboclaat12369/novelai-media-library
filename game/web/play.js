@@ -66,11 +66,19 @@ function playPhoto(owner) {
   (available?photoButton(c,side,art?.number):'')+'</div></aside>';
 }
 
+function bossNotice(shift) {
+ const active=Object.values(shift.meetings||{}).find(m=>m.boss&&!m.completed);
+ const visit=active||shift.booking_history?.find(m=>m.boss);
+ if(!visit)return '';
+ const round=active?'Round '+Math.min(2,visit.finish_count+1)+' of 2':'Two rounds complete';
+ return '<div class="boss-notice"><strong>♛ Boss client · '+esc(person(visit.owner).name)+'</strong>'+
+  '<span>'+round+' · '+money(visit.base_value)+' total</span><small>Includes '+money(visit.boss.bonus)+' bonus · '+visit.boss.energy+' extra energy used</small></div>';
+}
 function morningSummary(report) {
  const cost=boot.packs.standard.price,canShop=save.pack_vouchers||save.cash>=cost+derived.recurring;
  return '<div class="eyebrow">Night '+report.day+' complete</div><h1 class="net-result">'+(report.profit<0?'−':'+')+money(Math.abs(report.profit))+' net</h1>'+
  '<p>'+money(report.revenue)+' earned · '+money(report.expenses)+' in costs</p>'+
- '<div class="daily-balance">Cash now <strong>'+money(save.cash)+'</strong></div>'+
+ bossNotice(report)+'<div class="daily-balance">Cash now <strong>'+money(save.cash)+'</strong></div>'+
  (canShop?'<button class="primary play-next" data-screen="packs">Choose a pack →</button>':'<p>Keep '+money(derived.recurring)+' for the next night’s wages and upkeep.</p>')+
  '<div class="actions"><button class="'+(canShop?'ghost':'primary')+'" data-action="continue-planning">Plan night '+save.day+'</button>'+
  '<button class="ghost" data-action="last-report">Full report</button></div>';
@@ -86,7 +94,7 @@ function play() {
  let body;
  if(morning)body=morningSummary(report);
  else if(n){
-  body='<div class="eyebrow">Night '+save.day+' · '+money(n.revenue)+' earned</div>'+
+  body='<div class="eyebrow">Night '+save.day+' · '+money(n.revenue)+' earned</div>'+bossNotice(n)+
     (pending?opportunities():'<h1>'+(n.paused?'Night paused':'Doors open')+'</h1><p>'+n.served+' paid bookings so far</p>'+
      '<button class="primary play-next" data-action="quick-play">Play to next decision →</button>')+
     '<div class="actions"><button class="ghost" data-screen="club">Watch in the Club</button></div>';

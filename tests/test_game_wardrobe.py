@@ -66,6 +66,29 @@ class WardrobeTests(unittest.TestCase):
         with self.assertRaises(engine.RuleError):
             engine.command(worn, cat, 'wear_outfit', {'owner': ALICE, 'outfit': KEY})
 
+    def test_read_rewards_unlock_once_and_can_be_worn_after_restore(self):
+        from game import story_reader
+        state = self.state
+        state['reading']={'read':[2,7,11], 'place':[11,0]}
+        wardrobe.reconcile(state,self.catalog)
+        wardrobe.reconcile(state,self.catalog)
+        gifts = story_reader.rewards(state,wardrobe.OUTFITS)
+        self.assertEqual([(bool(g.get('collectible')),bool(g.get('outfit'))) for g in gifts],
+                         [(True,False),(False,True),(True,True)])
+        self.assertEqual(len(state['wardrobe']['unlocked']),2)
+        self.assertEqual(sum(e['kind']=='outfit_unlocked' for e in state['journal']),2)
+        for gift in gifts[1:]:
+            state=engine.command(state,self.catalog,'wear_outfit',{'owner':OWNER,'outfit':gift['outfit']})
+            self.assertEqual(state['wardrobe']['equipped'][OWNER],gift['outfit'])
+        store=GameStore(self.folder/'wardrobe.sqlite3',self.catalog)
+        doc=store.export()
+        doc['save']={'revision':1,'state':state}
+        restored=store.restore(doc).read()['state']
+        self.assertEqual(restored['wardrobe'],state['wardrobe'])
+        doc['save']['state']['reading']['read']=[2]
+        with self.assertRaises(engine.RuleError):
+            store.restore(doc)
+
     def test_set_photo_must_be_earned(self):
         for kind, photos in [('evolution',['first', PHOTO, 'last']), ('duo',[PHOTO,'back'])]:
             with self.subTest(kind=kind):

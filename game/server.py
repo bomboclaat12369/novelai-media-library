@@ -73,6 +73,7 @@ class Handler(BaseHTTPRequestHandler):
             result['derived']={'demand':forecast(s)[0],'recurring':recurring_cost(s),'upkeep':upkeep(s),
                                 'suggested_rest':suggested_rest(s),
                                 'week':engagement.planner(s),'story_credits':story_reader.unlocked(s),
+                                'story_rewards':story_reader.rewards(s,wardrobe.OUTFITS),
                                 'hire_cost':hire_cost(s),'upgrade_costs':{k:upgrade_cost(s,k) for k in UPGRADES},
                                 'meetings':meetings.views(s,self.server.store.catalog),
                                 'evolutions':evolution.progress(self.server.store.catalog,visible),
@@ -377,6 +378,8 @@ class Handler(BaseHTTPRequestHandler):
                     cat=read_library(self.server.library_root) if self.server.library_root else demo_catalog()
                     self.server.store.refresh_catalog(cat,request.get('revision'))
                     return self.send(200,{'catalog':public_catalog(self.server.store.catalog),**self.state_payload()})
+                if request.get('action')=='reading_place':
+                    story_reader.check_completion(self.server.story_config,self.server.store.read()['state'],request.get('body',{}))
                 result=self.server.store.apply(request.get('action'),request.get('body',{}),request.get('id'),request.get('revision'))
                 self.send(200,self.state_payload(result))
         except Conflict as exc:

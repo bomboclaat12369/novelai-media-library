@@ -1,5 +1,13 @@
 # After Hours — game development and releases
 
+## 1.12.0 — boss clients and optional reading rewards
+
+New nights can include a rare two-round private booking with a single
+bonus and extra energy charge. Earlier nights finish under their saved
+rules. Reading milestones give a scene bookmark, a wearable outfit or
+both. The game uses the career’s read receipts and the approved wardrobe.
+The local index, original passages and source files stay on the player’s PC.
+
 ## 1.11.0 — a shorter path from the first night to a photo
 
 Play advances to each decision, then shows the night’s net result.

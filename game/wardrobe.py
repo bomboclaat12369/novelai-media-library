@@ -3,11 +3,12 @@ import hashlib
 import json
 from pathlib import Path
 
-from . import evolution
+from . import evolution, story_reader
 
 ART_DIR = Path(__file__).with_name('wardrobe-data')
 OUTFITS = json.loads((ART_DIR / 'outfits.json').read_text(encoding='utf-8'))
 DEFAULT = 'default'
+STORY_OUTFITS = {prize['outfit']:episode for episode,prize in story_reader.REWARDS.items() if 'outfit' in prize}
 
 
 def empty():
@@ -26,8 +27,13 @@ def validate(state):
         if not outfit or not isinstance(receipt, dict) or receipt.get('owner') != outfit['owner'] or outfit['owner'] not in state['people']:
             raise ValueError('Invalid outfit owner.')
         route = receipt.get('route')
-        if route not in ('photo', 'career') or type(receipt.get('day')) is not int or not 1 <= receipt['day'] <= state['day']:
+        if route not in ('photo', 'career', 'story') or type(receipt.get('day')) is not int or not 1 <= receipt['day'] <= state['day']:
             raise ValueError('Invalid outfit unlock.')
+        if route == 'story':
+            if (key not in STORY_OUTFITS or receipt.get('episode') != STORY_OUTFITS[key]
+                    or STORY_OUTFITS[key] not in state.get('reading',{}).get('read',[])):
+                raise ValueError('Missing story milestone.')
+            continue
         threshold = outfit.get(route + '_level')
         if threshold is None or type(receipt.get('level')) is not int or receipt['level'] < threshold:
             raise ValueError('Invalid outfit milestone.')
@@ -68,10 +74,12 @@ def reconcile(state, catalog):
         if key in book['unlocked'] or owner not in state['people']:
             continue
         level = 1 + state['people'][owner]['xp'] // 100
-        if level < (outfit['photo_level'] or outfit['career_level']):
-            continue
         receipt = {'owner': owner, 'level': level, 'day': state['day']}
-        if level >= outfit['career_level']:
+        if key in STORY_OUTFITS and STORY_OUTFITS[key] in state.get('reading',{}).get('read',[]):
+            receipt.update(route='story',episode=STORY_OUTFITS[key])
+        elif level < (outfit['photo_level'] or outfit['career_level']):
+            continue
+        elif level >= outfit['career_level']:
             receipt['route'] = 'career'
         else:
             card = matching_card(state, catalog, outfit)
@@ -109,6 +117,7 @@ def views(state, catalog):
                                            'equipped': book['equipped'].get(owner, DEFAULT), 'outfits': []})
         receipt = book['unlocked'].get(key)
         row = {'id': key, 'name': outfit['name'], 'unlocked': bool(receipt),
+               'story_episode': STORY_OUTFITS.get(key),
                'photo_level': outfit['photo_level'], 'career_level': outfit['career_level'],
                'has_photo': bool(matching_card(state, catalog, outfit))}
         if receipt:

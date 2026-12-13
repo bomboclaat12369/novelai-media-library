@@ -14,6 +14,9 @@ REQUEST_COOLDOWN = 12
 MAX_CLIENT_REQUESTS = 4
 NO_FINISH_CHANCE = .0005
 REPEAT_CHANCES = {1: .18, 2: .015}
+BOSS_CHANCE = .01
+BOSS_BONUS = 80
+BOSS_ENERGY = 12
 GROUP_OFFERS = ('second_worker', 'second_client')
 CLIENT_EXTRAS = ('anal_extra', 'creampie_extra', 'extension', 'second_round', 'third_round') + GROUP_OFFERS
 
@@ -171,6 +174,38 @@ def plan(state, meeting, start, end, cycle, *, arrival=False, require_anal=False
     return segments
 
 
+def boss_roll(state, ident):
+    return rng_for(state, ident, 'boss-client').random() < BOSS_CHANCE
+
+
+def book_boss(state, meeting):
+    """A single package pays for two rounds. Reserve both before changing the till."""
+    n = state['night']
+    owner = meeting['owner']
+    worker = state['people'][owner]
+    first_end = meeting['end']
+    scale = clock_scale(n)
+    if (meeting['rules_version'] < 7 or meeting['no_finish'] or worker['energy'] < BOSS_ENERGY
+            or n['duration'] - first_end < MIN_BOOKING * scale or not boss_roll(state,meeting['id'])):
+        return False
+    if any(m.get('boss') for m in n['meetings'].values()) or any(m.get('boss') for m in n['booking_history']):
+        return False
+    extra = rng_for(state,meeting['id'],'included-round').uniform(MIN_BOOKING,30) * scale
+    meeting['end'] = min(n['duration'],first_end + extra)
+    first = plan(state,meeting,meeting['start'],first_end,1,arrival=True,closes=False)
+    second = plan(state,meeting,first_end,meeting['end'],2,previous=first[-2]['activity_id'])
+    meeting['segments'] = first + second
+    meeting['boss'] = {'bonus':BOSS_BONUS,'energy':BOSS_ENERGY,'regular_price':meeting['base_value']}
+    meeting['base_value'] += BOSS_BONUS
+    meeting['client_funds'] = 0
+    worker['energy'] = round(worker['energy'] - BOSS_ENERGY,2)
+    n['energy_spent'][owner] += BOSS_ENERGY
+    n['earnings'][owner] += BOSS_BONUS
+    n['revenue'] += BOSS_BONUS
+    n['activities'][owner].update(label='Boss client',status=f"Two rounds · +${meeting['base_value']}")
+    return True
+
+
 def start_booking(state, catalog, owner):
     from .engine import resolve_club_round, record
     n = state['night']; at = n['elapsed']; n['next_arrivals'].pop(owner, None)
@@ -200,11 +235,13 @@ def start_booking(state, catalog, owner):
                'start': at, 'end': end, 'base_value': result['value'],
                'paid_extras': [], 'finish_count': 0, 'repeat_checked': [], 'outcome_requests': {},
                'no_finish': no_finish, 'client_funds': 0 if no_finish else rng.choices([0, 70, 140, 280], [15, 30, 35, 20])[0]}
-    meeting['segments'] = plan(state, meeting, at, meeting['end'], 1, arrival=True)
-    stages = [s for s in meeting['segments'] if s['slot'] == 'meeting.stage']
-    queue_request(state, meeting, stages, rng, .28)
+    if not book_boss(state,meeting):
+        meeting['segments'] = plan(state, meeting, at, meeting['end'], 1, arrival=True)
+        stages = [s for s in meeting['segments'] if s['slot'] == 'meeting.stage']
+        queue_request(state, meeting, stages, rng, .28)
     n['meetings'][owner] = meeting
-    record(state, 'booking_started', meeting=ident, owner=owner, value=result['value'], start=at, end=meeting['end'])
+    record(state, 'booking_started', meeting=ident, owner=owner, value=meeting['base_value'], start=at, end=meeting['end'],
+           **({'boss':meeting['boss']} if meeting.get('boss') else {}))
 
 
 def current_segment(meeting, elapsed):
@@ -237,7 +274,7 @@ def request_allowed(state, meeting, kind, extra_time=0):
     scale = clock_scale(n)
     client=guest_for(meeting,kind,at)
     funds=meeting.get('joining_funds',0) if client=='joining' else meeting['client_funds']
-    if (meeting.get('completed') or meeting['no_finish'] or
+    if (meeting.get('boss') or meeting.get('completed') or meeting['no_finish'] or
             (kind!='second_client' and funds < spec['revenue']) or state['people'][meeting['owner']]['energy'] < spec['energy']):
         return False
     if kind in ('second_round', 'third_round'):
@@ -480,7 +517,7 @@ def process(state, catalog, labels, interactive):
         meeting['finish_count'] = len(finished)
         for segment in finished:
             cycle = segment['cycle']
-            if cycle not in meeting['repeat_checked']:
+            if not meeting.get('boss') and cycle not in meeting['repeat_checked']:
                 meeting['repeat_checked'].append(cycle)
                 client_round=sum(s.get('client','original')==segment.get('client','original') and s['cycle']<=cycle for s in finished)
                 if rng_for(state, meeting['id'], cycle, 'repeat').random() < REPEAT_CHANCES.get(client_round, 0):

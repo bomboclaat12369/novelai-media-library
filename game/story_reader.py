@@ -4,6 +4,36 @@ import json
 import os
 from pathlib import Path
 
+# These are zero-based reading milestones in the pinned selection order.
+# The private source, episode IDs and text never enter the save or release.
+REWARDS = {
+    2: {'collectible':'Gold bookmark'},
+    7: {'outfit':'patricia-sporty-black-white'},
+    11: {'collectible':'Closing bookmark','outfit':'patricia-pink-floral-long-dress'},
+}
+
+
+def rewards(state, outfits):
+    read = state.get('reading', {}).get('read', [])
+    rows = []
+    for episode, prize in REWARDS.items():
+        row = dict(prize, episode=episode, earned=episode in read)
+        if 'outfit' in prize:
+            outfit = outfits[prize['outfit']]
+            row.update(owner=outfit['owner'],name=outfit['name'])
+        rows.append(row)
+    return rows
+
+
+def check_completion(config, state, body):
+    from .engine import RuleError
+    episode = body.get('episode')
+    if not state or type(episode) is not int or episode not in REWARDS or body.get('complete') is not True:
+        return
+    source = load(config, unlocked(state), episode)
+    if source['status'] != 'ready' or body.get('paragraph') != len(source['paragraphs']) - 1:
+        raise RuleError('Open the verified scene and finish its final paragraph to earn the reward.')
+
 
 def unlocked(state):
     # Settled nights remain credited beyond the rolling report window.

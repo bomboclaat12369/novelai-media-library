@@ -80,11 +80,29 @@ function phoneAlbum() {
   '<div class="phone-orders"><button class="ghost small" data-screen="collection">Open collection →</button> '+
   (owner?phoneButton('Find a Spotlight pack','shop-spotlight','data-owner="'+esc(owner)+'"'):'<button class="ghost small" data-screen="packs">Visit pack shop →</button>')+'</div>';
 }
+function prizeName(gift) {
+ return [gift.collectible,gift.name&&'Patricia · '+gift.name].filter(Boolean).join(' + ');
+}
+function storyKeepsake(preview=false,only=null) {
+ return (derived.story_rewards||[]).filter(g=>only!==null?g.episode===only:preview||g.earned&&g.collectible).map(gift=>{
+  const number=String(gift.episode+1).padStart(2,'0');
+  const link=gift.earned?phoneButton('Reread scene','story-open','data-ep="'+gift.episode+'" data-para="0"'):'';
+  let note=gift.earned?'Collected in this career.':'Mark scene '+number+' read to collect.';
+  let wear='';
+  if(gift.earned&&gift.outfit){
+   if(derived.wardrobe[gift.owner]?.outfits.some(o=>o.id===gift.outfit&&o.unlocked)){
+    wear=phoneButton('Open wardrobe','story-wardrobe','data-owner="'+esc(gift.owner)+'" data-outfit="'+esc(gift.outfit)+'"');
+   }else note='Outfit reserved until Patricia joins the team.';
+  }
+  return '<section class="scene-keepsake '+(gift.earned?'earned':'')+'"><div class="bookmark-mark" aria-hidden="true">'+number+'</div>'+
+   '<div><h3>Scene '+number+' · '+esc(prizeName(gift))+'</h3><p>'+esc(note)+'</p></div>'+link+wear+'</section>';
+ }).join('');
+}
 function phone() {
  const bookings=save.contracts.filter(c=>c.status==='active'&&c.end>=save.day&&c.start<save.day+7);
  const signed=bookings.length?'<section class="phone-orders"><h3>Signed this week</h3>'+bookings.map(c=>'<p>Night '+c.start+'–'+c.end+' · '+esc(c.spec.name)+' · '+esc([c.owner,c.spec.costar].filter(Boolean).map(p=>person(p).name).join(' & '))+' <button class="ghost small" data-screen="'+c.department+'">View '+deskRoles[c.department]+'</button></p>').join('')+'</section>':'';
  return '<div class="phone-desk"><div class="pagehead"><div><div class="eyebrow">Night '+save.day+'</div><h1>Phone</h1></div><button class="ghost small" data-screen="club">Back to the Club</button></div><nav aria-label="Phone sections">'+['calendar','people','story','album'].map(t=>phoneButton(({calendar:'Calendar',people:'People',story:'Story',album:'Album'})[t],'phone-tab','data-tab="'+t+'" aria-pressed="'+(phoneTab===t)+'"')).join('')+'</nav>'+
- (phoneTab==='calendar'?calendarPage()+signed:phoneTab==='people'?phonePeople():phoneTab==='album'?phoneAlbum():'<h2>Original story</h2><p>Unlock the first selection by finishing a night or opening a pack. More selections open in source order as you play. Your reading place is saved with this career.</p>'+phoneButton('Open local reader','story-list'))+
+ (phoneTab==='calendar'?calendarPage()+signed:phoneTab==='people'?phonePeople():phoneTab==='album'?phoneAlbum():'<h2>Original story</h2><p>Unlock the first selection by finishing a night or opening a pack. More selections open in source order as you play. Your reading place is saved with this career.</p>'+phoneButton('Open local reader','story-list')+storyKeepsake(true))+
  (phoneTab==='calendar'?'<section class="phone-orders"><h3>Routine nights</h3><p>Advance the live venues to the next decision. For this mode, choose how to handle private-room extras.</p>'+phoneButton(save.pass_routine_extras?'Private extras: pass automatically':'Private extras: ask me','toggle-orders')+' '+phoneButton('Play to next decision →','next_choice',pendingDecision()?'disabled':'')+' '+phoneButton('View night reports','phone-reports')+'</section>':'')+'</div>';
 }
 let readerRequest=0;
@@ -100,7 +118,7 @@ async function reader(ep=null, paragraph=0) {
  }else if(ep===null){
   const read=save.reading?.read||[], place=save.reading?.place;
   content=(place && data.episodes[place[0]]?phoneButton('Resume reading','story-open','data-ep="'+place[0]+'" data-para="'+place[1]+'"'):'')+
-   (data.episodes.length?'<ol class="reader-list">'+data.episodes.map(item=>'<li>'+phoneButton(item.label,'story-open','data-ep="'+item.number+'" data-para="0"')+' <small>'+(read.includes(item.number)?'Read':'Unread')+'</small></li>').join('')+'</ol>':'<p>Finish a night or open a pack to unlock the first selection.</p>')+'<small>'+data.episodes.length+' of '+data.total+' available</small>';
+   (data.episodes.length?'<ol class="reader-list">'+data.episodes.map(item=>'<li>'+phoneButton(item.label,'story-open','data-ep="'+item.number+'" data-para="0"')+' <small>'+(read.includes(item.number)?'Read':'Unread')+(derived.story_rewards?.some(g=>g.episode===item.number)?' · Reward':'')+'</small></li>').join('')+'</ol>':'<p>Finish a night or open a pack to unlock the first selection.</p>')+'<small>'+data.episodes.length+' of '+data.total+' available</small>';
  }else{
   const item=data.episodes[ep],p=Math.max(0,Math.min(paragraph,data.paragraphs.length-1));
   await act('reading_place',{episode:ep,paragraph:p},true);
@@ -122,8 +140,17 @@ async function phoneAction(b,a) {
  case 'next_choice':await act(a);break;
  case 'story-list':await reader();break;
  case 'story-open':await reader(Number(d.ep),Number(d.para));break;
+ case 'story-wardrobe':
+  wardrobeSelection.set(d.owner,d.outfit);
+  showWardrobe(d.owner);break;
  case 'story-complete':
+  const gift=derived.story_rewards?.find(g=>g.episode===Number(d.ep));
   await act('reading_place',{episode:Number(d.ep),paragraph:Number(d.para),complete:true},true);
+  if(gift&&!gift.earned&&derived.story_rewards.some(g=>g.episode===gift.episode&&g.earned)){
+   modal.innerHTML='<div class="modal-head"><h2>Story reward earned</h2>'+phoneButton('Close','close-modal')+'</div>'+
+    storyKeepsake(false,gift.episode)+ (d.next==='true'?phoneButton('Continue reading','story-open','data-ep="'+(Number(d.ep)+1)+'" data-para="0"'):phoneButton('Back to scenes','story-list'));
+   break;
+  }
   await reader(d.next==='true'?Number(d.ep)+1:null);break;
  default:return false;
  }

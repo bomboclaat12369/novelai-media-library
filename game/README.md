@@ -46,6 +46,20 @@ companion was not replaced or updated.
 
 ## The operating loop
 
+A **♛ Boss client** can visit once per night. Each eligible private-room
+booking has a 1% chance. The host needs 12 energy beyond the normal cost
+and time for a second round before closing. The package pays an extra $80
+and includes both rounds. The room tracker, Play summary and Night Reports
+show the encounter. The second round runs automatically.
+
+**Manage → Phone → Story** offers optional reading rewards. Finish the
+last paragraph and mark the scene read. Scene 3 gives a Gold bookmark.
+Scene 8 unlocks Patricia’s white-and-black sporty set. Scene 12 gives a
+Closing bookmark and her pink floral long dress. Use a bookmark in
+Collection to reopen its scene. The outfits are gameplay bonuses. They
+stay available when Patricia joins later. Existing read receipts count,
+and the regular wardrobe milestones still work.
+
 Choose two founders, then select **Play tonight**. The night runs to the
 next decision and continues after each choice. The morning shows your
 net earnings. **Choose a pack** opens the shop. Review the cash left after

@@ -81,10 +81,11 @@ function showWardrobe(owner){
  if(modal.open&&existing?.dataset.wardrobeOwner===owner&&existing.dataset.stamp===stamp)return;
  const focused=modal.contains(root.activeElement)?root.activeElement?.dataset.action:null;
  const outfit=selected;
+ const storyGoal=Number.isInteger(outfit.story_episode)?'<p>Or read scene '+(outfit.story_episode+1)+' in Phone → Story.</p>':'';
  const goals=(outfit.photo_level?outfitGoal('Level '+outfit.photo_level+' + matching photo',closet.level,outfit.photo_level,outfit.has_photo?'Matching photo collected':'Matching photo still needed')+'<div class="outfit-or">or</div>':'')
   +outfitGoal('Reach level '+outfit.career_level,closet.level,outfit.career_level,'Any collection qualifies');
  const entries=`<label>Outfits · ${closet.outfits.filter(o=>o.unlocked).length} / ${closet.outfits.length} earned<select data-outfit-preview="${esc(owner)}">${closet.outfits.map(o=>`<option value="${esc(o.id)}" ${o.id===outfit.id?'selected':''}>${esc(o.name)} · ${o.unlocked?'Unlocked':'Level '+o.career_level}</option>`).join('')}</select></label><article class="wardrobe-outfit"><div class="wardrobe-row"><h3>${esc(outfit.name)}</h3><span>${outfit.unlocked?'Unlocked':'Locked'}</span></div>
-   ${outfit.unlocked?`<img class="wardrobe-art" src="${esc(outfit.art.image)}" alt="${esc(name+' in '+outfit.name)}">${wardrobeChoice(owner,outfit.id,outfit.name.toLowerCase(),closet.equipped===outfit.id)}`:goals}</article>`;
+   ${outfit.unlocked?`<img class="wardrobe-art" src="${esc(outfit.art.image)}" alt="${esc(name+' in '+outfit.name)}">${wardrobeChoice(owner,outfit.id,outfit.name.toLowerCase(),closet.equipped===outfit.id)}`:goals+storyGoal}</article>`;
  modal.innerHTML=`<div data-wardrobe-owner="${esc(owner)}"><div class="modal-head"><div><h2>${esc(name)}’s wardrobe</h2><p class="note">Career level ${closet.level}</p></div><button data-action="close-modal" aria-label="Close wardrobe">✕</button></div>
   <div class="wardrobe-row gym-outfit"><h3>Gym outfit</h3>${wardrobeChoice(owner,'default','gym outfit',closet.equipped==='default')}</div>${entries}</div>`;
  modal.firstElementChild.dataset.stamp=stamp;
@@ -125,6 +126,7 @@ function characterView(art,owner){
  return {art:index?art[views[index]]:art,label:labels[views[index]],next:views[(index+1)%views.length],nextLabel:labels[views[(index+1)%views.length]]};
 }
 function roomStatus(slot){
+ if(save.night?.meetings?.[slot.owner]?.boss&&!save.night.meetings[slot.owner].completed)return '♛ Boss client';
  if(slot.contract){
   const c=slot.contract;
   if(!save.night)return 'Reserved';
