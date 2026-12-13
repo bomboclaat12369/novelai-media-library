@@ -83,6 +83,10 @@ class VideoReviewTests(unittest.TestCase):
         self.assertEqual(path.read_bytes(),self.high.read_bytes())
 
     def test_protected_keeper_changed_files_and_keep_both(self):
+        # Simulate a pre-Videos checkpoint restored in this session.
+        with self.engine.db() as db:
+            db.execute('DROP TABLE video_choices')
+            db.execute('DROP TABLE video_analysis')
         protected={'library:clip':dict(path=self.high,name=self.high.name,digest='',assigned=True)}
         with patch('video_matches.library_videos',return_value=protected):
             pair,=self.scan()

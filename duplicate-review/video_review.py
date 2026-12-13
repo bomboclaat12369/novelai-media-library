@@ -214,7 +214,10 @@ class VideoReview:
         self.pairs = {}
         self.cancel = threading.Event()
         self.progress = {}
-        with org.engine.db() as db:
+        self.ensure_tables()
+
+    def ensure_tables(self):
+        with self.org.engine.db() as db:
             db.execute('CREATE TABLE IF NOT EXISTS video_analysis(sha TEXT,rule TEXT,quality TEXT,frames BLOB,PRIMARY KEY(sha,rule))')
             db.execute('''CREATE TABLE IF NOT EXISTS video_choices(
                 scope TEXT,pair TEXT,move TEXT,evidence TEXT,PRIMARY KEY(scope,pair))''')
@@ -229,6 +232,8 @@ class VideoReview:
         with org.lock,org.bulk.lock,self.lock:
             org.bind()
             org.check_selection_scope(body.get('job'),body.get('scope'))
+            # A checkpoint from before Videos can replace the database while the app is running.
+            self.ensure_tables()
             if self.running and self.job!=body['job']:
                 raise ValueError('A duplicate scan is still running in another collection.')
             if not self.running:
