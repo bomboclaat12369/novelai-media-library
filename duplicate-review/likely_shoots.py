@@ -3,6 +3,7 @@ from collections import defaultdict
 from itertools import groupby
 
 import numpy as np
+import video_outfits
 
 from likely_sets import identities, proposal_key
 from organizer_finish_shoot import MAX_UPLOAD_HINT, explicit_duplicate, independent
@@ -145,7 +146,7 @@ class ShootFinder:
                 continue
             # Rank before per-Set dismissals so finishing a review does not promote
             # progressively weaker destinations the next time the list opens.
-            hits = self.additions({'members': seeds}, skip_hashes=() if outfit else holds.get(gid, ()),
+            hits = self.additions({**group, 'members': seeds}, skip_hashes=() if outfit else holds.get(gid, ()),
                                   started=True, outfit=outfit)
             proposals[gid] = hits
             if outfit:
@@ -168,7 +169,7 @@ class ShootFinder:
             rows.append(dict(key=key, members=members, target=gid, references=references[:4],
                              posts={i:h['post'] for i,h in hits.items()}, positions={i:h['position'] for i,h in hits.items()},
                              alternatives=[], source_links=[], reference_evidence=evidence,
-                             seeded_hits=hits, suggestion_mode='outfit' if outfit else 'photoshoot', rule_version='started-set-additions-v2'))
+                             seeded_hits=hits, suggestion_mode='outfit' if outfit else 'photoshoot', rule_version='started-set-additions-v3'))
         return rows
 
     def additions(self, row, references=(), *, skip_hashes=(), started=False, outfit=False):
@@ -178,10 +179,14 @@ class ShootFinder:
         members = set(seeds)
         known = set(skip_hashes).union(*(identities(self.items[i]) for i in members))
         hits = {}
+        hue = video_outfits.reference_hue(row,self.items,seeds) if started else None
 
         def offer(ident, post, rank, reason, refs, upload=None, *, visual=False):
             if ident not in self.free or ident in members or identities(self.items[ident]) & known:
                 return
+            if hue and video_outfits.clash(hue,video_outfits.photo_hue(self.items[ident])):
+                rank -= .105
+                reason += ' · Different color'
             if ident not in hits or rank > hits[ident]['rank']:
                 hits[ident] = dict(post=post, position=src.positions[post][ident]+1 if post else None,
                                    rank=rank, reason=reason, references=refs, visual=visual)

@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "id": "workbench-suggested-additions-membership-2.0.134",
+  "id": "workbench-outfit-visibility-2.0.135",
   "components": [
     "workbench"
   ],
   "publish": true,
-  "workbench_notes": "Suggested additions now show a blue border and the Set name on assigned photos. In likely groups, click the name to choose that Set as your destination."
+  "workbench_notes": "Video Set matching checks more timestamps and favors clear outfit views. Suggested additions rank obvious clothing color clashes lower using photo and Set color clues. Manual timestamps and strict automatic placement rules stay available."
 }

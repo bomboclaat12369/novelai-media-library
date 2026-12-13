@@ -22,8 +22,8 @@ import tracking
 import video_outfits
 from engine import linked, sha256, stat_key
 
-SAMPLE_RECIPE = 'video-set-v2'
-RECIPE = 'video-set-outfit-v3'
+SAMPLE_RECIPE = 'video-set-visible-v3'
+RECIPE = 'video-set-outfit-v4'
 MIN_SCORE = .62
 MAX_SAMPLES = 24
 
@@ -259,15 +259,38 @@ def cache_key(path, stamp, recipe):
     return hashlib.sha256(json.dumps([SAMPLE_RECIPE, recipe, str(path), stamp]).encode()).hexdigest()
 
 
-def scan_clip(org, db, tool, path, stamp, encode):
-    key = cache_key(path, stamp, org.recipe)
+def visible_samples(candidates, limit):
+    # Keep strong brief appearances even when most of the clip is unusable.
+    # Vary the selected times so a single static shot cannot fill every slot.
+    best = max((row[0] for row in candidates), default=0.)
+    # Even weak evidence beats a blank frame. For uncertain clips preserve
+    # broad temporal coverage instead of insisting on detected color or pose.
+    minimum = best * (.57 if best >= .26 else .15)
+    pool = [row for row in candidates if row[0] >= minimum]
+    chosen = []
+    spacing = (candidates[-1][1]-candidates[0][1])/max(1,limit-1) if candidates else 0.
+    while pool and len(chosen) < limit:
+        def priority(row):
+            distance = min((abs(row[1]-old[1]) for old in chosen), default=spacing)
+            return row[0] + .17*min(1.,distance/max(.001,spacing))
+        top = max(range(len(pool)),key=lambda n:priority(pool[n]))
+        chosen.append(pool.pop(top))
+    return sorted(chosen, key=lambda row:row[1])
+
+
+def scan_clip(org, db, tool, path, stamp, encode, detector, crop_feature):
+    mode = '-pose' if detector.worker else '-center'
+    key = cache_key(path, stamp, org.recipe+mode)
     frames = []
     saved = db.execute('SELECT seconds, vector FROM samples WHERE clip=? ORDER BY seconds', (key,)).fetchall()
     if saved:
         return key, [(t, np.frombuffer(v, dtype=np.float32)) for t,v in saved], True
     seen = set()
     samples = []
-    for at in timestamps(duration(tool, path)):
+    anchors = timestamps(duration(tool, path))
+    # Screen intermediate moments before spending full model inference on them.
+    candidates = []
+    for at in np.linspace(anchors[0], anchors[-1], 2*len(anchors)-1):
         check(org)
         try:
             seconds, image = sample(tool, path, at)
@@ -276,6 +299,13 @@ def scan_clip(org, db, tool, path, stamp, encode):
         if seconds in seen:
             continue
         seen.add(seconds)
+        colors, crop, quality = detector.analyze(image, inspect_frame=True)
+        candidates.append((quality, seconds, image, colors, crop))
+    clothing = []
+    for _, seconds, image, colors, crop in visible_samples(candidates, len(anchors)):
+        check(org)
+        detail = crop_feature(crop)
+        clothing.append((key+mode+'-v1', seconds, json.dumps(colors), detail.tobytes()))
         _, vector = encode(io.BytesIO(image))
         samples.append((key, seconds, vector.tobytes(), image))
         frames.append((seconds, vector))
@@ -285,6 +315,7 @@ def scan_clip(org, db, tool, path, stamp, encode):
         raise ValueError('Video changed during analysis.')
     with db:
         db.executemany('INSERT OR REPLACE INTO samples VALUES (?,?,?,?)', samples)
+        db.executemany('INSERT OR REPLACE INTO clothing VALUES (?,?,?,?)', clothing)
     return key, frames, False
 
 
@@ -538,7 +569,7 @@ def run(org, scan, helpers, model_root, groups, items, known, sources, singles):
                     if linked(path) or not path.is_file():
                         raise ValueError('Missing or linked video.')
                     stamp = stat_key(path)
-                    key, frames, reused = scan_clip(org,db,tool,path,stamp,encode)
+                    key, frames, reused = scan_clip(org,db,tool,path,stamp,encode,detector,crop_feature)
                     post_ids = {i for post in sources[ident] for i in by_post.get(post,()) if len(by_post.get(post,()))<=40}
                     focused,colors = outfit_details(db,key,frames,crop_feature,detector,org)
                     choices, more = compare(groups,ids,matrix,frames,index_data,post_ids,focused=focused,colors=colors) if ids else ([],None)

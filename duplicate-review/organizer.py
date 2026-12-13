@@ -11,6 +11,7 @@ from PIL import Image
 import same_photo
 import tracking
 import video_matches
+import video_outfits
 import download_posts
 import organizer_auto_sets
 from likely_shoots import appearance_scores
@@ -1028,13 +1029,26 @@ class Organizer:
                 source_score=sum(1/(max(1,len(self.posts[s]['ids']))**.5) for s in shared)
                 score=min(.35,.3*source_score)+v
                 ranked.append((score,ident,'Shared source post'+(' · visually similar' if v>=.60 else '') if shared else ('Similar outfit' if outfit else 'Visually similar')))
-            ranked.sort(key=lambda r:(-r[0],r[1]));offset=min(max(0,int(body.get('offset',0))),max(0,(len(ranked)-1)//30*30));sets=[];labels={}
+            ranked.sort(key=lambda r:(-r[0],r[1]))
+            target = {} if reference else allsets.get(str(body.get('target','')),{})
+            hue = video_outfits.reference_hue(target,self.catalog,evidence_ids)
+            # Rerank a bounded shortlist, keeping every original result reachable
+            # and pagination stable. Never promote a below-threshold suggestion.
+            if hue:
+                head = [(score-.105,ident,reason+' · Different color')
+                        if video_outfits.clash(hue,video_outfits.photo_hue(self.catalog[ident]))
+                        else (score,ident,reason) for score,ident,reason in ranked[:90]]
+                ranked[:90] = sorted(head,key=lambda r:(-r[0],r[1]))
+            offset=min(max(0,int(body.get('offset',0))),max(0,(len(ranked)-1)//30*30));sets=[];labels={}
             for g in allsets.values():
                 members=set(g['members']);overlap=len(selected & members)
                 for i in members:labels.setdefault(i,[]).append(g['name'])
                 shared=0 if outfit else len(sources & {s for i in members if i in self.catalog for s in self.catalog[i]['sources']})
                 v=max((visual.get(i,0) for i in members),default=0)
-                if overlap or shared or v>=.60:sets.append({'id':g['id'],'name':g['name'],'count':len(members),'overlap':overlap,'score':overlap*10+bool(shared)+v,'library':bool(g.get('library_id')),'in_purgatory':bool(g.get('in_purgatory'))})
+                tags=video_outfits.tagged_hues(g)
+                if len(tags)==1 and video_outfits.clash(hue,next(iter(tags))):v_adjust=-.105
+                else:v_adjust=0.
+                if overlap or shared or v>=.60:sets.append({'id':g['id'],'name':g['name'],'count':len(members),'overlap':overlap,'score':overlap*10+bool(shared)+v+v_adjust,'library':bool(g.get('library_id')),'in_purgatory':bool(g.get('in_purgatory'))})
             sets.sort(key=lambda g:(-g['score'],g['name']))
             posts=[{'id':s,'label':self.posts[s]['label'],'count':len(self.posts[s]['ids']),'shared':sum(s in self.catalog[i]['sources'] for i in evidence_ids),'anchor_id':next(i for i in reversed(evidence_ids) if s in self.catalog[i]['sources'])} for s in sources]
             posts.sort(key=lambda p:(-p['shared'],p['count'],p['label']))

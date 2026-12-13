@@ -44,6 +44,65 @@ class VideoMatches(unittest.TestCase):
         return dict(self.body,token=result['token'],id=self.key,target=choice['target'],
                     seconds=choice['evidence'][0]['seconds'],revision=org.state().get('revision',0))
 
+    def test_clothing_visibility_selects_clear_intermediate_frame_and_reuses_result(self):
+        from PIL import ImageDraw
+        clear = Image.new("RGB", (160,240), "#bfbfbe")
+        draw = ImageDraw.Draw(clear)
+        draw.rectangle((52,74,107,162), fill="#da1630")
+        for x in range(53,105,6):
+            draw.line((x,75,x,161),fill="#76122b",width=2)
+        buf = io.BytesIO()
+        clear.save(buf,'JPEG')
+        outfit = buf.getvalue()
+        black = io.BytesIO()
+        Image.new("RGB",(160,240)).save(black,'JPEG')
+        # Only visible between the old fixed samples at 0.5 and 3.25.
+        def sample(tool, path, at):
+            return float(at), outfit if 1.6<at<2.2 else black.getvalue()
+        with patch.object(vm,'duration',return_value=12), patch.object(vm,'sample',side_effect=sample), \
+                patch.object(vm,'new_encoder') as enc, \
+                patch.object(vm,'embedding',return_value=(None,self.org.vector_by_id[self.ids[0]])) as embed:
+            enc.return_value._encode.return_value=self.org.vector_by_id[self.ids[0]][:768]
+            vm.start(self.org,self.body,self.helpers)
+            self.org.thread.join(8)
+            result=vm.status(self.org,self.body)
+            self.assertEqual(result['phase'],'Video scan complete')
+            self.assertEqual(embed.call_count,1)
+            self.assertAlmostEqual(result['rows'][0]['choices'][0]['evidence'][0]['seconds'],1.875)
+        self.scan(cached=True)
+
+    def test_visibility_keeps_brief_outfits_and_short_clips(self):
+        rows=[(.89,1),(.1,2),(.78,3),(.03,4),(.91,5)]
+        self.assertEqual(vm.visible_samples(rows,4),[rows[0],rows[2],rows[4]])
+        self.assertEqual(vm.visible_samples([(0.,0.)],5),[(0.,0.)])
+        self.assertEqual(vm.visible_samples([],5),[])
+        self.assertEqual(vm.visible_samples([(0.,0.),(.12,1.),(0.,2.)],5),[(.12,1.)])
+
+    def test_conservative_colors_in_suggestions(self):
+        from PIL import ImageDraw
+        image=Image.new('RGB',(140,200),'green')
+        draw=ImageDraw.Draw(image)
+        draw.rectangle((32,35,112,162),fill='#e1c4ac')
+        draw.rectangle((50,65,94,115),fill='#ed0923')
+        self.assertEqual(outfits.clear_hue(image),'red')
+        draw.rectangle((50,65,94,115),fill='#02bc46')
+        self.assertEqual(outfits.clear_hue(image),None)  # indistinguishable from the background
+        self.assertTrue(outfits.clash('red','green'))
+        for a,b in [('red','pink'),('black','blue'),('blue','teal'),('green',None)]:
+            self.assertFalse(outfits.clash(a,b))
+        self.assertIsNone(outfits.reference_hue({'name':'Red and green'}, {}, []))
+        self.assertEqual(outfits.reference_hue({'name':'Red Bikini'}, {}, []),'red')
+        self.assertEqual(outfits.reference_hue({'name':'Swimsuit','colors':['Green']}, {}, []),'green')
+        ids=self.ids
+        body=dict(job=self.body['job'],ids=[ids[0]],suggestion_mode='outfit')
+        before=self.org.related(body)['images']
+        bad=before[0]['id']
+        with patch.object(outfits,'photo_hue',side_effect=lambda item:'green' if item['id']==bad else 'red'):
+            after=self.org.related(body)['images']
+        self.assertEqual({r['id'] for r in before},{r['id'] for r in after})
+        self.assertNotEqual(after[0]['id'],bad)
+        self.assertIn('Different color',next(r['reason'] for r in after if r['id']==bad))
+
     def test_multiple_timestamps_and_competing_sets(self):
         self.assertLessEqual(len(vm.timestamps(1800)),24)
         self.assertEqual(vm.timestamps(.2),[0])
