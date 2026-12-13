@@ -1,7 +1,7 @@
 {
-  "version": "1.9.4",
-  "file": "Media-Suite-1.9.4.zip",
-  "bytes": 77468179,
-  "sha256": "6fe7abdec5bc6206a381306ac3a9ca875fa27f56d1465235648e0617b0c92694",
-  "installer_sha256": "d80b75e8977659290e18cacfed2c25f27dd732aae0d495e57f20cfdb2b225993"
+  "version": "1.9.5",
+  "file": "Media-Suite-1.9.5.zip",
+  "bytes": 77468193,
+  "sha256": "2f94e602c3e8ae6d9110f2df515f1473896cace93c3fd381a8c08bcb79068dfb",
+  "installer_sha256": "492d4ef323310ca9477b854c69c4b15bde1773d46481979f7ed2455e3dc3a37e"
 }
