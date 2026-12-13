@@ -68,7 +68,8 @@ likelyStyle.textContent = `
   flex:var(--ratio) 1 min(100%,calc(var(--photo-size) * 1.4 * var(--ratio)),calc(var(--photo-size) * 1.65))}
  .likely-photos .match-photo:has(input:checked){border-color:var(--accent)}
  .likely-photos .likely-enlarge{display:block;width:100%;padding:0;border:0;background:#0c1015}
- .likely-post-browser .match-photo.assigned{border:2px solid #78bbd7}
+ .likely-post-browser .match-photo.assigned,#matchRelated .match-photo.assigned{border:2px solid #78bbd7}
+ #matchRelated .match-photo.assigned:has(input:checked){border-color:var(--accent)}
  .likely-post-browser .located:not(.shoot-suggestion) .likely-enlarge{position:relative}
  .likely-post-browser .located:not(.shoot-suggestion) .likely-enlarge::after{
   content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;border:2px dashed #c5cbd2}
@@ -525,9 +526,8 @@ async function openLikelyGroups(breadth='started',at){
      viewPost.innerHTML='<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>';
      foot.insertBefore(viewPost,pin);
     }
-    return figure;
    }
-   if(photo.reason)figure.append(el('small',photo.reason,'muted'));
+   if(!compact&&photo.reason)figure.append(el('small',photo.reason,'muted'));
    if(photo.set_names?.length){
     figure.classList.add('assigned');
     const band=el('div',undefined,'likely-membership');
@@ -542,7 +542,7 @@ async function openLikelyGroups(breadth='started',at){
      }
     }
     figure.prepend(band);
-   }else if(photo.unavailable_reason)figure.append(el('small',photo.unavailable_reason,'unavailable'));
+   }else if(!compact&&photo.unavailable_reason)figure.append(el('small',photo.unavailable_reason,'unavailable'));
    return figure;
   }
   const additions=el('section',undefined,'likely-additions'), batches=[], selectButtons=[];

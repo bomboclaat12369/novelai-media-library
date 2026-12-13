@@ -141,6 +141,17 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES + '/pl
   await strip.getByText(/Already in Existing shoot/i).waitFor();
   assert.deepEqual(new Set(await strip.locator('[data-member-id]').evaluateAll(a=>a.map(e=>e.dataset.memberId))),
    new Set(await page.evaluate(()=>data.sets.find(g=>g.id==='library:existing').members)));
+  const assigned=related.locator('figure.assigned').filter({hasText:'In Studio Run'}).first();
+  const badge=assigned.getByRole('button',{name:'In Studio Run',exact:true});
+  await badge.waitFor();
+  assert(await assigned.locator('input').isDisabled());
+  assert.equal(await assigned.evaluate(el=>getComputedStyle(el).borderTopColor),'rgb(120, 187, 215)');
+  const band=await badge.boundingBox(),photo=await assigned.locator('img').boundingBox();
+  assert(band.y+band.height<=photo.y+1);
+  assert(await assigned.getByRole('button',{name:'View post',exact:true}).isVisible());
+  await badge.click();await idle();
+  assert.equal(await picker.inputValue(),set);
+  await strip.getByText(/Already in Studio Run/i).waitFor();
   await picker.selectOption('');await idle();
   assert(await strip.isHidden());
   assert.deepEqual(errors,[]);

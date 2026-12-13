@@ -173,6 +173,28 @@ class ReviewTests(unittest.TestCase):
             if predicate(page):return page
         self.fail('Expected a reviewable group')
 
+    def test_related_set_badge_can_target_a_draft_outside_the_matching_posts(self):
+        outside = {'forum:outside': {'kind':'forum','label':'Another shoot','key':'forum:outside'}}
+        anchor = add_post_extra(self.bulk, 'Saved photo', outside)
+        self.org.bind()
+        self.act('save', ids=[anchor], name='Other Shoot')
+        target = self.org.state()['undo']['id']
+        row = self.find(lambda r: not r['destination'])
+        pick = row['photos'][0]['id']
+        args = dict(session=row['session'], key=row['key'])
+        with self.assertRaisesRegex(ValueError, 'Set changed'):
+            self.act('approve_likely', **args, ids=[pick], target=target, destination_anchor=anchor)
+        self.org.scores = lambda refs: {anchor:.95}
+        result = self.get(**args, related=True, ids=[pick])
+        saved = next(i for i in result['images'] if i['id']==anchor)
+        self.assertEqual(saved['set_names'], ['Other Shoot'])
+        self.assertEqual(saved['destination_sets'], {target:'Other Shoot'})
+        self.assertTrue(saved['unavailable_reason'])
+        filtered = self.get(**args, related=True, ids=[pick], unassigned_only=True)
+        self.assertNotIn(anchor, [i['id'] for i in filtered['images']])
+        self.act('approve_likely', **args, ids=[pick], target=target, destination_anchor=anchor)
+        self.assertEqual(set(self.org.sets()[target]['members']), {anchor, pick})
+
     def test_related_visual_pick_from_another_post_requires_an_offered_photo(self):
         outside = {'forum:outside': {'kind':'forum','label':'Another shoot','key':'forum:outside'}}
         extra = add_post_extra(self.bulk, 'Independent photo', outside)

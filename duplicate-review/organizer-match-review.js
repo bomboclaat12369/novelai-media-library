@@ -12,7 +12,7 @@ matchStyles.textContent=`
  .match-tools{margin-bottom:12px}.match-tools select{max-width:100%}
  .match-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(168px,1fr));gap:12px}
  .match-photo{margin:0;padding:7px;border:1px solid var(--line);border-radius:8px;min-width:0}
- .match-photo>button:first-child{display:block;width:100%;padding:0;background:#0c1015;border:0}
+ .match-photo>button:first-child,.match-photo>.likely-enlarge{display:block;width:100%;padding:0;background:#0c1015;border:0}
  .match-photo img{display:block;width:100%;height:178px;object-fit:contain}
  .match-photo figcaption{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin:6px 0}
  .match-actions{display:flex;flex-wrap:wrap;gap:4px}.match-examples{display:flex;gap:6px;margin:6px 0 12px}
@@ -132,7 +132,13 @@ async function openMatchReview(period='all'){
     disableUse:g=>g.in_purgatory,viewSet:openSet,useSet:id=>{if(!busy){jumping=true;matchWorkspace.leave();pickOrganizerSet(id)}},
     openPost:p=>task(()=>openInPosts(p.id,p.anchor_id)),goPage:pos=>task(()=>showRelated(pos)),
     tile:(photo,list)=>{
-     const tile=el('figure',undefined,'match-photo'),zoom=button('',()=>openPhoto(photo,list));
+     const tile=el('figure',undefined,'match-photo'),zoom=button('',()=>openPhoto(photo,list),'likely-enlarge');
+     if(photo.sets?.length){
+      tile.classList.add('assigned');
+      const band=el('div',undefined,'likely-membership');
+      for(const name of photo.sets)band.append(el('span','In '+name));
+      tile.append(band);
+     }
      const im=el('img');im.loading='lazy';im.src=imageURL(photo.id,600);im.alt=photo.name;zoom.append(im);tile.append(zoom);
      const source=photo.sources.find(id=>data.posts.some(p=>p.id===id));
      if(source)tile.append(button('View in Posts',()=>task(()=>openInPosts(source,photo.id)),'small quiet'));

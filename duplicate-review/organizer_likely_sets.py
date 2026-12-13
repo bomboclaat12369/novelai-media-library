@@ -296,6 +296,31 @@ def destination_photos(organizer, destination):
             and organizer.catalog[i].get('media_type', 'image') == 'image' and owns_photo(organizer, ownership, i)]
 
 
+def photo_memberships(organizer, groups, ids):
+    """Resolve the same saved and live destinations for both review grids."""
+    placement = organizer.library_placement or {}
+    linked = {g['library_id']: g for g in groups.values() if g.get('library_id')}
+    library_names = placement.get('set_names', {})
+    assigned = {ident: [] for ident in ids}
+    for group in groups.values():
+        for ident in group['members']:
+            if ident in assigned and owns_photo(organizer, group, ident):
+                assigned[ident].append(group)
+    result = {}
+    for ident, memberships in assigned.items():
+        for sid in sorted(live_memberships(organizer, ident)):
+            group = linked.get(sid)
+            if group and ident in group.get('removed_members', ()):
+                continue
+            memberships.append(group or {'id': 'library:' + sid, 'name': library_names.get(sid, 'a Library Set')})
+        names = list(dict.fromkeys(g['name'] for g in memberships))
+        targets = {g['id']: g['name'] for g in memberships if not g.get('in_purgatory')}
+        if not names and organizer.catalog[ident]['sha'] in placement.get('held_set_hashes', ()):
+            names.append('a Set under review')
+        result[ident] = dict(set_names=names, destination_sets=targets)
+    return result
+
+
 def related_page(organizer, review, body, state):
     """Use the Posts ranker, keeping manual picks scoped to this review offer."""
     row = next((r for r in review.rows if r['key'] == body.get('key')), None)
@@ -321,8 +346,10 @@ def related_page(organizer, review, body, state):
                 post.update(shared=post['shared'] + 1, anchor_id=ident)
     result['shoot_posts'] = sorted(posts.values(), key=lambda p: (-p['shared'], p['label'], p['id']))
     connected.update((p['id'], p['anchor_id']) for p in [*result['posts'], *result['shoot_posts']])
+    memberships = photo_memberships(organizer, groups, ids)
     for photo in result['images']:
         ident = photo['id']
+        photo.update(memberships[ident])
         sources = [p for p in organizer.catalog[ident]['sources'] if p in organizer.posts and p not in mixed]
         source = sources[0] if sources else ''
         photo.update(source_key=source, source_label=organizer.posts[source]['label'] if source else '',
@@ -350,15 +377,6 @@ def source_page(organizer, review, body, state):
                 focus_id not in known or source not in organizer.catalog[focus_id]['sources']):
             raise ValueError('Choose a matching post for this group.')
         row.setdefault('browsed_sources', []).append(source)
-    assigned = {}
-    linked = {g['library_id']: g for g in groups.values() if g.get('library_id')}
-    placement = organizer.library_placement or {}
-    library_names = dict(placement.get('set_names', {}))
-    for group in groups.values():
-        if group.get('library_id'):
-            library_names[group['library_id']] = group['name']
-        for ident in group['members']:
-            assigned.setdefault(ident, []).append(group)
     order = body.get('post_order', 'original')
     if order not in ('original', 'similar'):
         raise ValueError('Choose original post order or visual grouping.')
@@ -399,21 +417,13 @@ def source_page(organizer, review, body, state):
     at = page_ids.index(focus) if focus is not None else int(body.get('post_offset', 0))
     offset = max(0, min(at, len(page_ids) - 1)) // limit * limit
     photos = []
-    for ident in page_ids[offset:offset + limit]:
-        memberships = [g for g in assigned.get(ident, ()) if owns_photo(organizer, g, ident)]
-        for sid in sorted(live_memberships(organizer, ident)):
-            group = linked.get(sid)
-            if group and ident in group.get('removed_members', ()):
-                continue
-            memberships.append(group or {'id': 'library:' + sid, 'name': library_names.get(sid, 'a Library Set')})
-        names = [g['name'] for g in memberships]
-        targets = {g['id']: g['name'] for g in memberships if not g.get('in_purgatory')}
-        if not names and organizer.catalog[ident]['sha'] in placement.get('held_set_hashes', ()):
-            names.append('a Set under review')
-        names = list(dict.fromkeys(names))
+    visible_page = page_ids[offset:offset + limit]
+    memberships = photo_memberships(organizer, groups, visible_page)
+    for ident in visible_page:
+        names = memberships[ident]['set_names']
         reason = SHOOT_DECISION if ident in blocked else '' if ident in available else ('In ' + ', '.join(names) if names else 'Unavailable for this group')
         photos.append(dict(organizer.image(ident), source_position=positions[ident], suggested=ident in suggested,
-                           set_names=names, destination_sets=targets, unavailable_reason=reason,
+                           **memberships[ident], unavailable_reason=reason,
                            reason=row.get('seeded_hits', {}).get(ident, {}).get('reason', ''),
                            display_name=organizer.original_name(ident, source)))
     result = {'photos': photos, 'offset': offset, 'total': len(page_ids), 'limit': limit, 'focus_id': focus,
@@ -595,7 +605,7 @@ def validate(organizer, action, body, state, db):
     anchor = body.get('destination_anchor')
     if anchor:
         if (anchor not in organizer.catalog or anchor in organizer.discarded or not destination or
-                not any(anchor in organizer.posts[p]['ids'] for p in matching_posts(organizer, row)) or
+                (anchor not in visual and not any(anchor in organizer.posts[p]['ids'] for p in matching_posts(organizer, row))) or
                 not owns_photo(organizer, destination, anchor)):
             raise ValueError('That photo’s Set changed. Choose the destination again.')
     if not target and len(ids) < 2:
