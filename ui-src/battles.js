@@ -21,6 +21,25 @@
     .naiBattleCard h3{margin:0;text-overflow:ellipsis;overflow:hidden;white-space:nowrap;font-size:16px}.naiBattlePhoto{display:block;width:100%;height:0;min-height:0;flex:1 1 0px;object-fit:contain;background:#080d19;cursor:pointer;border-radius:6px}
     .naiBattleBrowse{display:flex;align-items:center;gap:8px;justify-content:center}.naiBattleBrowse span{color:#bdc7e0}.naiBattleSamples{display:flex;justify-content:center;gap:6px;height:48px;flex-shrink:0}.naiBattleSamples button{padding:2px;min-width:0;width:64px;background:#0b1020}.naiBattleSamples img{width:100%;height:100%;object-fit:contain}.naiBattleSamples button[aria-pressed=true]{border-color:#b9afff}
     .naiBattleChoose{width:100%!important}.naiBattleActions{justify-content:center;margin:6px 0 0}.naiBattleBoard{overflow:auto;flex:1;min-height:0}.naiBattleRow{display:grid;grid-template-columns:50px 60px minmax(130px,1fr) 110px 100px;align-items:center;gap:12px;padding:10px;border-bottom:1px solid #30394f}.naiBattleRow img{width:56px;height:64px;object-fit:contain}.naiBattleRow strong{overflow-wrap:anywhere}.naiBattleRow small{display:block;color:#b5bed5}.naiBattleEmpty{padding:40px 15px;text-align:center;color:#c4cce0}.naiBattleWrap [hidden]{display:none!important}
+    .naiBattleLight.naiHasPicks{display:grid;grid-template-columns:minmax(0,1fr) minmax(270px,36%);grid-template-rows:auto minmax(0,1fr) auto auto;align-items:stretch}
+    .naiHasPicks>.naiLightHeader,.naiHasPicks>.naiCardFlipHint,.naiHasPicks>.naiBattleBrowse{grid-column:1/-1;text-align:center}
+    .naiHasPicks>.naiCardLightStage{grid-row:2;grid-column:1}
+    .naiAlternatives{grid-row:2;grid-column:2;background:#14192b;border:1px solid #353d58;border-radius:12px;padding:12px;display:flex;flex-direction:column;gap:9px;min-width:0;min-height:0;overflow:auto}
+    .naiAlternatives[hidden]{display:none}
+    .naiAlternatives h3{font:600 16px system-ui;margin:0}
+    .naiAlternatives .naiPickPreview{width:100%;max-width:100%;flex:1;min-height:90px;height:0;object-fit:contain;background:#090d1a;border-radius:7px}
+    .naiAltStrip{display:flex;gap:6px;overflow:auto;flex-shrink:0;padding:2px}
+    .naiAltStrip button{flex:0 0 82px;display:flex;align-items:center;flex-direction:column;gap:3px;padding:4px;font-size:11px}
+    .naiAltStrip button[aria-pressed=true]{border-color:#8cedce;background:#1d3d3c}
+    .naiAltStrip img{width:74px;height:80px;object-fit:contain}
+    .naiAlternatives output{color:#c8cfeb;font:13px/1.4 system-ui}
+    .naiAlternatives .naiConfirmSwitch{background:#246557;color:white;border-color:#529e89;min-height:36px}
+    .naiAlternatives .naiConfirmSwitch:disabled{opacity:.5}
+    @media(max-width:760px){
+      .naiBattleLight.naiHasPicks{grid-template-columns:minmax(0,1fr) minmax(0,1fr);padding:6px;gap:5px}
+      .naiAlternatives{padding:6px;gap:5px}
+      .naiAltStrip img{height:50px}
+    }
     .naiBattleLight{position:absolute;inset:0;background:#080b16fa;z-index:2;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:20px;gap:12px}.naiBattleLight img{max-width:96%;max-height:80vh;object-fit:contain}.naiBattleLight .naiBattleBrowse{flex-wrap:wrap}
     @media(max-width:800px){.naiBattleWrap{padding:12px}.naiBattleArena{gap:8px}.naiBattlePhoto{height:38vh}.naiBattleRow{grid-template-columns:30px 45px minmax(90px,1fr) 75px}.naiBattleRow>button{grid-column:3/5}.naiBattleSamples{height:45px}.naiBattleHead h2{font-size:18px}}
 
@@ -124,7 +143,10 @@
     function dismiss(){if(pending)return;clearTimeout(voteReceiptTimer);clearTimeout(seenTimer);seenQueue.clear();closed=true;serial++;preloadGeneration++;clearTimeout(preloadTimer);for(const item of previewCache.values())if(!item.done)item.cancel?.();previewCache.clear();decoded.clear();for(const url of previewObjects)URL.revokeObjectURL(url);previewObjects.clear();clearGrids();lightClose?.();wrap.remove();active=false;root.naiRefreshRankViews?.();previousFocus?.focus?.();}
     async function load(reset=true){
       const current=++serial;preloadGeneration++;clearTimeout(preloadTimer);pending=true;error.textContent='';lock();
-      try{await root.naiCards.load(owner);if(closed||current!==serial)return;const value=await request('cards',{character_id:owner,kind:kind.value});if(closed||current!==serial)return;await prepare(value);if(closed||current!==serial)return;state=value;root.naiRankingsChanged?.(state);if(reset&&state.session){mode.value=state.session.mode;length.value=String(state.session.limit);if(kind.value==='sets')minimum.value=String(state.session.minimum);similar.checked=state.session.similar;category.value=state.session.category||'';}paint();}
+      try{
+        await root.naiFinishShortlists?.();
+        if(closed||current!==serial)return;
+        await root.naiCards.load(owner);if(closed||current!==serial)return;const value=await request('cards',{character_id:owner,kind:kind.value});if(closed||current!==serial)return;await prepare(value);if(closed||current!==serial)return;state=value;root.naiRankingsChanged?.(state);if(reset&&state.session){mode.value=state.session.mode;length.value=String(state.session.limit);if(kind.value==='sets')minimum.value=String(state.session.minimum);similar.checked=state.session.similar;category.value=state.session.category||'';}paint();}
       catch(e){error.textContent=e.message+' If this is your first battle, update and restart the companion.';}
       finally{if(current===serial){pending=false;lock();prefetch()}}
     }
@@ -242,6 +264,88 @@
         show();
         if(focusCard)stage.querySelector('.naiExpandedCard').focus({preventScroll:true});
       }
+      const alternatives = make('aside','naiAlternatives');
+      alternatives.setAttribute('aria-label','Main shortlist');
+      let switching = false;
+      function showAlternatives() {
+        const groups = contextKind === 'images' && !options.setOnly && !multiFace(entry) && entry.alternatives;
+        light.classList.toggle('naiHasPicks', !!groups?.length);
+        alternatives.hidden = !groups?.length;
+        alternatives.replaceChildren();
+        if (!groups?.length) return;
+        const heading = make('h3','','Main shortlist');
+        const select = make('select');
+        select.setAttribute('aria-label','Shortlist Set');
+        for (const group of groups) select.append(new Option(group.name,group.id));
+        const strip = make('div','naiAltStrip');
+        const preview = make('img','naiPickPreview');
+        const status = make('output');
+        const confirm = button('Switch Main photo', switchPhoto, 'naiConfirmSwitch');
+        let chosen, operation;
+        function choose(photo, control) {
+          if (switching) return;
+          chosen = photo;
+          operation = crypto.randomUUID().replaceAll('-','');
+          for (const other of strip.children) other.setAttribute('aria-pressed',String(control === other));
+          picture(preview,photo.id);
+          status.textContent = photo.reserved ? 'Already on a Duo or Trio. Choose another photo.' :
+            'Switching keeps the ranking, favorites, categories and card editions. The current photo returns here as Switched.';
+          confirm.hidden = photo.reserved;
+        }
+        function displaySet() {
+          const group = groups[select.selectedIndex];
+          strip.replaceChildren();
+          for (const [i, photo] of group.photos.entries()) {
+            const control = button('',()=>choose(photo, control));
+            const name = photo.reserved ? 'Duo / Trio' : photo.switched ? 'Switched' : 'Pick ' + (i+1);
+            const img = make('img');
+            img.alt = '';
+            img.loading = 'lazy';
+            img.src = root.naiVersionMediaUrl(new URL('/api/media/'+encodeURIComponent(photo.id)+'/thumb?size=256',location.href));
+            control.append(img,make('span','',name));
+            control.dataset.photoId = photo.id;
+            strip.append(control);
+          }
+          const first = Math.max(0,group.photos.findIndex(p=>!p.reserved));
+          choose(group.photos[first],strip.children[first]);
+        }
+        async function switchPhoto() {
+          if (switching || pending || chosen.reserved) return;
+          if (!preview.complete || !preview.naturalWidth || preview.dataset.mediaId !== chosen.id) {
+            status.textContent = 'Wait for the selected original to load before switching.';
+            return;
+          }
+          switching = true;
+          const target = chosen.id;
+          const panel = light;
+          panel.inert = true;
+          status.textContent = 'Switching Main photo…';
+          let saved = false;
+          try {
+            await request('switch-main',{character_id:owner, set_id:select.value, slot_id:entry.slot_id,
+              from_id:entry.id, to_id:target,
+              revision:kind.value === 'images' ? state.revision : entry.board_revision,
+              switch_revision:entry.switch_revision, operation_id:operation});
+            saved = true;
+            await root.naiReloadLibrary();
+            await load(false);
+            const images = kind.value === 'images' ? state : await request('summary',{character_id:owner,kind:'images'});
+            const replacement = images.entries.find(row=>row.id === target && row.slot_id === entry.slot_id);
+            if (!replacement) throw Error('Refresh Battles to see the current photo.');
+            switching = false;
+            done(false);
+            openLight(replacement,0,images.entries,'images',images.entries,{returnTo:options.returnTo});
+          } catch (err) {
+            status.textContent = (saved ? 'Switch saved. ' : '') + err.message;
+          } finally {
+            panel.inert = false;
+            switching = false;
+          }
+        }
+        alternatives.append(heading,groups.length > 1 ? select : make('strong','',groups[0].name),strip,preview,status,confirm);
+        select.onchange = displaySet;
+        displaySet();
+      }
       const flipSide=button('',()=>turnPhoto());
       const info=button('Info');
       const show=()=>{
@@ -280,11 +384,12 @@
             e.preventDefault();e.stopPropagation();if(!e.repeat)activateFace();
           }
         };
+        showAlternatives();
         showInfo(flipper.dataset.flipped==='true');fit();picture(im,entry.images[index]);if(isVideo(entry.images[index]))front.querySelector('.naiCardPhotoWindow').append(make('span','naiMediaVideoMark','VIDEO'));if(contextKind==='sets'&&!options.setOnly&&!entry.captain_id){const warning=make('span','naiMissingCaptain');warning.append(make('b','','⚠'),make('small','','Choose a captain'));front.querySelector('.naiCardPhotoWindow').append(warning);}flag.refresh();cropFlag?.refresh();
       };
       const adjacent=step=>{collectionIndex=(collectionIndex+step+collection.length)%collection.length;entry=collection[collectionIndex];index=0;show()};
-      const done=(restore=true)=>{historySerial++;sizing.disconnect();light.remove();light=null;lightNavigate=null;lightClose=null;if(titleChanged&&kind.value===contextKind)paint();if(restore&&options.returnTo)options.returnTo();else (view==='board'?board:arena).focus({preventScroll:true})};lightClose=done;
-      lightNavigate=step=>{if(collection&&contextKind==='images')adjacent(step);else{index+=step;show()}};
+      const done=(restore=true)=>{if(switching)return;historySerial++;sizing.disconnect();light.remove();light=null;lightNavigate=null;lightClose=null;if(titleChanged&&kind.value===contextKind)paint();if(restore&&options.returnTo)options.returnTo();else (view==='board'?board:arena).focus({preventScroll:true})};lightClose=done;
+      lightNavigate=step=>{if(switching)return;if(collection&&contextKind==='images')adjacent(step);else{index+=step;show()}};
       const header=make('div','naiLightHeader'),browseGroup=make('div','naiLightToolsGroup'),compareGroup=make('div','naiLightToolsGroup'),editGroup=make('div','naiLightToolsGroup');header.append(label);browseGroup.append(info,flipSide,button('←',()=>lightNavigate(-1)),button('→',()=>lightNavigate(1)));nav.append(browseGroup,compareGroup,editGroup);
       const battleEntry=()=>options.battleEntry||entry;
       compareGroup.append(button('Focus comparisons',()=>{const target=battleEntry();done(false);startSpecific(contextKind,'place',{entry_id:target.id})}),button('Challenge…',()=>{const target=battleEntry();done(false);openChallenge(target,contextKind,options.setOnly?state.entries:rows,()=>openLight(entry,index,collection,contextKind,rows,options))}));
@@ -294,7 +399,7 @@
       if(contextKind==='images'&&!options.setOnly&&entry.trio_face==null)editGroup.append(button('Position card',()=>root.naiCards.adjust(owner,entry.images[index],'image:'+entry.images[index],()=>{titleChanged=true;show()},{entry:cardFace(entry,index),rows,show:view==='board'||showRating.checked})));
       const cropFlag=contextKind==='images'&&!options.setOnly?root.naiCards.cropReviewFlag?.(owner,()=>entry.images[index],message=>error.textContent=message,()=>!pending&&!entry.flagged_for_removal):null;
       if(cropFlag)editGroup.append(cropFlag);
-      editGroup.append(flag,button('Close image',()=>done()));const hint=make('span','naiCardFlipHint');light.append(header,stage,hint,nav);light.onclick=e=>{if(e.target===light||e.target===stage)done()};wrap.append(light);show();nav.querySelector('button')?.focus();
+      editGroup.append(flag,button('Close image',()=>done()));const hint=make('span','naiCardFlipHint');light.append(header,stage,alternatives,hint,nav);light.onclick=e=>{if(e.target===light||e.target===stage)done()};wrap.append(light);show();nav.querySelector('button')?.focus();
     }
     function card(entry,side,index=0){
       const mid=entry.images[index],face=cardFace(entry,index);

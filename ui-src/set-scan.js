@@ -21,7 +21,9 @@
     const info=make('p','naiMatchNote','Checks this character’s non-set images in Main, Review and Purgatory against existing Sets. Every assignment needs your approval. New images are indexed once; later scans reuse the cache. Close and reopen this window to return to the scan, or use Stop scan to end it.');
     const tools=make('div','naiScanTools'),start=make('button','','Start scan'),stop=make('button','','Stop scan'),filter=make('select'),prev=make('button','','Previous'),next=make('button','','Next');filter.setAttribute('aria-label','Scan result filter');stop.hidden=true;filter.hidden=true;prev.hidden=true;next.hidden=true;
     start.disabled=true;tools.append(start,stop,filter,prev,next);
-    const status=make('div','naiMatchStatus'),error=make('div','naiScanError'),progress=make('progress'),review=make('div','naiScanReview'),position=make('div','naiMatchNote');status.setAttribute('role','status');error.setAttribute('role','alert');progress.style.width='100%';progress.hidden=true;
+    const status=make('div','naiMatchStatus'),error=make('div','naiScanError'),progress=make('progress'),review=make('div','naiScanReview'),position=make('div','naiMatchNote');status.setAttribute('role','status');error.setAttribute('role','alert');progress.style.cssText='width:100%;min-height:12px;accent-color:#8e85ff';
+    progress.setAttribute('aria-label','Set scan progress');
+    status.textContent='Preparing Set scan…';
     const note=make('p','naiMatchNote','Stronger leads are a conservative similarity filter, not verified confidence. Other possibilities stay available. “No strong lead” does not prove an image has no matching Set.');
     if(targetSetId)info.textContent='Uses all searchable images in this Set to find missing members among this character’s non-set images in Main, Review and Purgatory. Select matches to add; nothing is assigned automatically.';
     dialog.append(head,modeControl.element,info,tools,status,error,progress,position,review,note);root.append(wrap);
@@ -90,15 +92,18 @@
     }
     start.onclick=async()=>{
       if(running||saving||!ready)return;running=true;mode.disabled=start.disabled=true;error.textContent='';
+      progress.hidden=false;
+      progress.removeAttribute('value');
+      status.textContent='Starting Set scan…';
       try{const fresh=await request('/api/sets/scan',{character_id:owner,matching_mode:mode.value,...(targetSetId?{target_set_id:targetSetId}:{})});session.id=fresh.id;index=0;expanded=false;await follow(fresh);}
-      catch(e){error.textContent=e.message;running=false;mode.disabled=start.disabled=false;}
+      catch(e){progress.hidden=true;status.textContent='';error.textContent=e.message;running=false;mode.disabled=start.disabled=false;}
     };
     stop.onclick=async()=>{stop.disabled=true;try{await request('/api/sets/match-cancel',{id:session.id});status.textContent='Stopping after the current image…';}catch(e){error.textContent=e.message;}finally{stop.disabled=false;}};
     async function resume(){
       if(session.id){try{await follow(await request('/api/sets/match-status?id='+encodeURIComponent(session.id)));}catch(e){session.id=null;error.textContent=e.message;}}
       else{start.textContent='Start scan';status.textContent=mode.value==='photoshoot'?'Ready. First use downloads a 331 MB scene model and builds the scene cache. All remaining images are shown by default; each assignment needs your approval.':'Ready. The scan changes nothing until you click Add to a Set.';}
     }
-    try{const pref=await root.naiMatchingPreferences(owner);if(closed)return;selectSession(pref.mode);ready=true;mode.disabled=start.disabled=false;await resume();}catch(e){error.textContent=e.message;}
+    try{const pref=await root.naiMatchingPreferences(owner);if(closed)return;selectSession(pref.mode);ready=true;mode.disabled=start.disabled=false;await resume();}catch(e){status.textContent='';error.textContent=e.message;}finally{if(!running)progress.hidden=true;}
     if(!closed)start.focus({preventScroll:true});
   };
 })();

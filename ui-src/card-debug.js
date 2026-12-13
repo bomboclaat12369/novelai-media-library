@@ -141,7 +141,11 @@
   const previous=cropButton('Previous',()=>goPage(page-1)),next=cropButton('Next',()=>goPage(page+1));
   approve.dataset.primary='true';approve.title='Approve the ready crops shown on this page';
   const pages=el('div','naiCropPages');pages.append(previous,next);
-  toolbar.append(filters,approve,undo,refresh,pages,status);
+  const analysisBar=el('progress');
+  analysisBar.setAttribute('aria-label','Automatic crop analysis');
+  analysisBar.style.cssText='width:150px;max-width:100%;accent-color:#8e85ff';
+  analysisBar.hidden=true;
+  toolbar.append(filters,approve,undo,refresh,pages,status,analysisBar);
   m.body.append(toolbar,grid,editor);
 
   function setFilter(value){
@@ -177,6 +181,11 @@
    const count=visible.length?((first+1)+'–'+(first+visible.length)+' of '+queue.length+(failed?' · '+failed+(failed===1?' preview':' previews')+' unavailable':'')):'';
    const manual=visible.filter(v=>v.ready&&v.pending&&['unavailable','pending'].includes(v.proposal.analysis_status)).length;
    const remains=filter==='later'?0:pendingIds().length;
+   analysisBar.hidden=!remains||!!scanError;
+   if(!analysisBar.hidden){
+    analysisBar.max=scanned.size+remains;
+    analysisBar.value=scanned.size;
+   }
    const progress=remains?(scanError?remains+' waiting for analysis':'Analyzing '+remains+' more crops…'):'';
    status.textContent=[count,manual?manual+' to check individually':'',filter!=='later'&&missing.size?missing.size+' '+(missing.size===1?'original':'originals')+' unavailable':'',filter==='later'?'':scanError,filter==='all'||!scanError?progress:''].filter(Boolean).join(' · ')||
       (filter==='later'?'No crops saved for later.':filter==='needs'?'No crops need a closer look.':'No automatic crops are available.');

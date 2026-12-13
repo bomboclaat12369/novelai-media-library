@@ -1210,7 +1210,8 @@ class BattleRankings:
                 continue
             priors = self._priors(board)
             sides = entry['images']
-            scores = {mid:self._score(board, mid) for mid in sides}
+            slots = self.store.character(owner).get('battle_slots', {})
+            scores = {mid:self._score(board, slots.get(mid, mid)) for mid in sides}
             source = max(sorted(sides), key=lambda mid:(scores[mid]['rating'], scores[mid]['played'], -scores[mid]['rd']))
             seed = copy.deepcopy(scores[source])
             board['ratings'][ident] = seed
@@ -1297,7 +1298,8 @@ class BattleRankings:
             # Captain lettering is only for eligible main images, never set cards.
             if kind=='images' and row.get('captain_sets'):
                 row['titles'].append({'id':'team_captain','name':'Captain','detail':'Captain of '+', '.join(g['name'] for g in row['captain_sets'])})
-            key=('set:' if kind=='sets' else '')+row['id']
+            # Collection preferences use the displayed photo's public ID.
+            key = 'set:'+row['id'] if kind == 'sets' else row.get('photo_id', row['id'])
             row['automatic_title_ids']=[t['id'] for t in row['titles']]
             overrides=collection.get('title_overrides',{}).get(key,{})
             allowed={'former_number_one':'Former #1',**({'team_captain':'Captain'} if kind=='images' else {})}
@@ -1647,6 +1649,86 @@ class BattleRankings:
                     if upcoming[side] not in candidates:candidates.append(upcoming[side])
         return candidates
 
+    @staticmethod
+    def _revision(board, person):
+        # Reissue the public board revision and pair token after a switch,
+        # including a switch back. Leave persisted ballots and Undo untouched.
+        token = person.get('last_main_switch', {}).get('operation_id')
+        return board['revision'] + (':' + token if token else '')
+
+    def _switch_revision(self, person, mid, groups):
+        # Thumbnail generation and crop analysis can save the Library during
+        # comparison. Only invalidate a choice when its inputs have changed.
+        collection = person.get('collection', {})
+        def properties(ident):
+            media = self.store.media_item(ident) or {}
+            return [ident, person.get('battle_slots', {}).get(ident, ident),
+                    [media.get(k) for k in ('sha256','character_id','in_all','in_review','in_purgatory',
+                                            'flagged_for_removal','categories','favorite','featured','main_added_at')],
+                    [collection.get(k, {}).get(ident) for k in ('titles','title_overrides','editions')]]
+        evidence = [properties(mid)]
+        for group in groups:
+            picks = group.get('main_shortlist', {})
+            evidence.append([group['id'], group.get('name'), group.get('media_ids'), picks,
+                             [properties(i) for i in sorted(picks)]])
+        return hashlib.sha256(json_bytes(evidence)).hexdigest()
+
+    def _image_view(self, result, person, entries):
+        slots = person.get('battle_slots', {})
+        photos = {slot:mid for mid,slot in slots.items()}
+        def photo(slot):
+            return photos.get(slot, slot)
+
+        def project_session(session):
+            if not session:
+                return
+            if session.get('target_id'):
+                session['target_id'] = photo(session['target_id'])
+            pair = session.get('pair')
+            if pair:
+                pair['left'], pair['right'] = photo(pair['left']), photo(pair['right'])
+                if person.get('last_main_switch'):
+                    pair['id'] += ':' + person['last_main_switch']['operation_id']
+            if 'baseline' in session:
+                session['baseline'] = {photo(key):value for key,value in session['baseline'].items()}
+            project_session(session.get('challenge_return'))
+
+        project_session(result['session'])
+        for key in ('placement_batch','preload_entries'):
+            result[key] = [photo(i) for i in result[key]]
+        reserved = {mid for entry in entries.values() if entry['count'] > 1 for mid in entry['images']}
+        alternatives, sources = {}, {}
+        for group in self.store.data.get('sets', []):
+            if group.get('character_id') != person['id'] or group.get('in_purgatory') or not group.get('main_shortlist'):
+                continue
+            choices = []
+            for mid in group['media_ids']:
+                state = group['main_shortlist'].get(mid)
+                if not state:
+                    continue
+                item = self.store.media_item(mid)
+                if (item and item.get('in_all') is False and not self.store._set_photo_problem(group, [mid], {mid:item})):
+                    choices.append({'id':mid, 'switched':state == 'switched', 'reserved':mid in reserved})
+            if choices:
+                alternatives[group['id']] = choices
+                sources[group['id']] = group
+        for row in result['entries']:
+            if row['count'] != 1:
+                continue
+            # Existing viewers, rank badges and crops address the actual photo.
+            row['slot_id'] = row['id']
+            row['id'] = row.pop('photo_id', row['id'])
+            if row.get('flagged_for_removal'):
+                continue
+            for group in row.get('sets', []):
+                if group['id'] in alternatives:
+                    row.setdefault('alternatives', []).append({**group, 'photos':alternatives[group['id']]})
+            if row.get('alternatives'):
+                row['switch_revision'] = self._switch_revision(person, row['id'],
+                    [sources[g['id']] for g in row['alternatives']])
+                row['board_revision'] = result['revision']
+        return result
+
     def _view(self, board, entries, owner, kind, preload=True):
         session = copy.deepcopy(board.get('session'))
         if session and session.get('pair'):
@@ -1666,7 +1748,8 @@ class BattleRankings:
                     for award in awards.values()]
         trophies.sort(key=lambda t: (t.get('earned_at') or '', t['id']), reverse=True)
         if session:session.pop('baseline',None)
-        return {'character_id':owner,'kind':kind,'revision':board['revision'], 'entries':rows,
+        person = self.store.character(owner) if kind == 'images' else {}
+        result = {'character_id':owner,'kind':kind,'revision':self._revision(board, person), 'entries':rows,
                 'session':session, 'can_undo':bool(board.get('undo')), 'votes':board.get('votes',0),
                 'trophies':trophies, 'ranked_count':sum(not r['provisional'] for r in rows), 'rating_model':self.MODEL,
                 'achievements':self._achievement_progress(board,rows),
@@ -1677,6 +1760,7 @@ class BattleRankings:
                 'cards_started_at':(board.get('cards') or {}).get('started_at'),
                 'recorded_votes':len(self._active_history(board)),
                 'preload_entries':self._forecast(board,entries) if preload else []}
+        return self._image_view(result, person, entries) if kind == 'images' else result
 
     def request(self, action, body):
         with self.store.lock:
@@ -1687,6 +1771,14 @@ class BattleRankings:
             board=copy.deepcopy(data['boards'].get(key,{'revision':uuid.uuid4().hex,'ratings':{},'recent':[],'undo':[],'votes':0,'session':None}))
             data['boards'][key]=board
             entries=self._entries(owner,kind)
+            person = self.store.character(owner) if kind == 'images' else {}
+            slots = person.get('battle_slots', {})
+            if slots:
+                # Keep the ranking engine entirely in stable slot coordinates.
+                entries = {slots.get(mid, mid):{**entry, 'id':slots[mid], 'photo_id':mid}
+                           if mid in slots else entry for mid,entry in entries.items()}
+                if action == 'seen' and isinstance(body.get('tokens'), dict):
+                    body = {**body, 'tokens':{slots.get(k,k):v for k,v in body['tokens'].items()}}
             seeded = self._seed_duos(board, entries, owner) if kind == 'images' else []
             if seeded:
                 # Commit ranking and journal outbox together. Read-only views use the private board.
@@ -1694,8 +1786,14 @@ class BattleRankings:
                 data['_tracking_pending'] = seeded
             # A Library action may start from either original photo.
             aliases = {mid:entry['id'] for entry in entries.values() if entry.get('duo_side') or 'trio_face' in entry for mid in entry['images']}
-            if action in ('history', 'place', 'challenge') and aliases:
-                body = {**body, **{k:aliases.get(body[k], body[k]) for k in ('entry_id','opponent_id') if isinstance(body.get(k), str)}}
+            if slots:
+                aliases = {slots.get(mid,mid):value for mid,value in aliases.items()}
+            if action in ('history', 'place', 'challenge') and (aliases or slots):
+                body = dict(body)
+                for field in ('entry_id','opponent_id'):
+                    if isinstance(body.get(field), str):
+                        slot = slots.get(body[field], body[field])
+                        body[field] = aliases.get(slot, slot)
             if action=='cards':
                 data.setdefault('rating_model',self.MODEL)
                 refreshed = kind == 'images' and self._refresh_duo_pair(board, entries, aliases)
@@ -1705,12 +1803,18 @@ class BattleRankings:
                     board['revision']=uuid.uuid4().hex
                     self._save(data)
                 return self._view(board,entries,owner,kind)
-            if action=='history':return self._rating_path(board,str(body.get('entry_id','')),entries)
+            if action == 'history':
+                history = self._rating_path(board, str(body.get('entry_id','')), entries)
+                entry = history['entry']
+                if 'photo_id' in entry:
+                    entry['slot_id'] = entry['id']
+                    entry['id'] = entry.pop('photo_id')
+                return history
             if action=='summary':return self._view(board,entries,owner,kind,preload=False)
             if action=='state':return self._view(board,entries,owner,kind)
             # New boards can be started without persisting a read-only state request.
             existing=self._load()['boards'].get(key)
-            if existing and body.get('revision') != existing['revision']:
+            if existing and body.get('revision') != self._revision(existing, person):
                 raise ValueError('Rankings changed in another window. Refresh battles before continuing.')
             if 'trophies' not in board:
                 board['trophies'] = self._awards(board, self._ranked_rows(board, entries), legacy=True)
@@ -1768,7 +1872,8 @@ class BattleRankings:
                 self._advance_pair(board,entries,previous_pair,'skip')
             elif action=='vote':
                 session=board.get('session');pair=(session or {}).get('pair');outcome=body.get('outcome')
-                if not pair or pair['id']!=body.get('pair_id') or outcome not in ('left','right','tie','skip'):
+                suffix = ':' + person['last_main_switch']['operation_id'] if person.get('last_main_switch') else ''
+                if not pair or pair['id'] + suffix != body.get('pair_id') or outcome not in ('left','right','tie','skip'):
                     raise ValueError('This matchup is no longer active. Refresh battles.')
                 ids=[pair['left'],pair['right']]
                 if any(i not in entries or not self._in_scope(entries[i],session) for i in ids):
@@ -1786,6 +1891,8 @@ class BattleRankings:
                     board['history'].append({'id':event_id,'type':'vote','at':now_iso(),'left':ids[0],'right':ids[1],
                                              'outcome':outcome,'model':self.MODEL,'before':[summary(a),summary(b)],
                                              'after':[summary(board['ratings'][i]) for i in ids]})
+                    if kind == 'images':
+                        board['history'][-1]['photo_ids'] = [list(entries[i]['images']) for i in ids]
                     self._fit_during_vote(board)
                     self._record_rating_path(board,previous_ratings,'vote',pair)
                     board['history'][-1]['after'] = [summary(board['ratings'][i]) for i in ids]
@@ -3998,6 +4105,13 @@ class LibraryStore:
             groups = (*self.data.get("sets", []), *self.data.get("review_sets", []))
         reviewed = {g['id']:g for g in self._saved_data.get('sets',[]) if g.get('reviewed')}
         for group in groups:
+            if group.get('main_shortlist'):
+                members = set(group.get('media_ids', []))
+                kept = {mid: state for mid, state in group['main_shortlist'].items()
+                        if mid in members and mid in media and media[mid].get('in_all') is False}
+                if kept != group['main_shortlist']:
+                    group['main_shortlist'] = kept
+                    changed = True
             if group.get('reviewed') and group.get('id') in reviewed:
                 previous = reviewed[group['id']]
                 if group.get('media_ids') != previous.get('media_ids'):
@@ -4239,6 +4353,120 @@ class LibraryStore:
             self.save()
             return group
 
+    @TrackingJournal.action('manual')
+    def save_shortlist(self, body):
+        with self.lock:
+            group = self.set_item(body.get('set_id'))
+            if (not group or group.get('kind', 'set') != 'set' or group.get('in_purgatory')
+                    or group.get('character_id') != body.get('character_id')):
+                raise ValueError('Choose an active Set.')
+            saved = group.get('main_shortlist', {})
+            changes = body.get('changes')
+            if (not isinstance(changes, dict) or not changes or
+                    any(type(v) is not bool for v in changes.values())):
+                raise ValueError('Select Set photos to shortlist.')
+            if body.get('expected') != saved or body.get('members') != group['media_ids']:
+                raise ValueError('The Set changed. Reopen its shortlist and try again.')
+            result = dict(saved)
+            for mid, checked in changes.items():
+                if checked:
+                    photo = self.media_item(mid)
+                    if self._set_photo_problem(group, [mid], {mid:photo}) or photo.get('in_all', True):
+                        raise ValueError('Choose available Set-only photos.')
+                    result.setdefault(mid, 'shortlisted')
+                else:
+                    result.pop(mid, None)
+            group['main_shortlist'] = result
+            previous = self.revision
+            self.save()
+            return {'main_shortlist':dict(group['main_shortlist']),
+                    'previous_revision':previous, 'revision':self.revision}
+
+    @TrackingJournal.action('manual')
+    def switch_main_photo(self, body):
+        # The board never changes hands. Store the photo-to-slot permutation in
+        # the same atomic write as placement, properties and the journal outbox.
+        with self.lock:
+            owner = body.get('character_id')
+            person = self.character(owner)
+            group = self.set_item(body.get('set_id'))
+            old, new = body.get('from_id'), body.get('to_id')
+            operation = body.get('operation_id')
+            if (not person or not group or group.get('character_id') != owner or group.get('in_purgatory')
+                    or group.get('kind', 'set') != 'set' or not isinstance(operation, str)
+                    or not re.fullmatch(r'[0-9a-f]{32}', operation)
+                    or not all(isinstance(i, str) and i for i in (old,new)) or old == new):
+                raise ValueError('Choose two different photos in the same active Set.')
+            slots = dict(person.get('battle_slots', {}))
+            slot = body.get('slot_id')
+            receipt = dict(operation_id=operation, set_id=group['id'], from_id=old, to_id=new, slot_id=slot)
+            previous = person.get('last_main_switch', {})
+            if previous == receipt:
+                return receipt
+            if previous.get('operation_id') == operation:
+                raise ValueError('This switch has already been used. Reopen the card.')
+            media = {i:self.media_item(i) for i in (old,new)}
+            if self._set_photo_problem(group, [old,new], media):
+                raise ValueError('Both photos must be available in this Set.')
+            before, after = media[old], media[new]
+            board = self.battles._load()['boards'].get(owner+':images')
+            # Derive eligible groups through the same path as the expanded card.
+            current = self.battles.request('summary', {'character_id':owner, 'kind':'images'})
+            row = next((r for r in current['entries'] if r['id'] == old), None)
+            if (not row or not row.get('switch_revision') or body.get('switch_revision') != row['switch_revision']
+                    or slots.get(old, old) != slot
+                    or (board and body.get('revision') != self.battles._revision(board, person))
+                    or not self._in_main(before) or self._in_main(after)
+                    or new not in group.get('main_shortlist', {})):
+                raise ValueError('The shortlist, Main photo or rankings changed. Refresh Battles and try again.')
+            self._require_set_originals([old,new], media)
+            self._require_unused_card_photos(group, 'single', None, [old,new])
+            slots[old], slots[new] = slots.get(new, new), slot
+            person['battle_slots'] = {mid:key for mid,key in slots.items() if mid != key}
+            person['last_main_switch'] = receipt
+
+            def exchange(values):
+                missing = object()
+                a, b = values.pop(old, missing), values.pop(new, missing)
+                if a is not missing:
+                    values[new] = a
+                if b is not missing:
+                    values[old] = b
+
+            collection = person.get('collection')
+            if collection:
+                for field in ('titles', 'title_overrides', 'editions'):
+                    exchange(collection.get(field, {}))
+                collection['revision'] = uuid.uuid4().hex
+            # Move Main sorting evidence with its categories. Review and
+            # replacement dates, source links and all crops stay photo-specific.
+            keys = {'favorites', 'featured', *before.get('categories', []), *after.get('categories', [])}
+            for key in keys:
+                dates = {mid:item['category_added_at'][key] for mid,item in media.items()
+                         if key in item.get('category_added_at', {})}
+                exchange(dates)
+                for mid,item in media.items():
+                    if mid in dates:
+                        item.setdefault('category_added_at', {})[key] = dates[mid]
+                    else:
+                        item.get('category_added_at', {}).pop(key, None)
+            for field in ('categories','favorite','featured','main_added_at'):
+                a, b = before.pop(field, None), after.pop(field, None)
+                if b is not None:
+                    before[field] = b
+                if a is not None:
+                    after[field] = a
+            before.update(in_all=False, main_explicit=False)
+            after.update(in_all=True, main_explicit=True)
+            group['main_shortlist'].pop(new)
+            group['main_shortlist'][old] = 'switched'
+            self._tracking_queue.append(self._tracking_event('decision.main_switch', slot, {
+                **receipt, 'character_id':owner, 'from_sha256':before.get('sha256'),
+                'to_sha256':after.get('sha256'), 'displaced_slot':slots[old],
+                'actor':'manual', 'schema':1, 'at':now_iso()}))
+            self.save()
+            return receipt
+
     def storage_overview(self):
         """Measure on request only. Never follow junctions or inspect external collections."""
         with self.lock:
@@ -4302,6 +4530,12 @@ class LibraryStore:
                 changed=copy.deepcopy(target)
                 def combine(k):
                     return list(dict.fromkeys(target.get(k,[])+source.get(k,[])))
+                if source.get('main_shortlist'):
+                    merged = dict(target.get('main_shortlist', {}))
+                    for mid, state in source['main_shortlist'].items():
+                        if mid not in merged or state == 'switched':
+                            merged[mid] = state
+                    changed['main_shortlist'] = merged
                 aliases=combine('aliases')
                 if source['name'] not in aliases: aliases.append(source['name'])
                 notes='\n\n'.join(dict.fromkeys(n for n in [target.get('notes'),source.get('notes')] if n))
@@ -6964,7 +7198,10 @@ class LibraryStore:
                     value=proposed.get(key,profile.get(key,''))
                     if not isinstance(value,str) or len(value)>80:raise ValueError('Hair and eye colors must be 80 characters or less.')
                     appearance[key]=value.strip()
-                profile = {**appearance,'photos': photos, 'measurements': cleaned, 'notes': notes.strip(), 'revision': uuid.uuid4().hex}
+                position = proposed.get('favorite_position', profile.get('favorite_position', ''))
+                if not isinstance(position, str) or len(position) > 500:
+                    raise ValueError('Favorite position must be 500 characters or less.')
+                profile = {**appearance,'favorite_position':position.strip(),'photos': photos, 'measurements': cleaned, 'notes': notes.strip(), 'revision': uuid.uuid4().hex}
                 previous = character.get('profile')
                 character['profile'] = profile
                 try:
@@ -6979,6 +7216,7 @@ class LibraryStore:
                 raise ValueError('Unknown profile action.')
             profile.setdefault('eye_color', '')
             profile.setdefault('hair_color', '')
+            profile.setdefault('favorite_position', '')
             profile.setdefault('measurements', {})
             profile.setdefault('notes', '')
             profile.setdefault('revision', '')
@@ -8306,7 +8544,8 @@ class LibraryStore:
                 changes["main_explicit"] = bool(explicit)
             if video:
                 changes["in_all"] = False
-            if self._main_categories({**m, "categories": categories}) and explicit is None:
+            shortlisted = any(media_id in g.get('main_shortlist', {}) for g in self.data.get('sets', []))
+            if self._main_categories({**m, "categories": categories}) and explicit is None and not shortlisted:
                 changes[flag] = True
             # Only new assignments (or explicit Main) leave holding areas. Saving
             # unchanged categories or removing one must not silently release Review.
@@ -9351,6 +9590,12 @@ class MediaHandler(BaseHTTPRequestHandler):
                 return
             if path in {"/api/collection/state", "/api/collection/save", "/api/collection/frame", "/api/collection/frame-review", "/api/collection/frame-review-batch", "/api/collection/frame-default", "/api/collection/review", "/api/collection/captain", "/api/collection/title", "/api/collection/title-correction", "/api/collection/edition"}:
                 self._send_json(200, self.store.collection_request(path.rsplit("/", 1)[1], self._read_json()))
+                return
+            if path == '/api/sets/shortlist':
+                self._send_json(200, self.store.save_shortlist(self._read_json()))
+                return
+            if path == '/api/battles/switch-main':
+                self._send_json(200, self.store.switch_main_photo(self._read_json()))
                 return
             if path in {"/api/profile/state", "/api/profile/save"}:
                 self._send_json(200, self.store.profile_request(path.rsplit("/", 1)[1], self._read_json()))

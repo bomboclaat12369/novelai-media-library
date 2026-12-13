@@ -11,13 +11,23 @@
  function download(value,name){const url=URL.createObjectURL(new Blob([JSON.stringify(value,null,2)],{type:'application/json'})),a=make('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}
  async function systemTools(){
   const {panel,status}=dialog('Project tools');panel.append(make('p','Create complete checkpoints from Media Workbench to include organizer and duplicate history. These library checkpoints cover sets, cards, loops and battles.'));
+  const busy=make('progress');
+  busy.style.cssText='width:100%;accent-color:#8e85ff';
+  busy.setAttribute('aria-label','Checkpoint progress');
+  busy.hidden=true;
+  async function checkpoint(action,body,message){
+    status.textContent=message;
+    busy.hidden=false;
+    try{return await request('/api/checkpoints/'+action,body);}
+    finally{busy.hidden=true;}
+  }
   const originals=make('input');originals.type='checkbox';const label=make('label',' Include original library media');label.prepend(originals);
-  const list=make('div');const create=button('Create library checkpoint',async()=>{create.disabled=true;status.textContent='Creating checkpoint…';try{const result=await request('/api/checkpoints/create',{include_media:originals.checked});status.textContent='Saved '+result.id;await refresh()}catch(e){status.textContent=e.message}finally{create.disabled=false}});
-  panel.append(button('Missing file finder',()=>window.naiOpenMissingFiles({host:root,request:(action,body)=>request('/api/missing-files/'+action,body)})),label,create,button('Download diagnostics',async()=>{try{const d=await request('/api/diagnostics');d.interface_version=document.documentElement.dataset.naiMediaPayloadVersion;d.browser_timings=root.naiWorkflowTimings||{};download(d,'media-library-diagnostics.json');status.textContent='Diagnostics downloaded.'}catch(e){status.textContent=e.message}}),status,list);
+  const list=make('div');const create=button('Create library checkpoint',async()=>{create.disabled=true;try{const result=await checkpoint('create',{include_media:originals.checked},'Creating checkpoint…');status.textContent='Saved '+result.id;await refresh()}catch(e){status.textContent=e.message}finally{create.disabled=false}});
+  panel.append(button('Missing file finder',()=>window.naiOpenMissingFiles({host:root,request:(action,body)=>request('/api/missing-files/'+action,body)})),label,create,button('Download diagnostics',async()=>{try{const d=await request('/api/diagnostics');d.interface_version=document.documentElement.dataset.naiMediaPayloadVersion;d.browser_timings=root.naiWorkflowTimings||{};download(d,'media-library-diagnostics.json');status.textContent='Diagnostics downloaded.'}catch(e){status.textContent=e.message}}),status,busy,list);
   async function refresh(){const d=await request('/api/checkpoints');list.replaceChildren();for(const item of d.checkpoints){const row=make('p');row.append(make('span',item.at+' · '+item.label+' '),button('Preview restore',async()=>{try{
-   const p=await request('/api/checkpoints/preview',{id:item.id});list.replaceChildren(make('h3','Restore preview'),make('p',p.current.media+' → '+p.restore.media+' media items; '+p.current.sets+' → '+p.restore.sets+' sets. Battle history will also return to this checkpoint.'));
+   const p=await checkpoint('preview',{id:item.id},'Checking checkpoint…');status.textContent='';list.replaceChildren(make('h3','Restore preview'),make('p',p.current.media+' → '+p.restore.media+' media items; '+p.current.sets+' → '+p.restore.sets+' sets. Battle history will also return to this checkpoint.'));
    for(const name of p.missing_media.slice(0,20))list.append(make('p','Missing: '+name));
-   const apply=button('Restore checkpoint',async()=>{apply.disabled=true;try{await request('/api/checkpoints/restore',{id:item.id,token:p.token});location.reload()}catch(e){status.textContent=e.message;apply.disabled=false}});apply.disabled=!!p.missing_media.length;list.append(apply,button('Back',()=>refresh().catch(e=>status.textContent=e.message)));
+   const apply=button('Restore checkpoint',async()=>{apply.disabled=true;try{await checkpoint('restore',{id:item.id,token:p.token},'Restoring checkpoint…');location.reload()}catch(e){status.textContent=e.message;apply.disabled=false}});apply.disabled=!!p.missing_media.length;list.append(apply,button('Back',()=>refresh().catch(e=>status.textContent=e.message)));
   }catch(e){status.textContent=e.message}}));list.append(row)}}
   await refresh();
  }

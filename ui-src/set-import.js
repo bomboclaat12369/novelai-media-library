@@ -24,6 +24,8 @@
   const style = document.createElement('style');
   style.id = 'nai-media-v251-style';
   style.textContent = `
+    .naiSetUploadStatus{position:fixed;z-index:2147483647;bottom:22px;left:50%;transform:translateX(-50%);display:grid;gap:8px;background:#151932;color:#f1f2ff;padding:14px 18px;border-radius:12px;border:1px solid #545c86;box-shadow:0 5px 25px #0007;width:min(350px,80vw);font:13px system-ui;pointer-events:none}
+    .naiSetUploadStatus progress{width:100%;accent-color:#8e85ff}
     #naiSetUploadBtn,
     #naiAddToOpenSetBtn {
       white-space:nowrap;
@@ -188,6 +190,24 @@
 
     const button = job.button;
     const oldText = button?.textContent || '';
+    const activity = document.createElement('div');
+    activity.className = 'naiSetUploadStatus';
+    activity.setAttribute('role','status');
+    const label = document.createElement('span');
+    label.textContent = 'Preparing Set import…';
+    const bar = document.createElement('progress');
+    bar.setAttribute('aria-label','Set photos imported');
+    bar.max = files.length;
+    activity.append(label,bar);
+    root.append(activity);
+    function importing(index) {
+      label.textContent = 'Adding photo ' + (index+1) + ' of ' + files.length;
+      bar.value = index;
+    }
+    function finishing() {
+      label.textContent = 'Refreshing Set…';
+      bar.removeAttribute('value');
+    }
     if (button) {
       button.disabled = true;
       button.classList.add('busy');
@@ -207,11 +227,13 @@
         const held=await gmRequest({method:'POST',path,headers:{'Content-Type':'application/json'},data:JSON.stringify(values)});
         try {
           for(const [index,file] of files.entries()) {
+            importing(index);
             if(button)button.textContent='Adding '+(index+1)+'/'+files.length;
             await uploadOne(file,characterId,held.id);
           }
         } finally {
           modalRoot.querySelector('[data-close]')?.click();
+          finishing();
           await root.naiOutfitRefreshLibrary();
           await root.naiOpenReviewSets();
         }
@@ -231,6 +253,7 @@
 
       for (let i = 0; i < files.length; i++) {
         if (button) button.textContent = `Adding ${i + 1}/${files.length}`;
+        importing(i);
         const result = await uploadOne(files[i], characterId);
         const item = result?.item;
         if (!item?.id || item.media_type !== 'image') continue;
@@ -252,6 +275,7 @@
       }
 
       if (!setId) throw new Error('No images were added to the set.');
+      finishing();
       await refreshLibrary();
       lastOpenedSetId = setId;
 
@@ -271,6 +295,7 @@
       alert(err?.message || String(err));
       if (button?.isConnected) button.textContent = oldText;
     } finally {
+      activity.remove();
       if (button?.isConnected) {
         button.disabled = false;
         button.classList.remove('busy');

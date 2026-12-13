@@ -713,7 +713,8 @@
       cleanup();
     }};
     activeUploadHandle = control;
-    const progress = message => {
+    let transferBar;
+    const progress = (message, bytes) => {
       if (canceled || activeUploadHandle !== control) return;
       let el = modalRoot.querySelector('#naiUploadProgress253');
       if (!el) {
@@ -724,7 +725,16 @@
           el.style.marginTop = '10px'; side.appendChild(el);
         } else el = modalRoot.querySelector('#importStatus');
       }
-      if (el) el.textContent = message;
+      if (!el) return;
+      el.textContent = message;
+      if (!transferBar) {
+        transferBar = document.createElement('progress');
+        transferBar.style.cssText='width:100%;min-height:10px;accent-color:#8e85ff';
+        transferBar.setAttribute('aria-label','Current file upload');
+        el.after(transferBar);
+      }
+      if (bytes == null || !file.size) transferBar.removeAttribute('value');
+      else { transferBar.max=file.size; transferBar.value=bytes; }
     };
     const request = (path, body, timeout=30000) => new Promise((resolve, reject) => {
       checkCanceled();
@@ -786,7 +796,7 @@
       if (!Number.isSafeInteger(offset) || offset < 0 || offset > file.size) throw new Error('Invalid upload position from companion.');
       while (offset < file.size) {
         checkCanceled();
-        progress(`Saving ${formatBytes(offset)} / ${formatBytes(file.size)} (${Math.floor(offset/file.size*100)}%)…`);
+        progress(`Saving ${formatBytes(offset)} / ${formatBytes(file.size)} (${Math.floor(offset/file.size*100)}%)…`, offset);
         const bytes = new Uint8Array(await file.slice(offset, offset + chunkSize).arrayBuffer());
         checkCanceled();
         const digest = await crypto.subtle.digest('SHA-256', bytes);
@@ -812,6 +822,7 @@
       progress(err?.message || 'Import failed.');
       throw err;
     } finally {
+      transferBar?.remove();
       if (activeUploadHandle === control) activeUploadHandle = null;
     }
   }
@@ -981,8 +992,20 @@
     importCancel = false;
     const categories = importSelectedCategories();
     const characterId = currentCharacterId();
+    progress?.classList.remove('hidden','indeterminate');
+    if (progress) {
+      progress.setAttribute('role','progressbar');
+      progress.setAttribute('aria-label','Import progress');
+      progress.setAttribute('aria-valuemax',String(jobs.length));
+    }
+    function completed(count) {
+      progress?.setAttribute('aria-valuenow',String(count));
+      if (bar) bar.style.width = (100*count/jobs.length)+'%';
+    }
+    completed(0);
     if (reviewAfter) {
       try {
+        if(status)status.textContent='Preparing Rapid Review…';
         const health=await gmRequest({path:'/api/health'});if(!health.persistent_rapid_review)throw Error('Restart the companion to enable the persistent Rapid Review queue.');
         let prepared=0;
         for (const job of jobs) {
@@ -990,19 +1013,18 @@
           if(status)status.textContent=`Saving queue file ${prepared+1} of ${jobs.length}…`;
           const file=job.kind==='file'?job.file:await downloadUrlPreview(job.url);
           if(importCancel)break;
-          await uploadFileChunked(file,characterId,categories,job.url||'',true);prepared++;
+          await uploadFileChunked(file,characterId,categories,job.url||'',true);prepared++;completed(prepared);
         }
         mirroredFiles=[];
         if(prepared && !importCancel)await resumeRapid();
         else await updateResumeButton();
       } catch(err){await updateResumeButton();throw Error(err.message+' Files already saved to the queue are retained. Use Resume Rapid Review.');}
-      finally{importBusy=false;activeUploadHandle=null;}
+      finally{progress?.classList.add('hidden');importBusy=false;activeUploadHandle=null;}
       return;
     }
     const importedIds = [];
     const errors = [];
-    progress?.classList.remove('hidden','indeterminate');
-    if (bar) bar.style.width = '0%';
+
     modalRoot.querySelectorAll('button,input,textarea').forEach(el => { if (!el.matches('[data-close]')) el.disabled = true; });
     modalRoot.querySelectorAll('[data-close]').forEach(el => { el.disabled = false; });
 
@@ -1043,7 +1065,7 @@
           status.classList.remove('bad');
           status.textContent = `Importing ${i + 1} of ${jobs.length}… ${job.kind === 'file' ? job.file.name : job.url}`;
         }
-        if (bar) bar.style.width = `${Math.round((i / jobs.length) * 100)}%`;
+        completed(i);
         try {
           const result = job.kind === 'file'
             ? await uploadFileResilient(job.file, characterId, categories)
@@ -1061,9 +1083,10 @@
           errors.push(`${job.kind === 'file' ? job.file.name : job.url}: ${err?.message || err}`);
         }
       }
-      if (bar) bar.style.width = '100%';
+      if (!importCancel) completed(jobs.length);
 
       if (importCancel) {
+        progress?.classList.add('hidden');
         if (status) status.textContent = `Import canceled. Imported ${importedIds.length} item(s).`;
         return;
       }
