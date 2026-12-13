@@ -196,6 +196,7 @@ class Evolutions(unittest.TestCase):
             self.check_art(player, card, expected, 0)
             purchased = player.action('pack', pack='spotlight', target=owner)
             self.assertTrue(any(r['id'] == ident and r['new'] for r in purchased['state']['pending_pack']['results']))
+            self.check_art(player, card, expected, 0)
             player.action('reveal_done')
             self.check_art(player, card, expected, 1)
             if owner not in founders[:2]:

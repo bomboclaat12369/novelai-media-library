@@ -46,10 +46,11 @@ def matching_card(state, catalog, outfit):
     if source != outfit['library_sha256']:
         return None
     cards = catalog['cards']
+    owned = evolution.visible_owned(state)
     for photo in photos:
-        if photo in state['owned'] and cards[photo].get('source') == 'library' and cards[photo]['owner'] == outfit['owner']:
+        if photo in owned and cards[photo].get('source') == 'library' and cards[photo]['owner'] == outfit['owner']:
             return photo
-    for ident, item in state['owned'].items():
+    for ident, item in owned.items():
         card = cards[ident]
         if card['owner'] != outfit['owner'] or card.get('source') not in evolution.SET_CARDS:
             continue

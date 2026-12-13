@@ -137,6 +137,26 @@ def earned_forms(card, owned):
     return forms[:sum(level <= owned['mastery'] for level in MASTERY_LEVELS[len(forms)])]
 
 
+def hidden_discoveries(state):
+    pack = state.get('pending_pack')
+    if not pack:
+        return set()
+    new = {r['id'] for r in pack['results'] if r['new']}
+    return new - {pack['results'][i]['id'] for i in pack.get('revealed', [])}
+
+
+def visible_owned(state):
+    hidden = hidden_discoveries(state)
+    return {k:v for k,v in state['owned'].items() if k not in hidden} if hidden else state['owned']
+
+
+def proves_photo(card, owned, photo):
+    if card['source'] == 'library':
+        return card['id'] == photo
+    forms = card.get('forms', []) if card['source'] in CARD_SIDES else earned_forms(card, owned)
+    return any(form.get('key') == form_key(card['id'],photo) for form in forms)
+
+
 def public_art(form):
     return {'media_id': form.get('media_id'), 'name': form.get('name'),
             'original_available': bool(form.get('original')), 'image_available': bool(form.get('image'))}

@@ -5,10 +5,10 @@ import math
 import random
 from .catalog import stable
 from . import management as m
-from . import evolution, flavor, wardrobe
+from . import evolution, flavor, videos, wardrobe
 from . import meetings, stage_labels, bookings, engagement, story_reader
 
-VERSION = '1.9.0-local'
+VERSION = '1.10.0-local'
 NIGHT_SPEEDS = (1, 2, 4, 8)
 PACK_RARITY_WEIGHTS = (55, 27, 12, 5, 1)
 PACKS = {'standard': {'name':'Standard','price':100,'count':5},
@@ -331,12 +331,47 @@ def buy_pack(state,catalog,pack,target=None,voucher=False):
     record(state,'pack_bought',pack=pack,target=target,price=price,voucher=voucher,results=results)
 
 
+def reveal_slots(state, catalog, indices):
+    pack = state['pending_pack']
+    revealed = set(pack.get('revealed', []))
+    hidden = evolution.hidden_discoveries(state)
+    seen_photos = None
+    for index in indices:
+        if index in revealed:
+            continue
+        row = pack['results'][index]
+        ident = row['id']
+        if ident in hidden:
+            if seen_photos is None:
+                seen_photos = set(videos.photos_in_cards(catalog,evolution.visible_owned(state)))
+            if not row['new']:
+                first = next(r for r in pack['results'] if r['id']==ident and r['new'])
+                first['new'], row['new'] = False, True
+            photos = videos.photos_in_cards(catalog,{ident:state['owned'][ident]})
+            row['new_photos'] = [p for p in photos if p not in seen_photos]
+            seen_photos.update(photos)
+            hidden.remove(ident)
+        revealed.add(index)
+    pack['revealed'] = sorted(revealed)
+
+
 def command(original,catalog,action,body=None,labels=None):
     state=copy.deepcopy(original);body=body or {}
     m.ensure(state)
     state['journal']=[]
     if m.command(state,catalog,action,body): pass
     elif action=='auto': auto_assign(state)
+    elif action=='photo_favorite':
+        ident, photo, keep = body.get('card'), body.get('photo'), body.get('favorite')
+        if (not isinstance(photo,str) or not photo or type(keep) is not bool or ident not in state['owned']
+                or ident in evolution.hidden_discoveries(state)
+                or not evolution.proves_photo(catalog['cards'][ident],state['owned'][ident],photo)):
+            raise RuleError('Choose a revealed, earned photograph.')
+        favorites = state.setdefault('favorite_photos',{})
+        if keep:
+            favorites.setdefault(photo,ident)
+        else:
+            favorites.pop(photo,None)
     elif action=='engagement':
         engagement.commit(state, body.get('owner'), body.get('route'), body.get('term'), body.get('shifts'))
     elif action=='reading_place':
@@ -427,13 +462,16 @@ def command(original,catalog,action,body=None,labels=None):
     elif action=='reveal':
         if not state['pending_pack']: raise RuleError('No pack is waiting to be revealed.')
         pack=state['pending_pack']
-        if body.get('all') is True: pack['revealed']=list(range(len(pack['results'])))
+        if body.get('all') is True: reveal_slots(state,catalog,range(len(pack['results'])))
         else:
             index=body.get('index')
             if type(index) is not int or not 0<=index<len(pack['results']): raise RuleError('Choose a card in this pack.')
-            pack['revealed']=sorted(set(pack.get('revealed',[])+[index]))
+            reveal_slots(state,catalog,[index])
     elif action=='reveal_done':
         if state['pending_pack']:
+            reveal_slots(state,catalog,range(len(state['pending_pack']['results'])))
+            state['last_pack_discoveries'] = [r['id'] for r in state['pending_pack']['results'] if r['new']]
+            state['last_pack_photos'] = [p for r in state['pending_pack']['results'] for p in r.get('new_photos',[])]
             record(state,'pack_reveal_completed',pack_id=state['pending_pack']['id'])
             state['pending_pack']=None
     elif action=='start': start_night(state)

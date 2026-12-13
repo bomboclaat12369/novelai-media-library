@@ -96,6 +96,17 @@ def validate(state, catalog):
 
     try:
         wardrobe.validate(state)
+        favorites = state.get('favorite_photos',{})
+        if not isinstance(favorites,dict) or any(not isinstance(photo,str) or not photo or ident not in state['owned']
+                or not evolution.proves_photo(catalog['cards'][ident],state['owned'][ident],photo) for photo,ident in favorites.items()):
+            raise ValueError('Invalid favorite photo.')
+        discoveries = state.get('last_pack_discoveries',[])
+        if not isinstance(discoveries,list) or len(discoveries)>5 or any(i not in state['owned'] for i in discoveries):
+            raise ValueError('Invalid last pack.')
+        photos = state.get('last_pack_photos',[])
+        if (not isinstance(photos,list) or len(photos)>20 or any(not isinstance(p,str) or not any(
+                evolution.proves_photo(catalog['cards'][i],state['owned'][i],p) for i in discoveries) for p in photos)):
+            raise ValueError('Invalid last pack photos.')
         engine.engagement.validate(state)
         if type(state.get('pass_routine_extras',False)) is not bool: raise ValueError()
         if 'reading' in state:
@@ -204,6 +215,11 @@ def validate(state, catalog):
             if pack['type'] not in engine.PACKS or len(pack['results'])!=5: raise ValueError()
             if any(c['id'] not in state['owned'] for c in pack['results']): raise ValueError()
             for result in pack['results']:
+                photos = result.get('new_photos',[])
+                ident = result['id']
+                if not isinstance(photos,list) or len(photos)>4 or any(not isinstance(p,str) or not evolution.proves_photo(
+                        catalog['cards'][ident],state['owned'][ident],p) for p in photos):
+                    raise ValueError('Invalid pack photos.')
                 if any(kind+'_side' in result and (catalog['cards'][result['id']].get('source') != kind or result[kind+'_side'] not in sides)
                         for kind, sides in evolution.CARD_SIDES.items()):
                     raise ValueError()

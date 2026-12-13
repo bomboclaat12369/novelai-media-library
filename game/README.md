@@ -154,6 +154,18 @@ payments. You keep your collection and facilities.
 
 ## Cards and source preservation
 
+Choose **View photo** on a revealed pack slot or in your collection to open
+the original photograph inside the game. Use the arrows to browse revealed
+photos in that pack or earned photos across the current album filter. Choose
+**Actual size** to inspect the original pixels. **Back** or Escape returns to
+the card you opened. Browsing photos preserves your equipped face.
+
+**Favorite** marks the photograph for this career, including when it appears
+on another earned card. Select **Cards with favorite photos** in Collection
+to revisit it. Pack labels distinguish a newly collected card, its newly
+discovered photographs, and an extra copy. The album marks discoveries from
+the last completed pack.
+
 Packs contain five cards: Standard $100, Spotlight $200, Themed $200, Premium
 $400 and Collector $600. Premium guarantees an Epic/Legendary when eligible;
 Collector guarantees an unowned card while one remains. Impossible guarantees

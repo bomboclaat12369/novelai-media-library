@@ -58,6 +58,18 @@ class Trios(unittest.TestCase):
             self.assertEqual(art('third')[0],403)
             state = p.action('pack',pack='spotlight',target='a')['state']
             slots = [i for i,row in enumerate(state['pending_pack']['results']) if row['id']==self.ident]
+            self.assertNotIn(self.ident,p.get('state')['derived']['trios'])
+            self.assertEqual(art('first')[0],403)
+            self.assertEqual(p.request('action',{'action':'photo_favorite','body':{'card':self.ident,
+                'photo':self.ids[1],'favorite':True},'revision':p.revision,'id':str(uuid.uuid4())})[0],400)
+            state=p.action('reveal',index=slots[1])['state']
+            opened=state['pending_pack']['results'][slots[1]]
+            self.assertTrue(opened['new'])
+            self.assertFalse(state['pending_pack']['results'][slots[0]]['new'])
+            self.assertEqual(set(opened['new_photos']),set(self.ids)-{'a-photo-0'})
+            p.action('photo_favorite',card=self.ident,photo=self.ids[1],favorite=True)
+            p.action('photo_favorite',card=self.ident,photo='a-photo-0',favorite=True)
+            p.action('photo_favorite',card='a-photo-0',photo='a-photo-0',favorite=False)
             p.action('reveal',all=True)
             for side, mid in zip(evolution.CARD_SIDES['trio'],self.ids):
                 state=p.action('trio_side',card=self.ident,side=side,index=slots[0])['state']
@@ -66,4 +78,8 @@ class Trios(unittest.TestCase):
             self.assertNotIn(self.ident,p.get('state')['derived']['evolutions'])
             p.restore(p.get('export'))
             self.assertEqual(p.get('state')['state']['owned'][self.ident]['trio_side'],'third')
+            self.assertEqual(p.get('state')['state']['favorite_photos'],{self.ids[1]:self.ident})
+            state=p.action('reveal_done')['state']
+            self.assertIn(self.ident,state['last_pack_discoveries'])
+            self.assertIn(self.ids[1],state['last_pack_photos'])
             self.assertEqual(art('fourth')[0],404)

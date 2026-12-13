@@ -69,14 +69,15 @@ class Handler(BaseHTTPRequestHandler):
     def state_payload(self,result=None):
         result=result or self.server.store.read();s=result['state']
         if s:
+            visible = evolution.visible_owned(s)
             result['derived']={'demand':forecast(s)[0],'recurring':recurring_cost(s),'upkeep':upkeep(s),
                                 'week':engagement.planner(s),'story_credits':story_reader.unlocked(s),
                                 'hire_cost':hire_cost(s),'upgrade_costs':{k:upgrade_cost(s,k) for k in UPGRADES},
                                 'meetings':meetings.views(s,self.server.store.catalog),
-                                'evolutions':evolution.progress(self.server.store.catalog,s['owned']),
+                                'evolutions':evolution.progress(self.server.store.catalog,visible),
                                 'wardrobe':wardrobe.views(s,self.server.store.catalog),
                                 'videos':videos.library_views(self.server.store.catalog,s),
-                                **{kind+'s':evolution.side_views(self.server.store.catalog,s['owned'],kind) for kind in evolution.CARD_SIDES},**management.derived(s)}
+                                **{kind+'s':evolution.side_views(self.server.store.catalog,visible,kind) for kind in evolution.CARD_SIDES},**management.derived(s)}
         result['stage_labels']=self.server.store.label_info()
         return result
 
@@ -233,7 +234,8 @@ class Handler(BaseHTTPRequestHandler):
                 store=self.server.store
                 state=store.read()['state']
                 card=store.catalog['cards'].get(ident)
-            if not state or ident not in state['owned']: return self.send(403,{'error':'Collect this card in the game before viewing its artwork.'})
+            if not state or ident not in state['owned'] or ident in evolution.hidden_discoveries(state):
+                return self.send(403,{'error':'Reveal this card before viewing its artwork.'})
             query=urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query,keep_blank_values=True)
             if card and card.get('source') in evolution.CARD_SIDES:
                 kind=card['source']
@@ -269,7 +271,7 @@ class Handler(BaseHTTPRequestHandler):
             if root not in file.parents or not file.is_file(): return self.send(404,{'error':'Asset not found.'})
             return self.send(200,file.read_bytes(),mimetypes.guess_type(file.name)[0] or 'application/octet-stream')
         name='index.html' if path in ('/','/game','/game/') else path.lstrip('/')
-        if name not in ('index.html','app.js','phone.js','style.css','favicon.svg','renderer.js','management-ui.js','departments.js','venue.js','venue.css','illustrations/characters.json','illustrations/patricia-front.png','illustrations/alice-front.png','illustrations/patricia-side.png','illustrations/alice-side.png'): return self.send(404,{'error':'Not found.'})
+        if name not in ('index.html','app.js','gallery.js','phone.js','style.css','favicon.svg','renderer.js','management-ui.js','departments.js','venue.js','venue.css','illustrations/characters.json','illustrations/patricia-front.png','illustrations/alice-front.png','illustrations/patricia-side.png','illustrations/alice-side.png'): return self.send(404,{'error':'Not found.'})
         file=WEB/name
         return self.send(200,file.read_bytes(),mimetypes.guess_type(file.name)[0] or 'text/plain')
 

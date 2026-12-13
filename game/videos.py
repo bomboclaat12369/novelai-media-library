@@ -51,7 +51,7 @@ def new_awards(catalog, state, pairs):
     if not state or not catalog.get('videos'):
         return
     receipts = state.get('earned_videos', {})
-    owned = photos_in_cards(catalog, state['owned'])
+    owned = photos_in_cards(catalog, evolution.visible_owned(state))
     for vid, clip in catalog['videos'].items():
         owner = clip['owner']
         if vid in receipts.get(owner, {}):

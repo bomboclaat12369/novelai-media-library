@@ -1,5 +1,12 @@
 # After Hours — game development and releases
 
+## 1.10.0 — original photos and career favorites
+
+Revealed pack slots and album cards now open original images in a separate
+in-game viewer. Photo navigation preserves the pack or album position.
+Favorites follow the same earned photograph across cards and save recovery.
+A partially opened pack grants access to newly drawn artwork on reveal.
+
 ## 1.9.0 — the first playable week
 
 A lead can work a three-date engagement under the existing night simulation.

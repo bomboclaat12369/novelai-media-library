@@ -133,8 +133,11 @@ function cardHTML(c,{controls=false,isNew=null,packIndex,packSide}={}){
  const sided=faces[c.source]&&o;
  const side=sided?(packSide||selectedSide(c.id)):null;
  const faceLabel=sided?`<small class="evolution-label">${cardKind(c)} · ${escapeHTML(c.name)} · ${faces[c.source][side]}</small>`:'';
+ const photo=photoButton(c,side,line?.forms.at(-1)?.number,packIndex);
+ const discoveries=Number.isInteger(packIndex)?save.pending_pack.results[packIndex].new_photos:null;
+ const photoCount=discoveries?.length?` · ${discoveries.length} new photo${discoveries.length===1?'':'s'}`:'';
  const flip=sided?`<div class="card-actions">${flipButton(c.id,side,packIndex)}</div>`:'';
- return `<article class="card rarity-${c.rarity}"><div class="approved-card" data-card-art="${escapeHTML(c.id)}"${side?` data-side="${side}"`: ''}></div><div class="cardinfo">${isNew!==null?`<span class="new-label">${isNew?'NEW DISCOVERY':'EXTRA COPY'}</span>`:''}<strong>${escapeHTML(p.name)}</strong>${faceLabel}${line?`<small class="evolution-label">${escapeHTML(c.name)} · Form ${line.forms.length}/${line.total}</small>`:''}<small>${rarities[c.rarity]} · ${escapeHTML(specialties[c.specialty])}</small><small>${o?`Mastery ${o.mastery}/5 · ${o.copies} copies${o.studio_award?' · Studio award':''}`:'Not collected yet'}</small>${!c.available?((line||sided)?'<small>Set unavailable for new pulls</small>':'<small>Source unavailable · progress retained</small>'):''}${flip}${controls?`<div class="card-actions"><button data-action="inspect" data-card="${escapeHTML(c.id)}" ${!o?'disabled':''}>View</button>${o&&save.people[c.owner]?`<button data-action="equip" data-owner="${escapeHTML(c.owner)}" data-card="${escapeHTML(c.id)}" ${save.phase!=='prepare'?'disabled':''}>${save.people[c.owner].card===c.id?'Equipped':'Equip'}</button>`:''}${o&&o.copies>1&&o.mastery<5?`<button data-action="mastery" data-card="${escapeHTML(c.id)}" ${save.phase!=='prepare'?'disabled':''}>Use extra · +30 XP</button>`:''}</div>`:''}</div></article>`;
+ return `<article class="card rarity-${c.rarity}"><div class="approved-card" data-card-art="${escapeHTML(c.id)}"${side?` data-side="${side}"`: ''}></div><div class="cardinfo">${isNew!==null?`<span class="new-label">${isNew?'NEW CARD'+photoCount:'EXTRA COPY'}</span>`:controls&&save.last_pack_discoveries?.includes(c.id)?'<span class="new-label">NEW IN LAST PACK</span>':''}<strong>${escapeHTML(p.name)}</strong>${faceLabel}${line?`<small class="evolution-label">${escapeHTML(c.name)} · Form ${line.forms.length}/${line.total}</small>`:''}<small>${rarities[c.rarity]} · ${escapeHTML(specialties[c.specialty])}</small><small>${o?`Mastery ${o.mastery}/5 · ${o.copies} copies${o.studio_award?' · Studio award':''}`:'Not collected yet'}</small>${!c.available?((line||sided)?'<small>Set unavailable for new pulls</small>':'<small>Source unavailable · progress retained</small>'):''}${photo}${flip}${controls?`<div class="card-actions"><button data-action="inspect" data-card="${escapeHTML(c.id)}" ${!o?'disabled':''}>View</button>${o&&save.people[c.owner]?`<button data-action="equip" data-owner="${escapeHTML(c.owner)}" data-card="${escapeHTML(c.id)}" ${save.phase!=='prepare'?'disabled':''}>${save.people[c.owner].card===c.id?'Equipped':'Equip'}</button>`:''}${o&&o.copies>1&&o.mastery<5?`<button data-action="mastery" data-card="${escapeHTML(c.id)}" ${save.phase!=='prepare'?'disabled':''}>Use extra · +30 XP</button>`:''}</div>`:''}</div></article>`;
 }
 function hydrateCards(parent=root){
  for(const slot of parent.querySelectorAll('[data-card-art]')){
@@ -267,7 +270,10 @@ function collection(){
  const name=owner?person(owner).name:'',left=counts.total-counts.owned,search=filter.text.trim().toLowerCase();
  const choices=Object.values(boot.catalog.people);
  const owned=Object.keys(save.owned).filter(id=>!unseen.has(id)).map(card);
+ const favorites=filter.status==='favorites';
+ albumPhotoCards=[];
  const cards=(missing?catalog:owned).filter(c=>{
+  if(favorites&&!cardPhotos(c).some(f=>hasFavorite(f.media)))return false;
   if(owner&&c.owner!==owner||filter.rarity!==''&&c.rarity!==Number(filter.rarity))return false;
   if(missing&&((save.owned[c.id]&&!unseen.has(c.id))||!packEligible(c)))return false;
   if(!search)return true;
@@ -278,12 +284,13 @@ function collection(){
  let html='',pages=1;
  if(!cards.length){
   page=0;
-  const message=missing&&counts.total&&!left?'Every card in this pack pool is collected.':missing?'No missing cards match these filters.':'No collected cards match these filters.';
+  const message=missing&&counts.total&&!left?'Every card in this pack pool is collected.':missing?'No missing cards match these filters.':favorites?'No favorite photos match. Choose Favorite while viewing a photo.':'No collected cards match these filters.';
   html=`<div class="empty">${message}</div>`;
  }else if(missing){
   ({html,pages}=missingCardsTable(cards));
  }else{
   cards.sort((a,b)=>b.rarity-a.rarity||a.id.localeCompare(b.id));
+  albumPhotoCards=cards.map(c=>c.id);
   pages=Math.ceil(cards.length/24);page=Math.max(0,Math.min(page,pages-1));
   html=`<div class="card-grid">${cards.slice(page*24,(page+1)*24).map(c=>cardHTML(c,{controls:true})).join('')}</div>`;
  }
@@ -297,7 +304,7 @@ function collection(){
  return `<div class="pagehead"><div><h1>${owner?escapeHTML(name)+'’s collection':'Your collection'}</h1><p class="collection-count">${progress}</p>
   ${counts.retained?`<p class="note">${counts.retained} previously collected ${counts.retained===1?'card is':'cards are'} outside the current pack pool.</p>`:''}</div></div>
   <div class="filters"><select id="filter-owner" aria-label="Filter girl"><option value="">All girls</option>${choices.map(p=>`<option value="${escapeHTML(p.id)}" ${owner===p.id?'selected':''}>${escapeHTML(p.name)}</option>`).join('')}</select>
-   <select id="filter-status" aria-label="Collection view"><option value="owned" ${missing?'':'selected'}>Collected cards</option><option value="missing" ${missing?'selected':''}>Missing cards</option></select>
+   <select id="filter-status" aria-label="Collection view"><option value="owned" ${!missing&&!favorites?'selected':''}>Collected cards</option><option value="favorites" ${favorites?'selected':''}>Cards with favorite photos</option><option value="missing" ${missing?'selected':''}>Missing cards</option></select>
    <select id="filter-rarity" aria-label="Filter rarity"><option value="">All rarities</option>${rarities.map((r,i)=>`<option value="${i}" ${filter.rarity===String(i)?'selected':''}>${r}</option>`).join('')}</select>
    <input id="search" aria-label="Search collection" placeholder="Search character, category or specialty…" value="${escapeHTML(filter.text)}"></div>
   ${buttons.length?`<div class="collection-actions actions">${buttons.join('')}</div>`:''}
@@ -313,6 +320,10 @@ function hasOpenSelect(){
  catch{return root.activeElement?.tagName==='SELECT';}
 }
 function render(){
+ if(typeof photoView!=='undefined' && photoView){
+  if(photoView.token===boot.token && photoView.packId===save?.pending_pack?.id){photoView.dirty=true;return;}
+  photoView=null;photoDialog.close();photoDialog.replaceChildren();
+ }
  // Replacing a native select closes its picker, even if focus is restored.
  // Keep accepting clock updates; paint the latest state once it is dismissed.
  if(hasOpenSelect()){renderDeferred=true;return;}
@@ -341,7 +352,7 @@ function inspect(id,number){
    <div><h3>${faces[c.source][side]}</h3>
    <div class="form-picker">${flipButton(id,side)}</div>
    <details class="duo-info"><summary>Info</summary><p class="note">${escapeHTML(specialties[c.specialty])} · Mastery ${save.owned[id].mastery}/5 · Copies ${save.owned[id].copies}</p><p class="note">Your album and equipped card show this side.</p>
-   ${art?.original_available?`<a href="/game/api/image/${encodeURIComponent(id)}?original=1&amp;side=${side}" target="_blank" rel="noopener">View original ↗</a>`:''}</details></div></div>`;
+   ${art?.original_available?photoButton(c,side):''}</details></div></div>`;
   hydrateCards(modal);if(!modal.open)modal.showModal();return;
  }
  const line=evolutionOf(id);
@@ -349,13 +360,13 @@ function inspect(id,number){
   const form=number===undefined?line.forms.at(-1):line.forms[number-1];
   if(!form)return;
   const buttons=line.forms.map(f=>`<button type="button" data-action="view-form" data-card="${escapeHTML(id)}" data-form="${f.number}" aria-pressed="${f.number===form.number}">Form ${f.number}</button>`).join('');
-  modal.innerHTML=`<div class="modal-head"><div><h2>${escapeHTML(c.name)}</h2><p class="note">${escapeHTML(person(c.owner).name)} · Evolution card</p></div><button data-action="close-modal" aria-label="Close card">✕</button></div><div class="evolution-view"><div class="approved-card" data-card-art="${escapeHTML(id)}" data-form="${form.number}"></div><div><h3>Form ${form.number} of ${line.total}</h3><p>${line.forms.length} of ${line.total} forms earned</p><div class="form-picker" aria-label="Earned forms">${buttons}</div><p class="note">${line.next_mastery===null?'Final form earned.':`Next form at mastery ${line.next_mastery}. Equip this card for work or use an extra copy in your album.`}</p>${form.original_available?`<a href="/game/api/image/${encodeURIComponent(id)}?original=1&amp;form=${form.number}" target="_blank" rel="noopener">View original ↗</a>`:''}</div></div>`;
+  modal.innerHTML=`<div class="modal-head"><div><h2>${escapeHTML(c.name)}</h2><p class="note">${escapeHTML(person(c.owner).name)} · Evolution card</p></div><button data-action="close-modal" aria-label="Close card">✕</button></div><div class="evolution-view"><div class="approved-card" data-card-art="${escapeHTML(id)}" data-form="${form.number}"></div><div><h3>Form ${form.number} of ${line.total}</h3><p>${line.forms.length} of ${line.total} forms earned</p><div class="form-picker" aria-label="Earned forms">${buttons}</div><p class="note">${line.next_mastery===null?'Final form earned.':`Next form at mastery ${line.next_mastery}. Equip this card for work or use an extra copy in your album.`}</p>${form.original_available?photoButton(c,null,form.number):''}</div></div>`;
   hydrateCards(modal);
   if(!modal.open)modal.showModal();
   else modal.querySelector('[data-action="view-form"][aria-pressed="true"]')?.focus();
   return;
  }
- modal.innerHTML=`<div class="modal-head"><div><h2>${escapeHTML(person(c.owner).name)}</h2><p class="note">${rarities[c.rarity]} · ${escapeHTML(specialties[c.specialty])}</p></div><button data-action="close-modal" aria-label="Close card">✕</button></div>${c.available&&c.image?`<img class="inspect-image" src="${escapeHTML('/game'+c.image)}?original=1" alt="${escapeHTML(c.name)}">`:`<div class="c${person(c.owner).color}" style="max-width:330px;margin:auto">${portrait(c)}</div>`}<p class="source-detail">${escapeHTML(c.name)} · ${c.ranked?'Battle rating snapshot '+Math.round(c.rating):'Unplaced image; included in the catalog.'}</p>`;hydrateCards(modal);modal.showModal();}
+ modal.innerHTML=`<div class="modal-head"><div><h2>${escapeHTML(person(c.owner).name)}</h2><p class="note">${rarities[c.rarity]} · ${escapeHTML(specialties[c.specialty])}</p></div><button data-action="close-modal" aria-label="Close card">✕</button></div>${c.available&&c.image?`<img class="inspect-image" src="${escapeHTML('/game'+c.image)}?original=1" alt="${escapeHTML(c.name)}">`:`<div class="c${person(c.owner).color}" style="max-width:330px;margin:auto">${portrait(c)}</div>`}${photoButton(c)}<p class="source-detail">${escapeHTML(c.name)} · ${c.ranked?'Battle rating snapshot '+Math.round(c.rating):'Unplaced image; included in the catalog.'}</p>`;hydrateCards(modal);modal.showModal();}
 root.addEventListener('click',async e=>{
  const b=e.target.closest('button');if(!b||b.disabled)return;
  if(b.dataset.action==='reconnect'){location.reload();return;}
@@ -364,6 +375,7 @@ root.addEventListener('click',async e=>{
  if(b.dataset.screen){screen=b.dataset.screen;page=0;if(screen==='saves')await loadBackups();render();window.scrollTo(0,0);return;}
  if(b.dataset.page!==undefined){page=Number(b.dataset.page);render();return;}
  const action=b.dataset.action;if(!action)return;
+ if(action==='photo-open'){openPhoto(b);return;}
  if(await phoneAction(b,action))return;
  if(await managementClick(b,action))return;
  if(action==='track-collection'){

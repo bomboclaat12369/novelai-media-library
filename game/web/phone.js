@@ -71,7 +71,8 @@ function phonePeople() {
 }
 function phoneAlbum() {
  const owner=save.collection_target, title=owner?person(owner).name+'’s collection':'Your collection';
- const owned=Object.entries(save.owned).filter(([id])=>!owner||card(id).owner===owner);
+ const hidden=unrevealedDiscoveries();
+ const owned=Object.entries(save.owned).filter(([id])=>!hidden.has(id)&&(!owner||card(id).owner===owner));
  const latest=owned.reduce((day,[,item])=>Math.max(day,item.acquired_day||1),0);
  const picks=owned.filter(([,item])=>(item.acquired_day||1)===latest).slice(0,3);
  return '<h2>'+esc(title)+'</h2><p>'+owned.length+' distinct cards · '+save.pack_vouchers+' Standard pack vouchers</p>'+
