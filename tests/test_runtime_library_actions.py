@@ -18,6 +18,29 @@ class LibraryActionsTests(unittest.TestCase):
     def reviewed(self, group):
         self.store.mark_reviewed(dict(id=group['id'], members=list(group['media_ids']), reviewed=True))
 
+    def test_review_additions_and_batched_review_are_atomic(self):
+        a,b,c,d,e,f = map(self.import_image,range(6))
+        one = self.group('One',a,b)
+        two = self.group('Two',c,d)
+        self.reviewed(one)
+        for photo in (e,f):
+            self.store.update_set(one['id'], add_media_ids=[photo['id']])
+        self.assertEqual(one['review_new_ids'],[e['id'],f['id']])
+        self.store = type(self.store)(self.store.root)
+        self.assertFalse(self.store.set_item(one['id'])['reviewed'])
+        self.assertEqual(self.store.set_item(one['id'])['review_new_ids'],[e['id'],f['id']])
+        groups=[dict(id=g['id'],members=g['media_ids']) for g in (one,two)]
+        body=dict(groups=groups,character_id=self.character['id'],reviewed=True,partial=True)
+        with self.assertRaises(ValueError):
+            self.store.mark_reviewed(dict(body,groups=[groups[0],dict(groups[1],members=[])]))
+        self.assertFalse(self.store.set_item(one['id'])['reviewed'])
+        before=self.store.public_library_bytes()
+        self.assertIs(before,self.store.public_library_bytes())
+        patch=self.store.mark_reviewed(body)
+        self.assertEqual(patch['revision'],self.store.revision)
+        self.assertTrue(all(g['reviewed'] and 'review_new_ids' not in g for g in patch['sets']))
+        self.assertNotEqual(before,self.store.public_library_bytes())
+
     def test_review_survives_reorder_but_new_photo_reopens_set(self):
         a, b, c = map(self.import_image, range(3))
         g = self.group('First', a, b)

@@ -54,12 +54,25 @@
     searchInput.value=value||'';
   }
   const labelOf = () => 'Set';
-  function collectionStats(s){
-    let images=0,videos=0;
-    for(const id of new Set(s.media_ids || [])){const m=root.naiFindMedia(id,library);if(!m || m.in_review)continue;if(m.media_type==='video')videos++;else images++;}
-    return {images,videos};
+  function collectionStats(s) {
+    let images=0,videos=0,main=0,eligible=false;
+    for (const id of new Set(s.media_ids || [])) {
+      const m=mediaById(id);
+      if (!m || m.in_review) continue;
+      if (m.media_type==='video') videos++;
+      else {
+        images++;
+        if (isInMain(m)) main++;
+        else if (!m.in_purgatory && !m.needs_replacement && !m.flagged_for_removal) eligible=true;
+      }
+    }
+    return {images,videos,main,eligible};
   }
-  function counts(s){const {images,videos}=collectionStats(s);return [images&&`${images} image${images===1?'':'s'}`,videos&&`${videos} video${videos===1?'':'s'}`].filter(Boolean).join(' · ')||'Empty';}
+  function counts(s) {
+    const {images,videos,main}=collectionStats(s);
+    return [images && images+' image'+(images===1?'':'s'),images && main+' Main',
+      videos && videos+' video'+(videos===1?'':'s')].filter(Boolean).join(' · ') || 'Empty';
+  }
 
   const ALICE_CHARACTER_ID = '744a53a2ad5b4aa59696ea97e7c645f4';
   let aliceSetSort = 'set-order';
@@ -245,6 +258,15 @@
     .naiSetToolsActions{display:flex;gap:6px;flex-wrap:wrap}
     .naiSetToolsActions button{font-size:11px}
     .naiSetSelect{position:absolute;left:5px;top:30px;z-index:5;width:20px!important;height:20px}
+    .naiReviewActions{display:flex;align-items:center;gap:2px;border-radius:6px;background:#272944;padding-left:6px}
+    .naiReviewActions label{color:#ffcf94}
+    .naiReviewActions:has(input:checked) label{color:#91eed7}
+    #grid #naiReviewedNext{background:transparent;border:none;font-size:15px!important;padding:2px 6px!important}
+    #grid #naiOnlyNew[aria-pressed=true]{background:#5148af}
+    #grid .naiSetSubnav .naiSetReminders .muted{display:none}
+    #grid #naiReviewResume{margin-left:auto;color:#c4c8ec;background:transparent}
+    #grid .naiNewSetPhoto{position:absolute;left:5px;bottom:5px;z-index:3;background:#503314;color:#ffe1a5;padding:3px 5px;border-radius:5px;font:600 11px system-ui;pointer-events:none}
+    #grid .tile:has(.naiLibraryRank) .naiNewSetPhoto{bottom:37px}
     .naiSetBrowserActions{display:flex;gap:6px;flex-wrap:wrap;width:100%}
     .naiSetBreadcrumb{flex-wrap:wrap}
     .naiSetManagerBody{grid-template-columns:minmax(0,1fr)!important}
@@ -382,6 +404,7 @@
   function visibleSetIds(set){
     const q=String(searchInput.value || '').trim().toLowerCase();
     let items=availableSetIds(set).map(mediaById);
+    if(newOnly && !arranging && set.id===openSetId) items=items.filter(item=>set.review_new_ids?.includes(item.id));
     if(shortlistOnly && !arranging && set.id===openSetId && set.id!==RECENT_SET_ID)
       items=items.filter(item=>picks(set)[item.id]);
     if(set?.id===RECENT_SET_ID){
@@ -401,11 +424,11 @@
         return Number(!left) - Number(!right) || direction * (left - right);
       });
     }
-    if(!arranging){
-      if(root.naiOrderDuos)items=root.naiOrderDuos(items,library);
-      if(set && set.id!==RECENT_SET_ID)items=replacementPhotosLast(items,set);
-    }
-    return items.map(m=>m.id);
+    return (arranging ? items : orderedPhotos(items,set)).map(m=>m.id);
+  }
+  function orderedPhotos(items,set) {
+    if (root.naiOrderDuos) items = root.naiOrderDuos(items,library);
+    return set.id===RECENT_SET_ID ? items : replacementPhotosLast(items,set);
   }
   // Preserve the order the user saw, including offscreen tiles in a virtualized Set.
   // Keep the rest available when the Set view had a search or filter applied.
@@ -461,9 +484,32 @@
   let selectingSets=false;
   const chosenSets=new Set();
   const postSet=(path,body)=>gmRequest({method:'POST',path,headers:{'Content-Type':'application/json'},data:JSON.stringify(body)});
+  root.naiApplyLibraryPatch = async patch => {
+    const snapshot = root.naiGetLibrary();
+    if (!patch.revision || snapshot?.revision !== patch.previous_revision ||
+        library?.revision !== patch.previous_revision) {
+      await root.naiReloadLibrary();
+      return;
+    }
+    const changed = new Map(patch.media.map(m=>[m.id,m]));
+    const imageBoardChanged = patch.card_created || patch.media.some(m=>isInMain(m)!==isInMain(mediaById(m.id)));
+    const groups = new Map(patch.sets.map(g=>[g.id,g]));
+    if (changed.size) snapshot.media = snapshot.media.map(m=>changed.get(m.id) || m);
+    snapshot.sets = snapshot.sets.map(g=>groups.get(g.id) || g);
+    snapshot.revision = patch.revision;
+    library = snapshot;
+    if (changed.size) {
+      root.naiRenderCategories();
+      root.naiRefreshSelectedMetadata?.();
+      root.naiReviewApplyLibrary270?.(snapshot,false);
+      root.naiSetVisibilityApplyLibrary281?.(snapshot,false);
+    }
+    root.naiRenderNormalGrid(snapshot);
+    if (imageBoardChanged) root.naiRefreshImageRanks?.();
+  };
+
   async function applySetChanges(){
     await refreshLibrary();root.naiRenderNormalGrid(library);root.naiRefreshSelectedMetadata?.();
-    if(openSetId)renderOpenSet();else if(setsView)renderSetsView();
   }
   function setDialog(title,body,saveText='Save changes'){
     const wrap=document.createElement('div');wrap.className='modalWrap';
@@ -829,6 +875,10 @@
     count.className = 'naiSetCount';
     count.textContent = (set.reviewed?'✓ ':'')+counts(set);
     if(set.reviewed){count.title='Reviewed';tile.title+=' · Reviewed';}
+    else if(set.review_new_ids?.length){
+      count.textContent+=' · '+set.review_new_ids.length+' new';
+      tile.title+=' · Pending · '+set.review_new_ids.length+' new photos';
+    }
     tile.appendChild(count);
 
     const caption = document.createElement('div');
@@ -851,7 +901,7 @@
         event.preventDefault();
         event.stopPropagation();
         const photos=availableSetIds(set).map(mediaById).filter(m=>m?.media_type==='image' && !m.in_purgatory);
-        root.naiOpenSetViewerPreview(set.name,photos,tile);
+        root.naiOpenSetViewerPreview(set.name,orderedPhotos(photos,set),tile);
       });
     }
     root.naiDecorateRanking?.(tile,set,'sets');
@@ -867,6 +917,12 @@
     const selectedCharacter = charSelect.value;
     const suppressSets = selectedCharacter === '__nai_featured__' || selectedCharacter === '__nai_featured_videos__';
 
+    let regular = 0, favorites = 0, held = 0;
+    for (const group of library.sets || []) {
+      if (group.character_id !== selectedCharacter || (group.kind || 'set') !== 'set') continue;
+      if (group.in_purgatory) held++;
+      else { regular++; if (group.favorite) favorites++; }
+    }
     let setsButton = root.getElementById('naiSetsCat');
     if (!setsButton) {
       setsButton = document.createElement('button');
@@ -886,7 +942,7 @@
       const anchor = buttons[2]?.nextSibling || null;
       catWrap.insertBefore(setsButton, anchor);
     }
-    setsButton.innerHTML = `${root.naiIconSvg?.('link') || ''} Sets ${setsForCurrentCharacter(false).length}`;
+    setsButton.innerHTML = `${root.naiIconSvg?.('link') || ''} Sets ${regular}`;
     setsButton.classList.toggle('hidden', suppressSets);
     setsButton.classList.toggle('active', setsView && !openSetId && !favoriteSetsOnly);
     let favoritesButton=root.getElementById('naiFavoriteSetsCat');
@@ -895,12 +951,12 @@
       favoritesButton.onclick=event=>{event.preventDefault();event.stopImmediatePropagation();openSetId=null;setsView=true;favoriteSetsOnly=true;setPurgatory=false;defaultSetSearch();restoreSetSearch();renderSetsView();};
       setsButton.after(favoritesButton);
     }
-    favoritesButton.textContent=`★ Favorite Sets ${setsForCurrentCharacter(false).filter(s=>s.favorite).length}`;
+    favoritesButton.textContent=`★ Favorite Sets ${favorites}`;
     favoritesButton.classList.toggle('hidden',suppressSets);
     favoritesButton.classList.toggle('active',setsView && !openSetId && favoriteSetsOnly);
     let heldButton=root.getElementById('naiSetPurgatoryCat');
     if(!heldButton){heldButton=document.createElement('button');heldButton.id='naiSetPurgatoryCat';heldButton.className='cat naiSetsCat';heldButton.onclick=event=>{event.preventDefault();event.stopImmediatePropagation();setPurgatory=true;favoriteSetsOnly=false;openSetId=null;setsView=true;defaultSetSearch();restoreSetSearch();renderSetsView();};favoritesButton.after(heldButton);}
-    heldButton.textContent='Set Purgatory '+setsForCurrentCharacter(true).filter(s=>s.in_purgatory).length;
+    heldButton.textContent='Set Purgatory '+held;
     heldButton.classList.toggle('hidden',suppressSets);heldButton.classList.toggle('active',setsView&&!openSetId&&setPurgatory);
     setsButton.classList.toggle('active',setsView&&!openSetId&&!favoriteSetsOnly&&!setPurgatory);
     let reviewButton=root.getElementById('naiSetsUnderReview');
@@ -950,7 +1006,7 @@
     return 0;
   }
 
-  let shortlistOnly = false;
+  let shortlistOnly = false, newOnly = false;
   const pendingPicks = new Map();
   function picks(set) {
     return pendingPicks.get(set.id)?.desired || set.main_shortlist || {};
@@ -963,7 +1019,7 @@
     b.title = 'Show shortlisted photos only. Use the check on a Set-only photo to add it.';
     b.setAttribute('aria-pressed', String(shortlistOnly));
     b.disabled = arranging;
-    b.onclick = () => { shortlistOnly = !shortlistOnly; renderOpenSet(); };
+    b.onclick = () => { shortlistOnly = !shortlistOnly; newOnly=false; renderOpenSet(); };
     return b;
   }
   async function savePicks(queue) {
@@ -1042,8 +1098,8 @@
       for(const [v,name] of items)select.append(new Option(name,v));
       select.value=value;label.append(select);popup.append(label);fields.push(select);
     }
-    field('Review status','naiReviewedFilter',[['','Any status'],['no','Not reviewed'],['yes','Reviewed']],reviewChoice);
-    field('Main images','naiMainFilter',[['','Any number'],['no','No Main images'],['yes','Has Main images']],mainChoice);
+    field('Review status','naiReviewedFilter',[['','Any status'],['no','Pending'],['new','New since review'],['yes','Reviewed']],reviewChoice);
+    field('Main images','naiMainFilter',[['','Any number'],['no','No Main images'],['yes','Has Main images'],['eligible','Has unflagged Set-only photos']],mainChoice);
     field('Contains a photo in','naiMemberCategory',[['','Any image category'],...(currentCharacter()?.categories||[]).filter(c=>c.media_type!=='video').map(c=>[c.id,c.name])],imageCategory);
     field('Main shortlist','naiShortlistFilter',[['','Any shortlist'],['yes','Has shortlisted photos'],['switched','Has switched photos']],shortlistChoice);
     const apply=clear=>{[reviewChoice,mainChoice,imageCategory,shortlistChoice]=fields.map(f=>clear?'':f.value);renderSetsView();};
@@ -1051,20 +1107,58 @@
       const b=document.createElement('button');b.type='button';b.textContent=text;b.onclick=()=>apply(text==='Clear filters');popup.append(b);
     }
   }
-  function reviewCheckbox(set){
+  const reviewResumeKey = () => 'nai-pending-set:' + charSelect.value;
+  let pendingOrder = [];
+  async function saveReviews(groups, reviewed) {
+    const patch = await postSet('/api/sets/reviewed',{
+      groups:groups.map(g=>({id:g.id,members:g.media_ids})), character_id:charSelect.value,
+      reviewed, partial:true
+    });
+    if (!patch.sets) throw Error('Restart the updated companion to save Set reviews.');
+    if (reviewed && groups.some(group=>group.id===openSetId)) newOnly=false;
+    await root.naiApplyLibraryPatch(patch);
+  }
+  function reviewControls(set) {
+    const controls=document.createElement('div');
+    controls.className='naiReviewActions';
     const label=document.createElement('label'),box=document.createElement('input');
     box.type='checkbox';box.id='naiReviewedSet';box.checked=!!set.reviewed;
-    label.className='naiReviewedLabel';label.title='I’ve looked through this Set. Adding another photo clears this check.';
-    label.append(box,'Reviewed');
-    box.onchange=async()=>{
-      box.disabled=true;
-      try{
-        const updated=await postSet('/api/sets/reviewed',{id:set.id,members:set.media_ids,reviewed:box.checked});
-        if(updated.reviewed!==box.checked)throw Error('Update the companion to save review status.');
-        await applySetChanges();
-      }catch(e){box.checked=!!set.reviewed;alert(e.message)}finally{box.disabled=false}
-    };
-    return label;
+    label.className='naiReviewedLabel';
+    label.title='Reviewed for Main. New photos return this Set to Pending.';
+    box.setAttribute('aria-label','Reviewed for Main');
+    label.append(box,set.reviewed?'Reviewed':'Pending');
+    controls.append(label);
+    const next=document.createElement('button');
+    next.type='button';next.id='naiReviewedNext';
+    next.textContent='→';
+    next.title=set.reviewed?'Next pending Set':'Mark reviewed and open the next pending Set';
+    next.setAttribute('aria-label',next.title);
+    controls.append(next);
+    async function mark(advance) {
+      box.disabled=next.disabled=true;
+      try {
+        if (!advance || !set.reviewed) await saveReviews([set],advance || box.checked);
+        if (!advance || openSetId!==set.id) return;
+        const index=pendingOrder.indexOf(set.id);
+        const order=pendingOrder.slice(index+1).concat(pendingOrder.slice(0,Math.max(0,index)));
+        const target=order.map(setById).find(g=>g && !g.reviewed && !g.in_purgatory && g.character_id===charSelect.value);
+        if (target) await openSet(target.id,true);
+        else returnToPreviousView();
+      } catch (e) { box.checked=!!set.reviewed;alert(e.message); }
+      finally { box.disabled=next.disabled=false; }
+    }
+    box.onchange=()=>mark(false);
+    next.onclick=()=>mark(true);
+    if (set.review_new_ids?.length) {
+      const fresh=document.createElement('button');
+      fresh.type='button';fresh.textContent=set.review_new_ids.length+' new';
+      fresh.id='naiOnlyNew';fresh.title='Show only photos added since the last review';
+      fresh.setAttribute('aria-pressed',String(newOnly));
+      fresh.disabled=arranging;
+      fresh.onclick=()=>{newOnly=!newOnly;shortlistOnly=false;renderOpenSet();};
+      controls.append(fresh);
+    }
+    return controls;
   }
 
   function planSetAction(a,b=null){
@@ -1148,26 +1242,23 @@
     preview();
   }
 
-  function visibleCollections() {
-    const q=String(searchInput.value || '').trim().toLowerCase(),stats=new Map();
+  function visibleCollections(stats=new Map()) {
+    const q=String(searchInput.value || '').trim().toLowerCase();
     let sets=setsForCurrentCharacter(true).filter(s=>{
       if(!!s.in_purgatory!==setPurgatory)return false;
       if(favoriteSetsOnly && !s.favorite)return false;
       if(setCategory && (setCategory==='__none' ? (s.categories||[]).length : !(s.categories||[]).includes(setCategory)))return false;
+      if(reviewChoice==='new' && !s.review_new_ids?.length)return false;
       if(reviewChoice && !!s.reviewed!==(reviewChoice==='yes'))return false;
       if(shortlistChoice === 'yes' && !Object.keys(picks(s)).length)return false;
       if(shortlistChoice === 'switched' && !Object.values(picks(s)).includes('switched'))return false;
-      if(mainChoice || imageCategory){
-        let main=false,member=false;
-        for(const id of s.media_ids||[]){
-          const item=mediaById(id);
-          if(!item || item.media_type==='video' || item.in_review)continue;
-          if(isInMain(item))main=true;
-          if(imageCategory && item.categories?.includes(imageCategory))member=true;
-        }
-        if(mainChoice && main!==(mainChoice==='yes') || imageCategory && !member)return false;
-      }
       const count=collectionStats(s);stats.set(s.id,count);
+      if(mainChoice==='eligible' && !count.eligible)return false;
+      if(mainChoice==='yes' && !count.main || mainChoice==='no' && count.main)return false;
+      if(imageCategory && !s.media_ids.some(id=>{
+        const m=mediaById(id);
+        return m && !m.in_review && m.media_type!=='video' && m.categories?.includes(imageCategory);
+      }))return false;
       if(videoPresence==='yes' && !count.videos || videoPresence==='no' && count.videos)return false;
       return !q || searchText(s).includes(q);
     });
@@ -1195,7 +1286,9 @@
     const categories=currentCharacter()?.set_categories||[];
     if(setCategory && setCategory!=='__none' && !categories.some(c=>c.id===setCategory))setCategory='';
     if(imageCategory && !(currentCharacter()?.categories||[]).some(c=>c.id===imageCategory))imageCategory='';
-    const sets = visibleCollections();
+    const stats=new Map();
+    const sets = visibleCollections(stats);
+    pendingOrder=sets.map(g=>g.id);
 
     const head=document.createElement('div'); head.className='naiSetBreadcrumb';head.style.flexWrap='wrap';
     const controls=document.createElement('div');controls.style.cssText='display:flex;gap:6px;flex:1 0 100%;min-width:0';
@@ -1225,11 +1318,30 @@
         planSetAction(...pair);
       });
     }
+    const pending = sets.filter(s=>!s.reviewed);
+    if (!setPurgatory && !selectingSets && sets.length) {
+      const resume=action('naiReviewResume', (sets.length-pending.length)+' / '+sets.length+' reviewed'+(pending.length?'  →':''),()=>{
+        const last=localStorage.getItem(reviewResumeKey());
+        const target=pending.find(s=>s.id===last) || pending[0];
+        if(target)openSet(target.id);
+      });
+      resume.title='Resume pending Sets in this view';
+      resume.disabled=!pending.length;
+    }
+    if (selectingSets && !setPurgatory && chosenSets.size) {
+      const mark=action('naiBulkReviewed','Mark reviewed',async()=>{
+        mark.disabled=true;
+        try {
+          await saveReviews([...chosenSets].map(setById),true);
+          chosenSets.clear();selectingSets=false;renderSetsView();
+        } catch(e) { alert(e.message);mark.disabled=false; }
+      });
+    }
     moreSetFilters(controls);
     head.append(actions,controls);
     const empty=document.createElement('div'); empty.className='empty';
     empty.textContent=favoriteSetsOnly?'No favorite sets match this view. Use the star on a set to add it.':'No collections match this view.';
-    root.naiVirtualGrid.render(`sets:${setFilterKey()}:${setPurgatory}:${charSelect.value}:${setCategory}:${favoriteSetsOnly}:${videoPresence}:${collectionSort}:${q}`,sets.map(set=>({key:`set:${set.id}:${!!set.reviewed}:${set.name}:${set.cover_media_id}:${set.cover_source}:${!!set.favorite}:${!!set.possible_duo}:${!!set.possible_evolution}:${set.updated_at || ''}:${availableSetIds(set).join(',')}:${(set.categories||[]).join(',')}:${selectingSets}:${chosenSets.has(set.id)}`,value:set})),{create:entry=>createSetTile(entry.value),empty,header:head,headerKey:`${setFilterKey()}:${setPurgatory}:${videoPresence}:${collectionSort}:${setCategory}:${JSON.stringify(categories)}:${selectingSets}:${chosenSets.size}`});
+    root.naiVirtualGrid.render(`sets:${setFilterKey()}:${setPurgatory}:${charSelect.value}:${setCategory}:${favoriteSetsOnly}:${videoPresence}:${collectionSort}:${q}`,sets.map(set=>({key:`set:${set.id}:${set.review_new_ids?.length}:${stats.get(set.id).main}:${!!set.reviewed}:${set.name}:${set.cover_media_id}:${set.cover_source}:${!!set.favorite}:${!!set.possible_duo}:${!!set.possible_evolution}:${set.updated_at || ''}:${availableSetIds(set).join(',')}:${(set.categories||[]).join(',')}:${selectingSets}:${chosenSets.has(set.id)}`,value:set})),{create:entry=>createSetTile(entry.value),empty,header:head,headerKey:`${setFilterKey()}:${sets.length}:${pending.length}:${q}:${setPurgatory}:${videoPresence}:${collectionSort}:${setCategory}:${JSON.stringify(categories)}:${selectingSets}:${chosenSets.size}`});
   }
 
   root.naiCreateSetTile = createSetTile;
@@ -1306,8 +1418,16 @@
       const remove=document.createElement('button');remove.type='button';remove.id='naiDeleteOpenSet';
       remove.textContent='Delete Set…';remove.onclick=()=>planSetAction(set);popup.append(remove);
       subnav=document.createElement('div');subnav.className='naiSetSubnav';
-      subnav.append(arrange,reviewCheckbox(set));
+      subnav.append(arrange);
+      if(!set.in_purgatory)subnav.append(reviewControls(set));
       if(!set.in_purgatory)subnav.append(shortlistButton(set));
+      if(root.naiPickCardPhotos && !set.in_purgatory && !arranging && collectionStats(set).images>=2){
+        const cards=document.createElement('button');
+        cards.type='button';cards.id='naiPickCards';cards.textContent='Duo / Trio';
+        cards.title='Select photos in order on the grid. You can also right-click the first photo.';
+        cards.onclick=()=>root.naiPickCardPhotos();
+        subnav.append(cards);
+      }
       head.append(subnav);
     }
     if (usesAliceSetSort(set)) {
@@ -1375,18 +1495,24 @@
       cover.setAttribute('aria-label', cover.title);
       cover.setAttribute('aria-pressed', String(chosen));
       cover.disabled = coverSaving;
+      if(set.review_new_ids?.includes(m?.id)){
+        const badge=document.createElement('span');
+        badge.className='naiNewSetPhoto';badge.textContent='New';
+        tile.append(badge);
+      }
       decoratePick(tile,set,m);
       root.naiQuietBadges?.(tile,m);
     };
     const q=String(searchInput.value || '').trim().toLowerCase();
     const shown=ids;
     const empty=document.createElement('div'); empty.className='empty';
-    empty.textContent=shortlistOnly ? 'No matching picks. Turn off Shortlist and use + on Set-only photos.' :
+    empty.textContent=newOnly ? 'No new photos match these filters.' : shortlistOnly ? 'No matching picks. Turn off Shortlist and use + on Set-only photos.' :
       q ? 'No matching media in this collection.' : 'This collection has no media.';
     root.naiRenderSetMedia216(library,shown,{
-      key:`set:${set.id}:${q}:${root.naiCombinedFilterKey?.() || ''}`, header:head, headerKey:`${set.id}:${shortlistOnly}:${Object.keys(picks(set)).length}:${!!set.reviewed}:${set.name}:${ids.length}:${aliceSetSort}:${!!set.favorite}:${!!set.possible_duo}:${!!set.possible_evolution}:${arranging}:${orderSaving}`,
-      decorationKey:`${set.id}:${JSON.stringify(picks(set))}:${set.cover_media_id}:${set.cover_source}:${coverSaving}:${arranging}:${orderSaving}:${set.media_ids.join(',')}`,decorate,empty,
+      key:`set:${set.id}:${q}:${root.naiCombinedFilterKey?.() || ''}`, header:head, headerKey:`${set.id}:${counts(set)}:${newOnly}:${set.review_new_ids?.length}:${shortlistOnly}:${Object.keys(picks(set)).length}:${!!set.reviewed}:${set.name}:${ids.length}:${aliceSetSort}:${!!set.favorite}:${!!set.possible_duo}:${!!set.possible_evolution}:${arranging}:${orderSaving}`,
+      decorationKey:`${set.id}:${set.review_new_ids?.join(',')}:${JSON.stringify(picks(set))}:${set.cover_media_id}:${set.cover_source}:${coverSaving}:${arranging}:${orderSaving}:${set.media_ids.join(',')}`,decorate,empty,
     });
+    root.naiDecorateOpenSet?.();
     updateSetCounter();
   }
 
@@ -1462,38 +1588,52 @@
   root.naiOpenGroupId = () => openSetId;
   root.naiSetBrowserActive = () => setsView && !openSetId;
   root.naiSetArranging = () => arranging || selectingSets;
-  async function openSet(setId) {
+  async function openSet(setId, continuing = false) {
     const characterId = charSelect.value;
-    try { await refreshLibrary(); } catch (err) { alert(err?.message || String(err)); return; }
+    if (!library?.revision || !setById(setId)) {
+      try { await refreshLibrary(); } catch (err) { alert(err.message); return; }
+    }
     if (charSelect.value !== characterId) return;
     const set = setById(setId);
-    if (!set) return;
-    root.naiPrepareGroupOwner?.(library,set.character_id);
-    returnView = {
-      categoryKey: openSetId===RECENT_SET_ID ? 'recent_set_items' : setsView ? (favoriteSetsOnly?'favorite_sets':'sets') : currentCategoryKey(),
-      search: String(searchInput.value || ''),
-      scrollTop:grid.scrollTop,
-      searchScope,
-    };
-    arranging=false;
-    aliceSetSort='set-order';
-    shortlistOnly = false;
+    if (!set || set.character_id !== characterId) return;
+    root.naiPrepareGroupOwner?.(library,characterId);
+    if (!set.reviewed && !set.in_purgatory && setId!==RECENT_SET_ID)
+      localStorage.setItem(reviewResumeKey(),set.id);
+    if (!continuing) {
+      if(!setsView)pendingOrder = setsForCurrentCharacter(false).map(g=>g.id);
+      returnView = {
+        categoryKey: openSetId===RECENT_SET_ID ? 'recent_set_items' : setsView ? (favoriteSetsOnly?'favorite_sets':'sets') : currentCategoryKey(),
+        search: String(searchInput.value || ''), scrollTop:grid.scrollTop, searchScope
+      };
+    }
+    arranging = shortlistOnly = newOnly = false;
+    aliceSetSort = 'set-order';
     openSetId = setId;
-    setsView = false;defaultMediaSearch();
-
-    internalSearch = true;
-    try {
-      searchInput.value = '';
-      searchInput.dispatchEvent(new Event('input', {bubbles:true, composed:true}));
-    } finally {
-      internalSearch = false;
-    }
+    setsView = false;
+    defaultMediaSearch();
+    if (searchInput.value) clearSetSearchFromMedia();
     renderOpenSet();
-    if(setId!==RECENT_SET_ID && set.cover_media_id && root.naiGetSplitView?.()){
-      const previous=uiState().activeSlot===1?1:0;
-      root.naiSetActiveSlot(1);await root.naiSelectMedia(set.cover_media_id);root.naiSetActiveSlot(previous);
+    if (setId === RECENT_SET_ID) return;
+    const ids = availableSetIds(set);
+    const cover = ids.includes(set.cover_media_id) ? set.cover_media_id : ids[0];
+    if (cover) {
+      const previous = uiState().activeSlot === 1 ? 1 : 0;
+      const temporary = root.naiGetSplitView?.() && previous !== 1;
+      if (temporary) root.naiSetActiveSlot(1);
+      // selectMedia captures its slot before decoding. Restore focus immediately,
+      // so a slow cover can never steal the next click.
+      const display = root.naiSelectMedia(cover);
+      if (temporary) root.naiSetActiveSlot(previous);
+      await display;
     }
-
+    const revision = library.revision;
+    if (!revision || openSetId !== setId || root.naiSelectingImages?.()) return;
+    try {
+      const latest = await gmRequest({path:'/api/library/revision'});
+      if (latest.revision && latest.revision !== revision && library.revision === revision &&
+          openSetId === setId && charSelect.value === characterId && !root.naiSelectingImages?.() && !arranging)
+        await root.naiReloadLibrary();
+    } catch (_) { /* Browsing the loaded snapshot also works offline. */ }
   }
 
   function returnToPreviousView() {
@@ -2042,7 +2182,7 @@
 
   // Run before the base character-change renderer can reuse the Set query.
   charSelect.addEventListener('change',()=>{
-    reviewChoice=mainChoice=imageCategory='';
+    reviewChoice=mainChoice=imageCategory=shortlistChoice='';
     selectingSets=false;chosenSets.clear();
     if(setsView || openSetId || searchScope==='files'){setsView=false;openSetId=null;clearSetSearchFromMedia();}
   },true);
@@ -2091,9 +2231,6 @@
     thumbUrls.clear();
   }, {once:true});
 
-  refreshLibrary().then(() => {
-    ensureControls();
-    collapseNormalGrid();
-    ensureFullscreenThumbButtons();
-  }).catch(() => {});
+  // The base loader distributes one snapshot to all Library views.
+  ensureFullscreenThumbButtons();
 })();

@@ -34,6 +34,7 @@
   function close(restoreFocus = false) {
     if (!current) return;
     const { panel, controller, trigger, covered, playing } = current;
+    clearTimeout(current.warmTimer);
     current = null;
     controller.abort();
     panel.remove();
@@ -44,7 +45,15 @@
     if (restoreFocus && trigger.isConnected) trigger.focus({ preventScroll: true });
   }
 
+  function previewUrl(photo, count) {
+    const url = new URL('/api/media/' + encodeURIComponent(photo.id) + '/thumb', location.href);
+    const width = viewer.clientWidth / (count <= 4 ? 2 : 4);
+    url.searchParams.set('size', Math.max(256, Math.min(1024, Math.ceil(width * devicePixelRatio))));
+    return root.naiVersionMediaUrl(url);
+  }
+
   function draw() {
+    clearTimeout(current.warmTimer);
     const { photos, start, sheets, previous, next, range } = current;
     const batch = photos.slice(start, start + pageSize);
     const end = start + batch.length;
@@ -71,11 +80,22 @@
         figure.dataset.mediaId = photo.id;
         figure.title = img.alt;
         img.onerror = () => { img.replaceWith(element('span','setPreviewEmpty','Photo unavailable')); };
-        img.src = root.naiVersionMediaUrl(new URL('/api/media/' + encodeURIComponent(photo.id) + '/original', location.href));
+        img.src = previewUrl(photo,batch.length);
         figure.append(img, element('figcaption','',String(number)));
         sheet.append(figure);
       });
       sheets.append(sheet);
+    }
+    // Warm two previews at low priority only after the current page settles.
+    if (end < photos.length && navigator.connection?.saveData !== true) {
+      current.warmTimer = setTimeout(() => {
+        if (document.hidden || root.naiMediaSuspended) return;
+        for (const photo of photos.slice(end,end+2)) {
+          const img = new Image();
+          img.fetchPriority = 'low';
+          img.src = previewUrl(photo,photos.length-end);
+        }
+      },450);
     }
   }
 

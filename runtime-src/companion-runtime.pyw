@@ -4103,7 +4103,8 @@ class LibraryStore:
         changed = False
         if groups is None:
             groups = (*self.data.get("sets", []), *self.data.get("review_sets", []))
-        reviewed = {g['id']:g for g in self._saved_data.get('sets',[]) if g.get('reviewed')}
+        reviewed = {g['id']:g for g in self._saved_data.get('sets',[])
+                    if g.get('reviewed') or 'review_new_ids' in g}
         for group in groups:
             if group.get('main_shortlist'):
                 members = set(group.get('media_ids', []))
@@ -4112,13 +4113,17 @@ class LibraryStore:
                 if kept != group['main_shortlist']:
                     group['main_shortlist'] = kept
                     changed = True
-            if group.get('reviewed') and group.get('id') in reviewed:
-                previous = reviewed[group['id']]
-                if group.get('media_ids') != previous.get('media_ids'):
-                    added = set(group.get('media_ids',[])) - set(previous.get('media_ids',[]))
-                    if any(media.get(i,{}).get('media_type')=='image' for i in added):
-                        group['reviewed']=False
-                        changed=True
+            previous = reviewed.get(group['id'])
+            if previous and group.get('media_ids') != previous.get('media_ids'):
+                # Keep a running list across imports until the next review.
+                existing = set(previous.get('media_ids', []))
+                pending = set(previous.get('review_new_ids', []))
+                additions = [mid for mid in group.get('media_ids', [])
+                             if (mid not in existing or mid in pending)
+                             and media.get(mid, {}).get('media_type') == 'image']
+                if additions or 'review_new_ids' in group:
+                    group.update(reviewed=False, review_new_ids=additions)
+                    changed = True
             evolution = group.get('after_hours_evolution')
             if isinstance(evolution, dict) and type(evolution.get('version')) is int and evolution['version'] == 1:
                 # Check before removing departed members: even a four-to-three change needs another review.
@@ -4266,7 +4271,12 @@ class LibraryStore:
         combined = previous + [entry]
         self.data["undo_history"] = combined[-20:]
         try:
-            self.save(media_ids=[entry['media_id']] if entry['kind']=='fields' else None)
+            ids = None
+            if entry['kind'] == 'fields':
+                ids = [entry['media_id']]
+            elif entry['kind'] == 'bulk_images':
+                ids = [change['id'] for change in entry['changes']]
+            self.save(media_ids=ids)
         except Exception:
             self.data["undo_history"] = previous
             raise
@@ -4322,7 +4332,12 @@ class LibraryStore:
                     self.media_item(change['id']).update(copy.deepcopy(change['after']))
                 self._save_undo(dict(kind='bulk_images', media_id=plan[0]['id'], changes=plan,
                                      label='Edit '+str(len(plan))+' images · '+field.replace('_',' ')))
-            return {'changed':len(plan)}
+            result = {'changed':len(plan)}
+            if body.get('partial'):
+                changed = {change['id'] for change in plan}
+                groups = [g for g in self.data['sets'] if changed.intersection(g.get('media_ids', []))]
+                result.update(self._library_patch(body['revision'], groups, changed))
+            return result
 
     def _undo_images(self, entry, history):
         for change in entry['changes']:
@@ -4342,16 +4357,33 @@ class LibraryStore:
         self.save()
 
     @TrackingJournal.action("manual")
-    def mark_reviewed(self,body):
+    def mark_reviewed(self, body):
         with self.lock:
-            group=self.set_item(body.get('id'))
-            if not group or type(body.get('reviewed')) is not bool:
-                raise ValueError('Choose a saved Set and review status.')
-            if group.get('media_ids')!=body.get('members'):
-                raise ValueError('The photos have changed. Reopen the Set before marking it reviewed.')
-            group['reviewed']=body['reviewed']
-            self.save()
-            return group
+            requests = body.get('groups', [body])
+            if not isinstance(requests, list) or not requests or type(body.get('reviewed')) is not bool:
+                raise ValueError('Choose saved Sets and a review status.')
+            groups = []
+            for request in requests:
+                group = self.set_item(request.get('id')) if isinstance(request, dict) else None
+                if (not group or group.get('kind', 'set') != 'set' or
+                        ('groups' in body and group.get('character_id') != body.get('character_id'))):
+                    raise ValueError('Choose saved Sets belonging to this character.')
+                if group.get('media_ids') != request.get('members'):
+                    raise ValueError('The photos changed. Refresh before marking the Set reviewed.')
+                groups.append(group)
+            previous = self.revision
+            for group in groups:
+                group['reviewed'] = body['reviewed']
+                group.pop('review_new_ids', None)
+            self.save(media_ids=[])
+            if body.get('partial'):
+                return self._library_patch(previous, groups)
+            return groups[0]
+
+    def _library_patch(self, previous, groups, media_ids=()):
+        return {'previous_revision':previous, 'revision':self.revision,
+                'sets':[self._public_set(g) for g in groups],
+                'media':[copy.deepcopy(self.media_item(mid)) for mid in media_ids]}
 
     @TrackingJournal.action('manual')
     def save_shortlist(self, body):
@@ -4378,7 +4410,7 @@ class LibraryStore:
                     result.pop(mid, None)
             group['main_shortlist'] = result
             previous = self.revision
-            self.save()
+            self.save(media_ids=[])
             return {'main_shortlist':dict(group['main_shortlist']),
                     'previous_revision':previous, 'revision':self.revision}
 
@@ -5889,7 +5921,10 @@ class LibraryStore:
             else:
                 group.pop('after_hours_trios', None)
             self._advance_set_recency(group,set_change_iso())
-            self.save()
+            revision = self.revision
+            self.save(media_ids=[])
+            if body.get('partial') and trio:
+                return self._library_patch(revision, [group], ids)
             return copy.deepcopy(group)
 
     @TrackingJournal.action('manual')
@@ -5945,7 +5980,10 @@ class LibraryStore:
             else:
                 group['after_hours_duo'] = copy.deepcopy(duo)
             self._advance_set_recency(group,set_change_iso())
-            self.save()
+            revision = self.revision
+            self.save(media_ids=[])
+            if body.get('partial') and duo:
+                return self._library_patch(revision, [group], ids)
             return copy.deepcopy(group)
 
     @staticmethod
@@ -5976,14 +6014,31 @@ class LibraryStore:
                     'path':str(path),'sha256':m.get('sha256',''),'bytes':m.get('file_bytes')})
             return records
 
+    def _public_set(self, group):
+        result = copy.deepcopy(group)
+        date = self._set_recency(group)
+        if date != group.get('updated_at'):
+            result['recent_updated_at'] = date
+        return result
+
+    def _public_data(self):
+        private = {'sets', 'undo_history', 'duplicate_replacements', 'duplicate_cleanups', 'rapid_queue',
+                   'rapid_states', 'review_sets', 'organizer_review_links', '_tracking_store',
+                   '_tracking_pending', '_tracking_batch', '_set_recency_restore_event'}
+        return {**{k:v for k,v in self.data.items() if k not in private},
+                'sets':[self._public_set(g) for g in self.data.get('sets', [])], 'revision':self.revision}
+
     def public_library(self) -> dict[str, Any]:
         with self.lock:
-            result = json.loads(json.dumps({**{k: v for k, v in self.data.items() if k not in ("undo_history", "duplicate_replacements", "duplicate_cleanups", "rapid_queue", "rapid_states", "review_sets", "organizer_review_links", "_tracking_store", "_tracking_pending", "_tracking_batch", "_set_recency_restore_event")}, "revision": self.revision}))
-            for group in result.get('sets', []):
-                date = self._set_recency(group)
-                if date != group.get('updated_at'):
-                    group['recent_updated_at'] = date
-            return result
+            return json.loads(json_bytes(self._public_data()))
+
+    def public_library_bytes(self):
+        # Concurrent readers share one immutable encoding of the committed revision.
+        with self.lock:
+            if getattr(self, '_public_revision', None) != self.revision:
+                self._public_bytes = json_bytes(self._public_data())
+                self._public_revision = self.revision
+            return self._public_bytes
 
     def duplicate_catalog(self, character_id: str = "") -> dict[str, Any]:
         """Only live image records; filesystem leftovers are never reference images."""
@@ -9187,7 +9242,9 @@ class MediaHandler(BaseHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
 
     def _send_json(self, status: int, obj: Any) -> None:
-        body = json_bytes(obj)
+        self._send_json_bytes(status, json_bytes(obj))
+
+    def _send_json_bytes(self, status, body):
         self.send_response(status)
         self._cors()
         self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -9463,7 +9520,7 @@ class MediaHandler(BaseHTTPRequestHandler):
             if path == "/api/tracking/status":
                 self._send_json(200,self.store.tracking.diagnostics());return
             if path == "/api/library":
-                self._send_json(200, self.store.public_library())
+                self._send_json_bytes(200, self.store.public_library_bytes())
                 return
             if path == "/api/media/metadata-index":
                 self._send_json(200, self.store.metadata_index_status())

@@ -38,9 +38,10 @@
   root.appendChild(style);
   let snapshot=null, index=new Map();
   function memberships(id,lib){
-    if(lib!==snapshot){snapshot=lib;index=new Map();for(const s of lib?.sets || [])if((s.kind||'set')==='set')for(const mid of s.media_ids || []){if(!index.has(mid))index.set(mid,[]);index.get(mid).push(s);}}
+    if(lib?.sets!==snapshot){snapshot=lib?.sets;index=new Map();for(const s of lib?.sets || [])if((s.kind||'set')==='set')for(const mid of s.media_ids || []){if(!index.has(mid))index.set(mid,[]);index.get(mid).push(s);}}
     return index.get(id)||[];
   }
+  root.naiPhotoSets=memberships;
   let indexedSets, cardByPhoto = new Map();
   function cardFor(id, lib) {
     if (!lib?.sets) return null;

@@ -75,6 +75,7 @@
     if (!snapshot) return;
     library = snapshot;
     if (!Array.isArray(library.sets)) library.sets = [];
+    if (root.naiOpenGroupId?.()) decorateOpenSet();
     scheduleVisibility();
   };
 
@@ -361,6 +362,7 @@
   }
 
   root.naiDecorateSetManager=decorateManager;
+  root.naiDecorateOpenSet=decorateOpenSet;
   function scheduleDecorate() {
     [0, 35, 120].forEach(ms => setTimeout(() => {
       decorateOpenSet();
@@ -398,8 +400,5 @@
   // character changes. No polling and no DOM-wide mutation observer are used.
   charSelect.addEventListener('change',()=>{lastOpenedSetId=null;managerEditingId=null;library=root.naiGetLibrary() || library;});
 
-  refreshLibrary().then(() => {
-    scheduleDecorate();
-    scheduleVisibility();
-  }).catch(() => {});
+  // The base viewer supplies the initial snapshot through naiSetVisibilityApplyLibrary281.
 })();

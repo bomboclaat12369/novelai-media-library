@@ -1,9 +1,11 @@
 {
   "schema": 1,
-  "id": "workbench-video-review-viewer-2.0.137",
+  "id": "library-fast-sets-2.9.64",
   "components": [
+    "standalone",
+    "runtime",
     "workbench"
   ],
   "publish": true,
-  "workbench_notes": "Open Videos to play collection clips and downloads. Check duplicates compares footage across encodes and small trims. Every pair needs your decision, including exact copies. Quarantine has Undo. Full-screen photo actions work on the open photo across Organizer and Auto-match. Added progress bars for longer tasks including matching, imports, video checks and storage."
+  "workbench_notes": "Bundles the Library companion for faster browsing and edits, pending Set reviews and Duo or Trio creation from thumbnails."
 }

@@ -404,6 +404,37 @@
     }
   }
 
+  // A thumbnail selection uses the same reservation and recipe rules as the editors.
+  root.naiCardTargets = (ids, library, openId) => {
+    if (!ids.length || ids.length > 3 || root.naiViewerOnly) return [];
+    const eligible = root.naiPhotoSets(ids[0],library).filter(group =>
+      !group.in_purgatory && (!openId || group.id === openId) &&
+      ids.every(id => group.media_ids.includes(id)));
+    if (!eligible.length) return [];
+    const photos = new Map();
+    for (const group of eligible) {
+      for (const [id, media] of setPhotos(group,library,group.media_ids)) photos.set(id,media);
+    }
+    removeReservedPhotos(photos,library);
+    if (ids.some(id=>!photos.has(id))) return [];
+    return eligible.filter(group=>group.media_ids.filter(id=>photos.has(id)).length >= 2);
+  };
+
+  root.naiCreateThumbnailCard = async (group, ids, title, slot) => {
+    const trio = ids.length === 3;
+    const kind = trio ? 'trio' : 'duo';
+    const recipe = {version:1,media_ids:ids};
+    if (trio) {
+      recipe.name = title.trim();
+      recipe.crops = Object.fromEntries(ids.map(id=>[id,{x:.5,y:.5,zoom:1}]));
+    }
+    const suffix = trio || group.after_hours_duo ? '/' + slot : '';
+    const saved = await root.naiOutfitRequest('/api/sets/'+group.id+'/'+kind+suffix, {
+      expected:null, [kind]:recipe, partial:true
+    });
+    await root.naiApplyLibraryPatch({...saved,card_created:true});
+  };
+
   root.naiEditSetTrio = function(group, library, request, onSave, slot) {
     const owner = library.characters.find(character => character.id === group.character_id);
     if (!owner || (group.kind || 'set') !== 'set' || root.naiViewerOnly) return;

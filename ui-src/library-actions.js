@@ -43,9 +43,16 @@
     .naiInfo div>div {display:flex;justify-content:space-between;padding:4px 0;gap:8px}
     .naiInfo button {float:right;margin-top:12px}
     #naiBulk {display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:6px;font-size:12px;background:#20274a}
+    #naiBulk input {min-width:90px;flex:1;max-width:200px;padding:6px 9px;border-radius:6px;background:#10142a;border:1px solid #535a86;color:#f3f4ff}
+    #grid .tile.naiPicked .naiPickMain{visibility:hidden}
+    #naiBulk [hidden] {display:none!important}
+    #naiBulk #naiCancelImages {order:5;margin-left:auto}
+    #naiBulk #naiMakeCard {background:#574bbe}
+    #naiBulk progress {width:85px;accent-color:#968bff}
+    #naiBulk [role=status] {color:#ffe1b6}
     #naiBulk select {width:auto;min-width:75px;max-width:175px;flex:1}
     #grid .tile.naiPicked {box-shadow:inset 0 0 0 3px #afa4ff;outline:3px solid #afa4ff;outline-offset:-3px}
-    #grid .tile.naiPicked::after {content:'✓';position:absolute;inset:5px auto auto 5px;color:white;background:#5649cc;border:1px solid white;border-radius:50%;width:22px;text-align:center;line-height:22px;z-index:12}
+    #grid .tile.naiPicked::after {content:attr(data-pick-order);position:absolute;inset:5px auto auto 50%;transform:translateX(-50%);color:white;background:#5649cc;border:1px solid white;border-radius:50%;width:22px;text-align:center;line-height:22px;z-index:12}
   `;
   function info(title){
     const dialog=add(root,'dialog');dialog.className='naiInfo';
@@ -112,10 +119,102 @@
   let selection=null,last=null;
   root.naiSelectingImages=()=>!!selection;
   const selectable=m=>m?.media_type==='image' && m.character_id===owner() && !m.in_review && !m.in_purgatory;
+  const target=add(bar,'select');
+  target.setAttribute('aria-label','Card Set');
+  const name=add(bar,'input');
+  name.setAttribute('aria-label','Trio title');
+  name.maxLength=80;
+  name.placeholder='Trio title';
+  const showSet=button(bar,'naiShowCardSet','Show Set',async()=>{
+    const ids=[...chosen], groupId=target.value;
+    end();
+    await root.naiOpenGroup(groupId);
+    if(root.naiOpenGroupId()===groupId) startCards(ids);
+  });
+  const create=button(bar,'naiMakeCard','',saveCard);
+  const message=add(bar,'span');
+  message.setAttribute('role','status');
+  const wait=add(bar,'progress');
+  wait.setAttribute('aria-label','Saving selection');
+  wait.hidden=true;
+  target.onchange=()=>{name.value=target.selectedOptions[0].textContent.slice(0,80);};
+  function groupsFor(ids){
+    return root.naiCardTargets?.(ids,library(),root.naiOpenGroupId?.()) || [];
+  }
+  function startCards(ids=[]) {
+    if (selection?.saving) return;
+    if (selection) end();
+    start();
+    if (!selection) return;
+    selection.cards=true;
+    for(const id of ids) chosen.add(id);
+    paint();
+  }
+  root.naiPickCardPhotos=()=>startCards();
+  function cardActions() {
+    const ids=[...chosen], groups=groupsFor(ids);
+    const picking=!!selection?.cards;
+    action.hidden=apply.hidden=picking;
+    category.hidden=picking || !action.value.startsWith('category');
+    if (picking) count.textContent=ids.length===0?'Choose the first photo':
+      ids.length===1?'Choose the second photo':ids.length===2?'Front → back · Pick a third for Trio':'Trio · 1 → 2 → 3';
+    const prior=target.value;
+    target.replaceChildren(...groups.map(g=>new Option(g.name,g.id)));
+    if (groups.some(g=>g.id===prior)) target.value=prior;
+    else if(groups.length)target.onchange();
+    target.hidden=groups.length<2;
+    showSet.hidden=!picking || !groups.length || !!root.naiOpenGroupId?.();
+    name.hidden=ids.length!==3 || !groups.length;
+    create.hidden=!groups.length || ids.length<2;
+    create.textContent=ids.length===3?'Save Trio':'Save Duo';
+    if(picking && ids.length && !groups.length) message.textContent='Choose available photos from one Set.';
+  }
+  async function saveCard(){
+    if(!selection || selection.saving)return;
+    const ids=[...chosen], group=groupsFor(ids).find(g=>g.id===target.value);
+    if(!group || ids.length<2) return;
+    if(ids.length===3 && !name.value.trim()){name.focus();return;}
+    const draft=selection;
+    draft.saving=true;
+    draft.slot ||= crypto.randomUUID().replaceAll('-','');
+    bar.inert=true;
+    wait.hidden=false;
+    message.textContent='Saving…';
+    try {
+      await root.naiCreateThumbnailCard(group,ids,name.value,draft.slot);
+      if(selection===draft)end();
+    } catch(error) {
+      message.textContent=error.message;
+    } finally {
+      draft.saving=false;
+      bar.inert=false;
+      wait.hidden=true;
+    }
+  }
+  grid.addEventListener('contextmenu',event=>{
+    const tile=event.target.closest('.tile[data-id]');
+    if (!tile || root.naiSetArranging?.() || !groupsFor([tile.dataset.id]).length) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if(selection?.cards) tile.click();
+    else startCards([tile.dataset.id]);
+  },true);
+
   function paint(){
+    message.textContent='';
     count.textContent=chosen.size+' selected';
+    cardActions();
+    paintTiles();
+  }
+  function paintTiles(){
     apply.disabled=!chosen.size||!!selection?.saving;
-    for(const tile of grid.querySelectorAll('.tile[data-id]'))tile.classList.toggle('naiPicked',chosen.has(tile.dataset.id));
+    const order=new Map([...chosen].map((id,i)=>[id,i+1]));
+    for(const tile of grid.querySelectorAll('.tile[data-id]')){
+      const position=order.get(tile.dataset.id);
+      tile.classList.toggle('naiPicked',!!position);
+      if(position)tile.dataset.pickOrder=position;
+      else delete tile.dataset.pickOrder;
+    }
   }
   function end(){
     selection=null;last=null;chosen.clear();bar.hidden=true;paint();
@@ -148,11 +247,18 @@
       const a=all.indexOf(last),b=all.indexOf(mid);
       if(a>=0&&b>=0)ids=all.slice(Math.min(a,b),Math.max(a,b)+1);
     }
+    if(selection.cards){
+      ids=[mid];
+      if(!chosen.has(mid) && !groupsFor([...chosen,mid]).length){
+        message.textContent=chosen.size===3?'Remove a pick before adding another.':'Pick available photos from the same Set. Duo and Trio photos are reserved.';
+        return;
+      }
+    }
     const remove=chosen.has(mid);
     for(const i of ids)if(selectable(item(i)))remove?chosen.delete(i):chosen.add(i);
     last=mid;paint();
   },true);
-  new MutationObserver(()=>{if(selection)paint()}).observe(grid,{childList:true,subtree:true});
+  new MutationObserver(()=>{if(selection)paintTiles()}).observe(grid,{childList:true,subtree:true});
   for(const key of ['search','characterSelect'])id(key).addEventListener('input',()=>{if(selection)end()},true);
   root.addEventListener('click',e=>{
     if(selection&&e.target.closest('#categories,.naiSetBreadcrumb,.naiSetSubnav,#mediaModes,.right .toolbar')&&!e.target.closest('#naiLibToolsPanel'))end();
@@ -163,10 +269,9 @@
     const payload={character_id:selection.character_id,revision:selection.revision,ids:[...chosen],field:action.value.slice(0,-1),value:action.value.endsWith('+'),category:category.value};
     selection.saving=true;apply.disabled=cancel.disabled=true;
     try{
-      await root.naiOutfitRequest('/api/images/edit-selection',payload);
+      const result=await root.naiOutfitRequest('/api/images/edit-selection',{...payload,partial:true});
       end();
-      await root.naiReloadLibrary();
-      root.naiRefreshCollectionView?.(library());
+      await root.naiApplyLibraryPatch(result);
     }catch(e){alert(e.message)}
     finally{cancel.disabled=false;if(selection){selection.saving=false;paint()}}
   }
