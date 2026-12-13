@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updater_bytes": 11056,
-  "updater_sha256": "35050e18e613ae37c04813142b5b106f547482c191cded3883f2848a79d8ce9c",
-  "version": "1.9.0"
+  "updater_bytes": 11057,
+  "updater_sha256": "756288a492f32ba1b3e3b592497629f7c8ad9f09f273a4e53c8d93516870fe27",
+  "version": "1.10.0"
 }
