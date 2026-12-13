@@ -1,4 +1,17 @@
 /* Illustrated lounge. Collection/card styling stays with the approved renderer. */
+.phone-strip{margin:12px 0 18px;padding:10px 16px;border-inline-start:3px solid var(--gold);background:var(--panel);display:flex;align-items:center;justify-content:space-between;gap:12px}
+.phone-strip small,.phone-contact p{display:block;color:var(--muted);margin:4px 0}
+.phone-desk{max-width:900px;margin:auto}.phone-desk nav,.phone-orders .actions{display:flex;gap:8px;flex-wrap:wrap}
+.phone-desk nav{padding-bottom:18px;border-bottom:1px solid var(--line);margin-bottom:24px}
+.phone-desk nav [aria-pressed=true]{color:var(--gold);border-color:var(--gold)}
+.phone-desk h2,.phone-desk h3{margin:0 0 8px}.phone-desk p{margin:8px 0 16px;line-height:1.55}
+.phone-offers{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(250px,100%),1fr));gap:14px;margin:16px 0}
+.phone-offer,.phone-contact,.phone-orders{border:1px solid var(--line);border-radius:12px;background:var(--panel);padding:18px;margin:8px 0}
+.phone-offer small,.phone-dates small{display:block;color:var(--gold);margin-bottom:6px}
+.phone-dates{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(180px,100%),1fr));list-style:none;gap:12px;padding:0;margin:24px 0}
+.phone-dates li{border-top:2px solid var(--line);padding:12px 0}.phone-dates [aria-current]{border-color:var(--gold)}
+.phone-dates span{display:block;color:var(--muted);margin-top:6px}.phone-reader{max-width:66ch;margin:18px auto}
+.reader-prose{white-space:pre-wrap;overflow-wrap:anywhere;font:1.14rem/1.75 Georgia,serif;margin:24px 0}.reader-list li{margin:10px 0}
 .pack-budget{margin:12px 0;padding-top:8px;border-top:1px solid var(--line)}
 .budget-line,.contract-receipts dl>div{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:2px 10px;font-size:12px}
 .budget-line{padding:3px 0;color:var(--muted)}

@@ -1,5 +1,14 @@
 # After Hours — game development and releases
 
+## 1.9.0 — the first playable week
+
+A lead can work a three-date engagement under the existing night simulation.
+The phone shows coverage and fees before acceptance, remembers completed
+work and offers a makeup after a missed target. Signed shoots and stays
+have their own opening routes. A local reader tracks unlocked selections,
+completed reading and the last paragraph. Private material is supplied
+separately from the release.
+
 ## 1.8.0 — Three-Card Monte Trios
 
 The shared Library fixture Evening Deal (TR-017) passed the pack reveal

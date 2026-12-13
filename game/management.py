@@ -116,14 +116,19 @@ def reservations(state, owner=None, day=None):
 
 def assignment(state, owner, day=None):
     booked = reservations(state, owner, day)
-    return booked[0]['department'] if booked else state['people'][owner]['role']
+    if booked:
+        return booked[0]['department']
+    date = state.get('engagement',{}).get('pending')
+    if date and date['day'] == (state['day'] if day is None else day):
+        return date['shifts'].get(owner,state['people'][owner]['role'])
+    return state['people'][owner]['role']
 
 
 def club_staffing_conflicts(state):
     reserved = {p for contract in reservations(state) for p in ops.cast(contract)}
     conflicts = []
     for role, facility in (('room', 'rooms'), ('lounge', 'lounge')):
-        owners = [owner for owner, worker in state['people'].items() if worker['role'] == role and owner not in reserved]
+        owners = [owner for owner in state['people'] if owner not in reserved and assignment(state,owner) == role]
         capacity = state['facilities'][facility]
         if len(owners) > capacity:
             conflicts.append({'role': role, 'capacity': capacity, 'owners': owners})

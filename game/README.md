@@ -46,6 +46,27 @@ companion was not replaced or updated.
 
 ## The operating loop
 
+Open **Phone → Calendar** before a shift to start a seven-night engagement
+with someone on your team. The quote lists the fee, assignment and any
+one-night coverage. Signed Studio and Resort reservations take priority.
+Your usual plan returns the next night. On the third and seventh nights,
+the available dates reflect the lead’s actual work. Miss a target and a
+makeup date opens. Upcoming dates can wait until you have time to play them.
+
+**Play to next decision** runs the live venues under your current plan.
+The phone can remember an order to pass private-room extras in this mode.
+Other choices still stop the clock. The weekend album deal exchanges
+some of the cash fee for a Standard pack voucher on completion.
+
+**Phone → Story** opens selections from a separately configured local
+export. A completed night or a pack unlocks the first selection. Reading
+progress is saved per career. The game checks the source, index and
+paragraphs before displaying them. On Windows the private configuration
+is `%LOCALAPPDATA%\AfterHours\story-source.json` with `source`, `index`
+and `index_sha256` fields. A separate installation can set
+`AFTER_HOURS_STORY_CONFIG` to another configuration file. The game also
+runs without a story source.
+
 - **Prepare:** choose prices, assignments, rest/training and equipment. Save
   up to twelve named plans. Auto assign respects reservations and tired
   workers. Every employed person receives $30/night, including at rest.

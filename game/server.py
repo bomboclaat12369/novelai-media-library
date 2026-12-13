@@ -26,7 +26,7 @@ if __package__ in (None,''):
 from game.catalog import demo_catalog,read_library,public_catalog
 from game.engine import PACKS,PACK_RARITY_WEIGHTS,UPGRADES,NIGHT_SPEEDS,RuleError,forecast,upkeep,recurring_cost,hire_cost,upgrade_cost
 from game.store import GameStore,Conflict
-from game import bookings, evolution, management, meetings, stage_labels, videos, wardrobe, writing
+from game import bookings, evolution, management, meetings, stage_labels, videos, wardrobe, writing, engagement, story_reader
 
 WEB=Path(__file__).resolve().parent/'web'
 PROJECT=WEB.parents[1]
@@ -70,6 +70,7 @@ class Handler(BaseHTTPRequestHandler):
         result=result or self.server.store.read();s=result['state']
         if s:
             result['derived']={'demand':forecast(s)[0],'recurring':recurring_cost(s),'upkeep':upkeep(s),
+                                'week':engagement.planner(s),'story_credits':story_reader.unlocked(s),
                                 'hire_cost':hire_cost(s),'upgrade_costs':{k:upgrade_cost(s,k) for k in UPGRADES},
                                 'meetings':meetings.views(s,self.server.store.catalog),
                                 'evolutions':evolution.progress(self.server.store.catalog,s['owned']),
@@ -141,6 +142,18 @@ class Handler(BaseHTTPRequestHandler):
     def get_game(self):
         path=urllib.parse.unquote(urllib.parse.urlparse(self.path).path)
         if path.startswith('/game/'): path=path[5:]
+        if path == '/api/story':
+            if self.headers.get('X-Game-Token') != self.server.token:
+                return self.send(403,{'error':'Open the reader in your game.'})
+            query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            number = query.get('episode',[''])[0]
+            if number and not re.fullmatch(r'[0-9]{1,2}',number):
+                return self.send(400,{'error':'Unknown selection.'})
+            with self.server.operation_lock:
+                state = self.server.store.read()['state']
+                if not state: return self.send(403,{'status':'locked'})
+                result = story_reader.load(self.server.story_config,story_reader.unlocked(state),int(number) if number else None)
+            return self.send(200,result)
         if path.startswith('/api/video/'): return self.clip_response()
         if path=='/api/player-presence':
             session=self.server.suite_session
@@ -256,7 +269,7 @@ class Handler(BaseHTTPRequestHandler):
             if root not in file.parents or not file.is_file(): return self.send(404,{'error':'Asset not found.'})
             return self.send(200,file.read_bytes(),mimetypes.guess_type(file.name)[0] or 'application/octet-stream')
         name='index.html' if path in ('/','/game','/game/') else path.lstrip('/')
-        if name not in ('index.html','app.js','style.css','favicon.svg','renderer.js','management-ui.js','departments.js','venue.js','venue.css','illustrations/characters.json','illustrations/patricia-front.png','illustrations/alice-front.png','illustrations/patricia-side.png','illustrations/alice-side.png'): return self.send(404,{'error':'Not found.'})
+        if name not in ('index.html','app.js','phone.js','style.css','favicon.svg','renderer.js','management-ui.js','departments.js','venue.js','venue.css','illustrations/characters.json','illustrations/patricia-front.png','illustrations/alice-front.png','illustrations/patricia-side.png','illustrations/alice-side.png'): return self.send(404,{'error':'Not found.'})
         file=WEB/name
         return self.send(200,file.read_bytes(),mimetypes.guess_type(file.name)[0] or 'text/plain')
 
@@ -398,6 +411,7 @@ def build_server(port=8877,save=None,library=None,preview=False,restartable=Fals
         save=candidate
     server.store=GameStore(save,cat);server.token=secrets.token_urlsafe(32)
     server.preview=preview;server.library_root=root
+    server.story_config=story_reader.config_path(preview)
     server.restartable=restartable;server.restarting=False
     server.operation_lock=threading.RLock()
     owner=os.environ.get('AFTER_HOURS_SUITE_OWNER','')

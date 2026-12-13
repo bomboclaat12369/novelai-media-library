@@ -6,9 +6,9 @@ import random
 from .catalog import stable
 from . import management as m
 from . import evolution, flavor, wardrobe
-from . import meetings, stage_labels, bookings
+from . import meetings, stage_labels, bookings, engagement, story_reader
 
-VERSION = '1.8.0-local'
+VERSION = '1.9.0-local'
 NIGHT_SPEEDS = (1, 2, 4, 8)
 PACK_RARITY_WEIGHTS = (55, 27, 12, 5, 1)
 PACKS = {'standard': {'name':'Standard','price':100,'count':5},
@@ -244,6 +244,7 @@ def settle(state):
     if state['phase'] != 'night' or state['night']['wave'] != 6:
         raise RuleError('This night is not ready to settle.')
     night = state['night']
+    engagement_result = engagement.settle(state)
     costs = recurring_costs(state)
     training_cost = sum(night['assignments'][p]=='train' for p in state['people'])*15
     costs.update(training=training_cost, decisions=night['decision_costs'])
@@ -267,6 +268,8 @@ def settle(state):
         report['booking_history'] = copy.deepcopy(night['booking_history'])
         report['duration'] = night['duration']
         report['booking_rules_version'] = night.get('booking_rules_version', 3)
+    if engagement_result:
+        report['engagement'] = engagement_result
     state['reports'] = (state['reports']+[report])[-40:]
     for key, value in [('revenue',night['revenue']),('expenses',expense),('services',night['served'])]:
         state['totals'][key] += value
@@ -334,6 +337,28 @@ def command(original,catalog,action,body=None,labels=None):
     state['journal']=[]
     if m.command(state,catalog,action,body): pass
     elif action=='auto': auto_assign(state)
+    elif action=='engagement':
+        engagement.commit(state, body.get('owner'), body.get('route'), body.get('term'), body.get('shifts'))
+    elif action=='reading_place':
+        story_reader.bookmark(state, body)
+    elif action=='routine_orders':
+        if type(body.get('pass_extras')) is not bool: raise RuleError('Choose a standing order.')
+        state['pass_routine_extras'] = body['pass_extras']
+    elif action=='next_choice':
+        if state['phase'] == 'prepare':
+            start_night(state)
+            prepare_meetings(state, catalog, labels or stage_labels.bundled())
+        night = state['night']
+        while state['night']:
+            active = next((d for d in night['decisions'] if not d['choice']
+                           and d['at'] <= night['elapsed'] < d['until']), None)
+            if active:
+                if not (active.get('meeting_id') and state.get('pass_routine_extras')):
+                    night['paused'] = True
+                    break
+                m.resolve_decision(state, active, 'decline', True)
+            night['paused'] = False
+            advance(state, catalog, night.get('duration',300), stop_at_decision=True, labels=labels)
     elif action=='track_collection':
         if 'owner' not in body: raise RuleError('Choose a collection to track.')
         owner=body['owner']
@@ -442,6 +467,8 @@ def command(original,catalog,action,body=None,labels=None):
             if contract['status']=='active':
                 contract['start']+=2;contract['end']+=2
         state['day']+=2;state['totals']['recovery_grants']+=1
+        if state.get('engagement',{}).get('pending'):
+            state['engagement']['pending']['day'] = state['day']
         record(state,'recovery_break',days=2,cash=state['cash'])
     else: raise RuleError('Unknown game action.')
     if action in ('start', 'decision') and state['phase'] == 'night':

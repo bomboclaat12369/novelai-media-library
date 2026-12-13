@@ -22,7 +22,7 @@ function fixture() {
       addEventListener: (event, callback) => { documentEvents[event] = callback; }},
     crypto: {randomUUID: () => 'fixture-request'},
     setTimeout: callback => { callback(); return 1; }, clearTimeout() {},
-    calls, studio() {}, resort() {}, saves() {}, expansion() {},
+    calls, studio() {}, resort() {}, saves() {}, expansion() {}, phone() {}, phoneAction() {return false;},
     window,
   });
   vm.runInContext(source, context);

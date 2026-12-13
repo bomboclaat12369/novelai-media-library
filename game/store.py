@@ -255,10 +255,10 @@ class GameStore:
             events=flush_journal(db,state)
             db.execute('INSERT OR REPLACE INTO save VALUES (1,?,?)',(revision+1,encode(state)))
             db.execute('INSERT INTO requests VALUES (?,?)',(request_id,digest))
-            if action in ('new','start','tick','pause','speed','finish','decision'):
+            if action in ('new','start','tick','pause','speed','finish','decision','next_choice'):
                 db.execute("INSERT OR REPLACE INTO meta VALUES ('clock_tick',?)",(str(time.monotonic()),))
             db.commit()
-            if action in ('new','start','tick','pause','speed','finish','decision'):
+            if action in ('new','start','tick','pause','speed','finish','decision','next_choice'):
                 self.last_tick=time.monotonic()
             result={'revision':revision+1,'state':state}
         if action in ('new','pack','upgrade','hire','finish','schedule','department') or any(e['kind']=='night_settled' for e in events):

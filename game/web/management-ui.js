@@ -46,7 +46,7 @@ function teamHeader(){
 function initManagementUI(){
  const baseSaves=saves;saves=()=>baseSaves()+writingPanel();
  const baseCollection=collection;collection=()=>baseCollection()+earnedClipsPanel(filter.owner??save.collection_target);
- navigation.splice(1,0,['studio','◈','Studio'],['resort','☼','Resort']);navigation.push(['saves','↺','Saves & catalog']);
+ navigation.splice(1,0,['phone','◷','Phone'],['studio','◈','Studio'],['resort','☼','Resort']);navigation.push(['saves','↺','Saves & catalog']);
  const oldPacks=packs;packs=()=>`<section class="panel voucher"><div><h3>Earned pack rewards</h3><p>${save.pack_vouchers} Standard ${save.pack_vouchers===1?'voucher':'vouchers'} available · one free Standard pack each.</p></div><button data-action="voucher" ${dis(save.phase!=='prepare'||!save.pack_vouchers)}>Redeem a voucher</button></section>`+oldPacks()+voucherHistory();
  const oldTeam=team;team=()=>oldTeam()+development();
 }
@@ -66,7 +66,7 @@ function contractsEndingOn(day){
  return (save.contracts||[]).filter(c=>c.end===day && c.status==='completed');
 }
 function voucherReceipts(report){
- const names={first_service:'First 30 bookings',studio_delivery:'First Studio project completed',resort_checkout:'First Resort checkout'};
+ const names={first_service:'First 30 bookings',studio_delivery:'First Studio project completed',resort_checkout:'First Resort checkout',weekend_album:'Weekend album deal'};
  const rows=(report?.voucher_rewards||[]).map(reward=>{
   const contract=reward.source==='studio'&&save.contracts.find(c=>c.id===reward.contract);
   const source=contract?person(contract.owner).name+' · '+contract.spec.name:
@@ -96,7 +96,7 @@ function venueRevenue(report){
  if(roles&&paid){
   let complete=Object.keys(roles).every(id=>valid(paid[id]));
   for(const [id,value] of Object.entries(paid)){
-   const venue=destinations[roles[id]];
+   const venue=destinations[roles[id]] || (roles[id]==='train'&&report.engagement?.owner===id&&report.engagement.paid===value?'club':null);
    if(!valid(value)||(!venue&&value!==0)){complete=false;break;}
    if(venue)amounts[venue]+=value;
   }
@@ -139,6 +139,7 @@ function nightReports(){
  const decisions=(r.decisions||[]).filter(d=>d.choice).map(reportDecision).join('');
  const records=recent.map(row=>`<tr><th scope="row">${row.day}</th><td>${esc(row.demand)}</td><td>${money(row.revenue)}</td><td>${money(row.expenses)}</td><td>${money(row.profit)}</td><td>${row.served} completed · ${row.missed} missed</td></tr>`).join('');
  return header+stats+`<section class="panel night-balance"><div class="report-heading"><h2>Night ${r.day} · ${money(r.profit)} after costs</h2>${picker}</div>
+  ${r.engagement?`<div class="phone-strip"><div><strong>${esc(r.engagement.title)} · ${r.engagement.met?money(r.engagement.paid)+' paid':'missed'}</strong><small>${esc(person(r.engagement.owner).name)} · ${esc(dateResult(r.engagement))}</small></div><button class="ghost small" data-screen="phone">View calendar</button></div>`:''}
   <div class="report-columns"><div><h3>Revenue received · ${money(r.revenue)}</h3>${nightlyRevenue(r)}<p class="note">Studio fees arrive on delivery. Resort lodging pays each night.</p></div>
   <div><h3>Operating costs · ${money(r.expenses)}</h3><dl class="night-costs">${costLines}</dl>${!r.costs?'<p class="note">This older report combines wages and upkeep in its total.</p>':''}</div></div></section>
   ${contracts.length||vouchers||unlocks?`<section class="panel report-receipts"><h2>Completed work and rewards</h2>${unlocks}${contractReceipts(r,contracts)}${vouchers}</section>`:''}

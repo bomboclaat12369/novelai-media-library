@@ -319,7 +319,7 @@ function render(){
  renderDeferred=false;
  const focusId=root.activeElement?.id,selection=root.activeElement?.selectionStart;
  const venueView=typeof captureVenuePresentation==='function'?captureVenuePresentation():null;
- $('#app').innerHTML=save?layout(({club,team,packs,collection,expansion,reports,studio,resort,saves})[screen]()):setup();
+ $('#app').innerHTML=save?layout(({club,phone,team,packs,collection,expansion,reports,studio,resort,saves})[screen]()):setup();
  if(focusId){const el=root.getElementById(focusId);if(el){el.focus({preventScroll:true});if(typeof el.setSelectionRange==='function'&&selection!==null)el.setSelectionRange(selection,selection);}}
  if(typeof restoreVenuePresentation==='function')restoreVenuePresentation(venueView);
  hydrateCards();if(save?.pending_pack)showPack();
@@ -364,6 +364,7 @@ root.addEventListener('click',async e=>{
  if(b.dataset.screen){screen=b.dataset.screen;page=0;if(screen==='saves')await loadBackups();render();window.scrollTo(0,0);return;}
  if(b.dataset.page!==undefined){page=Number(b.dataset.page);render();return;}
  const action=b.dataset.action;if(!action)return;
+ if(await phoneAction(b,action))return;
  if(await managementClick(b,action))return;
  if(action==='track-collection'){
   const owner=b.dataset.owner;
@@ -410,6 +411,7 @@ root.addEventListener('click',async e=>{
 });
 root.addEventListener('change',e=>{
  const el=e.target;
+ if(el.id==='phone-lead'){phoneLead=el.value;render();return;}
  if(managementChange(el))return;
  if(el.dataset.plan)act('plan',{owner:el.dataset.plan,role:el.value});
  else if(el.dataset.equip)act('equip',{owner:el.dataset.equip,card:el.value});

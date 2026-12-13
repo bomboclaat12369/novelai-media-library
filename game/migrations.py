@@ -96,7 +96,23 @@ def validate(state, catalog):
 
     try:
         wardrobe.validate(state)
+        engine.engagement.validate(state)
+        if type(state.get('pass_routine_extras',False)) is not bool: raise ValueError()
+        if 'reading' in state:
+            reading = state['reading']
+            if (not isinstance(reading,dict) or not isinstance(reading.get('read'),list) or len(reading['read'])>12
+                    or not all(integer(i,0,11) for i in reading['read'])
+                    or not isinstance(reading.get('place'),list) or len(reading['place'])!=2
+                    or not integer(reading['place'][0],0,11) or not integer(reading['place'][1],0,99999)):
+                raise ValueError()
         for report in state['reports']:
+            if 'engagement' in report:
+                week = state.get('engagement')
+                receipt = next((r for r in (week or {}).get('receipts',[]) if r['day']==report['day']),None)
+                result = report['engagement']
+                if (not receipt or not isinstance(result,dict) or result.get('owner')!=week['owner']
+                        or not isinstance(result.get('title'),str) or any(result.get(k)!=v for k,v in receipt.items())):
+                    raise ValueError('Invalid engagement report.')
             unlocks = report.get('booking_unlocks', [])
             if not isinstance(unlocks, list) or any(k not in management.BOOKING_GOALS for k in unlocks) or len(set(unlocks)) != len(unlocks):
                 raise ValueError('Invalid booking unlock receipt.')
