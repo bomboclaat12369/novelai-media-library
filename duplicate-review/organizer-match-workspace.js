@@ -189,7 +189,7 @@ function groupRelatedPanel(context){
  only.type='checkbox';only.checked=unassignedOnly||hideAssigned;filter.append(only,document.createTextNode('Unassigned only'));
  const ref=el('div',undefined,'row'), status=el('small');status.setAttribute('role','status');
  head.append(back,title,filter,ref,status);host.replaceChildren(head,list);
- let seq=0,timer,previous='',offset=0,alive=true;
+ let seq=0,timer,previous='',offset=0,alive=true,restoreTop=0;
  function current(n){return alive&&n===seq&&context.current()}
  function reference(id){
   context.state.reference=context.state.reference===id?'':id;offset=0;schedule();
@@ -222,6 +222,7 @@ function groupRelatedPanel(context){
      tile:(item,items)=>context.tile(item,items),goPage:at=>{offset=at;schedule(true);list.scrollTop=0},
      useSet:id=>task(()=>context.useSet(id)),openPost:p=>context.openPost(p.id,p.anchor_id,p.label),
      viewSet:id=>showSet(id,0)});
+    if(restoreTop){list.scrollTop=restoreTop;restoreTop=0}
    }catch(error){if(current(n)){status.textContent=error.message;list.replaceChildren(button('Retry suggestions',()=>schedule(true)))}}
    finally{if(current(n))list.inert=false}
   },160);
@@ -241,5 +242,5 @@ function groupRelatedPanel(context){
   }catch(error){if(current(n)){status.textContent=error.message;list.inert=false;list.replaceChildren(button('Back to suggestions',()=>schedule(true)))}}
  }
  only.onchange=()=>{unassignedOnly=only.checked;$('unassignedOnly').checked=only.checked;scheduleSession();schedule()};
- return {reference,schedule,dispose(){alive=false;++seq;clearTimeout(timer)}};
+ return {reference,schedule,restoreScroll(top){restoreTop=top},dispose(){alive=false;++seq;clearTimeout(timer)}};
 }

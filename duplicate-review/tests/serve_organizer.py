@@ -254,6 +254,18 @@ with tempfile.TemporaryDirectory() as temp:
     if '--source-post' in sys.argv:
         from test_source_navigation import browser_inventory
         info=browser_inventory(bulk,org,ids)
+    if '--video-viewer' in sys.argv:
+        from test_video_review import clips
+        from test_download_posts import receive
+        from download_posts import database
+        from download_queue import DownloadQueue
+        high,low,other=clips(Path(temp)/'images'/'Post 1')
+        receive(DownloadQueue(database(engine.state_dir,bulk.current).parent),'clip',501,1,'repost.mp4',high.read_bytes())
+        def stub_library(route,*args,**kwargs):
+            if route=='/api/library':return {'characters':[{'id':'owner','name':'Fixture'}]}
+            if route=='/api/tracking/status':return {'instance':'disposable'}
+            raise ValueError('Offline test library.')
+        engine.library.request=stub_library
     server=make_server(engine)
     print(json.dumps({'url':f'http://127.0.0.1:{server.server_port}/organizer','ids':ids,**info}),flush=True)
     if any(flag in sys.argv for flag in ('--source-post','--selection-review','--download-preview')):

@@ -236,10 +236,24 @@ const openFinishShoot=(()=>{
   zoomLabel.textContent=label(row);
   large.alt=row.display_name||row.name;large.src=photoURL(row,2400);
   zoomPrev.disabled=zoomAt===0;zoomNext.disabled=zoomAt===zoomRows.length-1;
+  updateZoomActions();
  }
  const zoomPrev=button('← Previous photo',()=>stepZoom(-1)),zoomNext=button('Next photo →',()=>stepZoom(1));
  zoomBar.append(zoomPrev,zoomNext,zoomLabel,button('Close photo',()=>zoom.close()));
  zoom.append(zoomBar,large);document.body.append(zoom);
+ const updateZoomActions=photoActions(zoom,()=>zoomRows[zoomAt],async(row,action)=>{
+  const owner=work;
+  if(!owner)return;
+  owner.dirty=true;owner.context=context();owner.session='';
+  if(action!=='pin'){
+   owner.manual.delete(row.id);
+   for(const view of owner.views.values())view.delete(row.id);
+   for(const range of owner.ranges.values())range.excluded.add(row.id);
+   if(action==='discard'&&owner.focusId===row.id)owner.focusId='';
+   owner.undoRevision=data.state.revision;
+  }
+  await read({anchorChanged:true});
+ });
  zoom.addEventListener('keydown',event=>{
   event.stopPropagation();
   if(event.key==='ArrowLeft'&&!zoomPrev.disabled){event.preventDefault();stepZoom(-1)}

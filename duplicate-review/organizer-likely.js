@@ -33,7 +33,7 @@ $('viewer').addEventListener('close',()=>{delete $('viewer').dataset.matchReview
 const likelyStyle = el('style');
 likelyStyle.textContent = `
  #likelyGroups{--photo-size:230px}
- #viewer[data-match-review] :is(#viewerMainPreset,#viewerEdit,#viewerStar,#viewerDiscard){display:none}
+ #viewer[data-match-review] :is(#viewerMainPreset,#viewerEdit){display:none}
  .set-members-strip{flex:none;min-width:0;margin:3px 0}
  .set-members-strip summary{cursor:pointer;font-weight:600;padding:4px 0}
  .set-member-photos{display:flex;gap:5px;overflow-x:auto;max-width:100%;padding:2px 0}
@@ -323,7 +323,7 @@ async function openLikelyGroups(breadth='started',at){
   if(missing>0){
    footer.append(button('Analyze remaining photos ('+missing+')',()=>task(analyze)));
   }
-  if(data.state.undo?.likely_review){
+  if(data.state.undo?.likely_review||data.state.undo?.viewer_photo){
    footer.append(button('Undo last review',()=>task(async()=>{await mutate('undo');dirty=true;await restart()})));
   }
   if(!page.total){
@@ -878,7 +878,28 @@ async function openLikelyGroups(breadth='started',at){
   likelyViewerActions={state,choose:id=>{
    const p=state.known.get(id);if(!p||(!discarding&&p.unavailable_reason))return;
    const set=discarding?state.discards:state.selected;if(set.has(id))set.delete(id);else set.add(id);updateSelection();
-  },pin:id=>sideControls.reference(id),discarding};
+  },pin:id=>sideControls.reference(id),discarding,session,key:groupKey,
+  async changed(result){
+   dirty=true;pageRevision=data.state.revision;
+   const left=result.viewer_remaining;
+   if(!left)return;
+   for(const saved of choices.values())for(const id of left.consumed){
+    saved.selected?.delete(id);saved.discards?.delete(id);
+    if(saved.reference===id)saved.reference='';
+   }
+   choices.delete(groupKey);
+   if(left.key){
+    if(currentPage){state.postOffset=currentPage.offset;state.postScroll=browser.scrollTop}
+    choices.set(left.key,state);
+   }
+   queueChanged=true;
+   const bodyTop=body.scrollTop,sideTop=matchWorkspace.right.querySelector('.match-related-list')?.scrollTop;
+   await load(left.offset??index);
+   if(left.key){
+    body.scrollTop=bodyTop;
+    if(sideTop)sideControls?.restoreScroll(sideTop);
+   }
+  }};
   updateSelection();
   const explanation=el('details'),cal=page.training;
   explanation.append(el('summary','How suggestions are ranked'));

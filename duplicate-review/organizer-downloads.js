@@ -902,7 +902,7 @@
     }
   });
   const header = el('header',undefined,'dl-header');
-  header.append(title,collectionName,close);
+  header.append(title,collectionName,button('Videos',()=>openCollectionVideos('Downloads',dialog),'small primary'),close);
   const body = el('div',undefined,'dl-body');
   pilot.className='dl-fold';
   const review = el('div');

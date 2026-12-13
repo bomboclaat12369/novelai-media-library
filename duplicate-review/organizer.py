@@ -1256,6 +1256,32 @@ class Organizer:
                 if int(body.get('revision',-1))!=state.get('revision',0):
                     raise OrganizerRevisionChanged('Review changed in another window. Reload before saving.')
                 previous_undo=copy.deepcopy(state.get('undo'))
+                viewer_id=body.get('viewer_photo')
+                viewer_review=None
+                if viewer_id:
+                    self.check_selection_scope(body.get('job'),body.get('scope'))
+                    if action not in ('pin','queue_individuals','save','discard','restore_discard') or (
+                            [body.get('id')] if action=='pin' else body.get('ids')) != [viewer_id] or body.get('keys'):
+                        raise ValueError('Choose one open photo.')
+                    item=self.catalog.get(viewer_id)
+                    if not item or item.get('quarantine_only') or item.get('media_type','image')!='image':
+                        raise ValueError('This photo is unavailable.')
+                    if action in ('save','discard') and item.get('reference'):
+                        raise ValueError('This Library reference is protected.')
+                    viewer_selection=state.get('selection',[])
+                    if body.get('viewer_session'):
+                        viewer_review=organizer_likely_sets.session(self,{'session':body['viewer_session']},state)
+                        viewer_row=next((r for r in viewer_review.rows if r['key']==body.get('viewer_key')),None)
+                        if not viewer_row:
+                            raise ValueError('Reopen this group before making changes.')
+                        if action in ('save','discard') and viewer_id in viewer_row['references']:
+                            raise ValueError('Use the original Set to edit a saved reference.')
+                        if action=='save':
+                            groups,_,_,free=organizer_likely_sets.reviewable_photos(self,state,db)
+                            destination=organizer_likely_sets.destination_group(self,groups,body.get('target'))
+                            eligible=organizer_likely_sets.eligible_additions(self,state,{viewer_id} & free,groups)
+                            if not eligible or organizer_likely_sets.blocked_for_destination(self,db,destination,[viewer_id]):
+                                raise ValueError('This photo is already assigned or unavailable for this Set.')
                 finish_save=False
                 if finish_action:
                     finish_review,finish_decision,finish_ids,finish_groups=organizer_finish_shoot.validate(self,body,state)
@@ -1426,7 +1452,7 @@ class Organizer:
                         organizer_finish_shoot.record(db,self,finish_review,'add',ids,ident)
                     elif action=='save_evaluation':
                         state['undo']['selection']=state.get('selection',[])
-                    else:
+                    elif not viewer_id:
                         state.update(selection=[],target='',new_name='',new_colors=[],new_categories=[],new_favorite=False)
                 elif action in ('set_colors','set_details'):
                     target=str(body.get('target',''));group=self.sets(include_discarded=True).get(target)
@@ -1594,7 +1620,7 @@ class Organizer:
                             if raw:db.execute('INSERT INTO individual_imports VALUES (?,?,?)',(self.scope,key,raw))
                         if 'selection' in undo:state['selection']=undo['selection']
                     elif undo['action']=='disposition':
-                        if undo.get('likely_review'):state['selection']=undo.get('selection',[])
+                        if undo.get('likely_review') or undo.get('viewer_photo'):state['selection']=undo.get('selection',[])
                         table=undo['table']
                         if table=='discarded':
                             for digest in undo['hashes']:db.execute('DELETE FROM discarded WHERE hash=?',(digest,))
@@ -1663,6 +1689,23 @@ class Organizer:
                     rows,remaining_key=organizer_likely_sets.advance(self,review,offer,consumed,state,unavailable_targets,
                         keep_remaining and action in ('approve_likely','discard_likely'),retained,placed,
                         consumed if action=='discard_likely' else ())
+                if viewer_id:
+                    consumed={viewer_id} if action in ('save','discard','queue_individuals') else set()
+                    if action=='discard':
+                        consumed.update(i for i in self.catalog if hashes.intersection(self.hashes(i)))
+                        if state.get('suggestion_reference') in consumed:
+                            state['suggestion_reference']=''
+                    state['selection']=[i for i in viewer_selection if i not in consumed]
+                    if action!='pin':
+                        state['undo']['selection']=viewer_selection
+                        state['undo']['viewer_photo']=viewer_id
+                    if viewer_review and consumed:
+                        affected=viewer_row if consumed.intersection(viewer_row['members']) else None
+                        rows,remaining_key=organizer_likely_sets.advance(
+                            self,viewer_review,affected,consumed,state,set(),True,
+                            discarded=consumed if action=='discard' else ())
+                        if not affected:
+                            remaining_key=viewer_row['key']
                 state['revision']=state.get('revision',0)+1
                 if request_id is not None:
                     result={'id':ident,'name':name,'saved':len(ids),'revision':state['revision']}
@@ -1672,6 +1715,14 @@ class Organizer:
                     state['save_receipts']=dict(list(saved.items())[-32:])
                 self.put_state(db,state)
             if request_id is not None:return {'save_receipt':result}
+            if viewer_review:
+                viewer_review.revision=state['revision']
+                if consumed:
+                    viewer_review.rows=rows
+                    if remaining_key and remaining_key!=viewer_row['key']:
+                        for cache in (viewer_review.visual,viewer_review.connected,viewer_review.seen_additions):
+                            if viewer_row['key'] in cache:
+                                cache[remaining_key]=cache.pop(viewer_row['key'])
             if action=='approve-video' or (action=='undo' and undo.get('video_match')):
                 self.bound=None
                 self.bind()
@@ -1680,6 +1731,9 @@ class Organizer:
                 review.rows=rows
             self.load_dispositions()
             summary=self.summary(placement=main_preset_placement)
+            if viewer_review and consumed:
+                summary['viewer_remaining']={'key':remaining_key,'consumed':sorted(consumed),
+                    'offset':next((n for n,r in enumerate(rows) if r['key']==remaining_key),None)}
             if likely_action:
                 summary['likely_result']={'remaining_key':remaining_key,'retained_ids':retained,
                     'offset':next((n for n,r in enumerate(rows) if r['key']==remaining_key),None)}
@@ -2003,6 +2057,7 @@ class Organizer:
             self.video_files={};rows=[];assigned={i for g in self.sets().values() for i in g['members']}
             references={r['path']:r for r in self.catalog.values() if r.get('media_type')=='video'}
             for name,item in self.intake_videos.items():
+                if not Path(name).is_file():continue
                 key=hashlib.sha256(name.encode()).hexdigest()
                 self.video_files[key]=Path(name)
                 rows.append({'id':key,'name':item['download_name'],'source':' · '.join(s['label'] for s in item['sources'].values()),

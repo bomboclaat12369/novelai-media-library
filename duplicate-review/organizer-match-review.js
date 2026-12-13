@@ -82,6 +82,10 @@ async function openMatchReview(period='all'){
    catch(e){status.textContent=e.message}
   }
   const openPhoto=(photo,list)=>{
+   $('viewer').addEventListener('close',async()=>{
+    if(n!==request||!matchedDialog.isConnected||!viewerDirty)return;
+    const top=body.scrollTop;dirty=true;await render();body.scrollTop=top;
+   },{once:true});
    for(const item of list)images.set(item.id,item);
    viewerIds=list.map(i=>i.id);viewerAt=viewerIds.indexOf(photo.id);drawViewer();$('viewer').showModal();
   };

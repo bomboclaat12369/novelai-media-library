@@ -59,6 +59,8 @@ def make_server(engine, port=0, token=None):
     from checkpoints import Checkpoints
     checkpoints=Checkpoints(engine,bulk,organizer)
     checkpoints.recover()
+    from video_review import VideoReview
+    video_review = VideoReview(organizer, runtime_helpers)
     from storage_report import StorageReport
     storage = StorageReport(engine, bulk)
     storage_html = (Path(__file__).parent / 'storage.html').read_text(encoding='utf-8')
@@ -175,7 +177,8 @@ def make_server(engine, port=0, token=None):
     organizer_html = organizer_html.replace('__ORGANIZER_WORKFLOW__',(Path(__file__).parent/'missing-files.js').read_text(encoding='utf-8')+'\n'+(Path(__file__).parent/'organizer-match-workspace.js').read_text(encoding='utf-8')+'\n'+(Path(__file__).parent/'video-matches.js').read_text(encoding='utf-8')+'\n'+(Path(__file__).parent/'organizer-workflow.js').read_text(encoding='utf-8')+'\n'+(Path(__file__).parent/'organizer-search.js').read_text(encoding='utf-8'))
     review_scripts = ('organizer-session.js', 'organizer-commit.js', 'organizer-selection.js', 'archive-post-review.js','download-video-review.js','organizer-downloads.js',
                       'organizer-match-review.js', 'organizer-likely.js', 'organizer-splits.js',
-                      'organizer-set-decisions.js', 'organizer-finish-shoot.js')
+                      'organizer-set-decisions.js', 'organizer-finish-shoot.js',
+                      'organizer-photo-actions.js', 'organizer-videos.js')
     review_js = '\n'.join((Path(__file__).parent/name).read_text(encoding='utf-8') for name in review_scripts)
     # A gallery request from either entry point belongs to the collection shown in its tab.
     gallery_params = 'new URLSearchParams({kind,id,offset:page,'
@@ -266,8 +269,10 @@ def make_server(engine, port=0, token=None):
                     return self.send(200,video_matches.preview(organizer,query),'image/jpeg')
                 if url.path == '/api/organizer/missing-status':
                     return self.send(200,organizer.file_finder().status(params.get('id',[None])[0],params.get('offset',[0])[0],params.get('limit',[100])[0]))
-                if url.path in ('/api/organizer/video-file','/api/organizer/original','/api/organizer/library-image','/api/organizer/held-video','/api/organizer/legacy-video','/api/organizer/auto-file'):
+                if url.path in ('/api/organizer/video-file','/api/organizer/original','/api/organizer/library-image','/api/organizer/held-video','/api/organizer/legacy-video','/api/organizer/auto-file','/api/organizer/clip'):
                     path=organizer.original_path(params.get('id',[''])[0],params.get('job',[None])[0],params.get('scope',[None])[0]) if url.path.endswith('/original') else getattr(organizer,'video_files',{}).get(params.get('id',[''])[0])
+                    if url.path.endswith('/clip'):
+                        path=video_review.file({key:v[0] for key,v in params.items()})
                     if url.path.endswith('/library-image'):
                         with image_slots:path=organizer.library_image_path(params.get('owner',[''])[0],params.get('id',[''])[0],int(params.get('size',[0])[0]))
                     if url.path.endswith('/auto-file'):
@@ -615,6 +620,21 @@ def make_server(engine, port=0, token=None):
                     result=organizer_finish_shoot.load(organizer,body)
                 elif path == '/api/organizer/index':
                     result=organizer.index(body.get('ids'),match_request=body if body.get('for_set_matching') else None)
+                elif path == '/api/organizer/clip-list':
+                    result=video_review.listing(body)
+                elif path == '/api/organizer/clip-scan':
+                    result=video_review.start(body)
+                elif path == '/api/organizer/clip-status':
+                    result=video_review.status(body)
+                elif path == '/api/organizer/clip-decision':
+                    result=video_review.decide(body)
+                elif path == '/api/organizer/clip-open':
+                    file=video_review.file(body)
+                    if os.name=='nt':
+                        os.startfile(str(file))
+                    else:
+                        subprocess.Popen(['open' if sys.platform=='darwin' else 'xdg-open',str(file)])
+                    result={'message':'Opened video.'}
                 elif path == '/api/organizer/video-scan':
                     result=video_matches.start(organizer,body,runtime_helpers)
                 elif path == '/api/organizer/video-results':
