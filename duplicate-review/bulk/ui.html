@@ -13,12 +13,13 @@
 <script nonce="__TOKEN__">
 'use strict';const TOKEN='__TOKEN__',$=id=>document.getElementById(id);let folderOffset=0;let state={},context={},current=null,selected=new Set(),poll=0,busy=false,detailVersion=0,unassignedPage=0;const PAGE=60;
 const element=(tag,text,cls)=>{const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e};
-async function api(path,body){const r=await fetch('/api/'+path,{method:body?'POST':'GET',headers:{'X-Review-Token':TOKEN,'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});const data=await r.json();if(!r.ok)throw Error(data.error||'Request failed');return data}
+function api(path,body){return workbenchProgress.track(path,()=>bulkRequest(path,body))}
+async function bulkRequest(path,body){const r=await fetch('/api/'+path,{method:body?'POST':'GET',headers:{'X-Review-Token':TOKEN,'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});const data=await r.json();if(!r.ok)throw Error(data.error||'Request failed');return data}
 function error(e){$('error').textContent=e?.message||String(e||'')}
 function imageURL(id,size=800){return '/api/bulk/image?id='+encodeURIComponent(id)+'&size='+size+'&token='+encodeURIComponent(TOKEN)}
 function available(){return (state.groups||[]).filter(g=>$('filter').value==='all'||g.review===$('filter').value)}
 function render(){
- $('phase').textContent=state.phase+(state.total?' · '+state.done+' / '+state.total:'')+(state.recipe?' · '+state.recipe:'');$('progress').max=Math.max(1,state.total||1);$('progress').value=state.done||0;
+ $('phase').textContent=state.phase+(state.total?' · '+state.done+' / '+state.total:'')+(state.recipe?' · '+state.recipe:'');$('progress').max=Math.max(1,state.total||1);if(state.running&&!state.total)$('progress').removeAttribute('value');else $('progress').value=state.done||0;
  $('recheckRemaining').disabled=!!state.running||busy;$('start').disabled=!!state.running||busy;$('stop').disabled=!state.running;$('export').disabled=!state.id||state.running;$('jobs').disabled=!!state.running||busy;$('reevaluate').disabled=!!state.running||busy||!state.complete;
  const v=state.inventory||{},e=state.evaluation||{};$('stats').replaceChildren();for(const [n,label] of [[v.unique_survivors,'unique survivors'],[state.sampled,'incoming images in evaluation'],[state.outside_evaluation,'outside pilot'],[(state.groups||[]).length,'proposed sets'],[e.accepted,'accepted'],[e.edited,'membership corrections'],[v.unlinked_quarantine,'unlinked quarantine files']])if(n!==undefined){const span=element('span');span.append(element('b',n),document.createTextNode(label));$('stats').append(span)}
  $('issuesBtn').textContent='Issues · '+((state.issues||[]).length+(state.inherited_issues||[]).length);if(state.source_candidate_caps?.length){const note=element('span',state.source_candidate_caps.length+' large posts use visual candidates only');$('stats').append(note)}if(state.comparison){const c=state.comparison;$('stats').append(element('span','Same '+c.same_images+' images · '+c.changed_or_new_groups+' changed/new groups · '+c.unchanged_groups+' unchanged groups'))}

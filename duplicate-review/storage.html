@@ -4,7 +4,10 @@
 :root{color-scheme:dark;font:15px/1.5 "Segoe UI",sans-serif;background:#10151b;color:#edf1f3}*{box-sizing:border-box}body{max-width:1180px;margin:auto;padding:30px 40px 64px}a{color:#9fdacf}header,.controls,.summary,.key{display:flex;align-items:center;gap:16px}header{justify-content:space-between;margin:18px 0}h1{font-size:36px;letter-spacing:-.04em;margin:0}h2{font-size:20px;margin:0 0 14px}button,input,select{font:inherit;color:inherit;border:1px solid #43515c;background:#222b35;padding:8px 14px;border-radius:7px}button{cursor:pointer}.primary{background:#91dbca;color:#0e2924;border:0;font-weight:700}button:disabled{opacity:.55;cursor:wait}section,details{background:#192129;border:1px solid #31404b;border-radius:12px;margin:14px 0;padding:21px 24px}.muted,small{color:#b1bdc6}summary{font-weight:650;cursor:pointer}p{margin:8px 0}.summary{gap:32px;flex-wrap:wrap}.ring{width:138px;height:138px;border-radius:100%;position:relative;flex:none}.ring:after{content:"";position:absolute;inset:18px;border-radius:100%;background:#192129}.big{font-size:37px;font-weight:650;letter-spacing:-.045em}.legend{display:grid;gap:5px;margin-left:auto}.key{gap:9px}.dot{width:10px;height:10px;border-radius:50%;flex:none}table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}td,th{padding:8px 6px;text-align:right;border-top:1px solid #2d3841}td:first-child,th:first-child{text-align:left}th{font-weight:500;color:#b9c7cf}td small{display:block}td.path{overflow-wrap:anywhere}details table{margin-top:17px}label{display:grid;gap:5px}form{display:flex;flex-wrap:wrap;gap:12px;align-items:end;margin:18px 0}label:first-child{flex:1;min-width:200px}.issue{color:#edc38f}[hidden]{display:none!important}#progress{overflow-wrap:anywhere}button:hover:enabled,a:hover{filter:brightness(1.1)}
 </style></head><body>
 <a href="/organizer" id="back">← Workbench</a><header><div><h1>Suite storage</h1><span class="muted" id="stamp">Reading saved report…</span></div><button id="scan" class="primary">Scan storage</button></header>
-<p id="progress" role="status"></p><p id="error" class="issue" role="alert"></p>
+<section id="scanPanel" hidden style="padding:15px 18px;margin:16px 0;border:1px solid #344755;border-radius:12px;background:#18242c">
+ <div style="display:flex;justify-content:space-between;gap:16px"><strong id="progress" role="status"></strong><span id="scanTime"></span></div>
+ <progress id="storageMeter" aria-label="Checking storage" style="width:100%;height:10px;accent-color:#87d6c1;margin:10px 0"></progress>
+ <div id="scanFolder" class="muted" style="overflow-wrap:anywhere"></div></section><p id="error" class="issue" role="alert"></p>
 <main id="report" hidden><section class="summary"><div class="ring" id="ring" aria-hidden="true"></div><div><span class="muted">Suite space on disk</span><div class="big" id="total"></div><span id="size"></span></div><div class="legend" id="legend"></div></section>
 <section><h2>Where the space goes</h2><div id="areas"></div></section>
 <section><h2>Images in the Library</h2><div id="membership"></div></section>
@@ -38,12 +41,27 @@ function render(r){el('report').hidden=!r;if(!r)return;
  el('issuesList').replaceChildren();const summary=Object.entries(r.skipped).map(([k,n])=>fmt.format(n)+' '+k);line('issuesList',fmt.format(t.hardlink_aliases||0)+' hard-link aliases counted under their keeper location.');for(const text of [...summary,...r.warnings,...r.examples])line('issuesList',text);
  const errors=Object.keys(r.skipped).some(k=>k!=='Unfollowed link or junction')||r.warnings.length;el('issues').querySelector('summary').textContent=errors?'Partial scan · see coverage':'Scan coverage';el('issues').open=!!errors;}
 async function api(path,body){const res=await fetch('/api/storage/'+path,{method:body?'POST':'GET',headers:{'X-Review-Token':'__TOKEN__','Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});const data=await res.json();if(!res.ok||data.error&&!('running'in data))throw Error(data.error||res.statusText);return data}
-let timer;
-function state(s){el('error').textContent=s.error||'';el('scan').disabled=s.running;el('add').querySelector('button').disabled=s.running;el('progress').textContent=s.running?'Scanning · '+fmt.format(s.files||0)+' files checked · '+s.folder:'';
+let timer,clock,started;
+function scanProgress(s){
+ el('scanPanel').hidden=!s.running;
+ clearInterval(clock);
+ if(!s.running)return;
+ started=performance.now()-1000*(s.elapsed_seconds||0);
+ const paint=()=>{
+  const t=Math.max(0,Math.floor((performance.now()-started)/1000));
+  el('scanTime').textContent=Math.floor(t/60)+'m '+String(t%60).padStart(2,'0')+'s elapsed';
+ };
+ el('progress').textContent='Scanning storage · '+fmt.format(s.files||0)+' files checked';
+ el('scanFolder').textContent=s.folder||'Discovering Suite folders';
+ paint();clock=setInterval(paint,1000);
+}
+function scanError(e){clearTimeout(timer);scanProgress({running:false});el('error').textContent=e.message;el('scan').disabled=false;el('add').querySelector('button').disabled=false}
+
+function state(s){el('error').textContent=s.error||'';el('scan').disabled=s.running;el('add').querySelector('button').disabled=s.running;scanProgress(s);
  if('report'in s){render(s.report);if(!s.report)el('stamp').textContent='Scan to measure your Suite locations.';el('extras').replaceChildren();for(const x of s.extra||[]){const p=node('p'),b=node('button','Remove');b.disabled=s.running;b.onclick=()=>act('folder',{...x,remove:true});p.append(b,' ',x.path);el('extras').append(p)}}
  clearTimeout(timer);if(s.running)timer=setTimeout(()=>poll(false),1200)}
-async function poll(full){try{const s=await api('status'+(full?'?full=1':''));if(!full&&!s.running)return poll(true);state(s)}catch(e){el('error').textContent=e.message;el('scan').disabled=false}}
-async function act(path,body){try{state(await api(path,body))}catch(e){el('error').textContent=e.message;el('scan').disabled=false}}
-el('scan').onclick=()=>{el('scan').disabled=true;act('scan',{})};el('add').onsubmit=e=>{e.preventDefault();act('folder',{path:el('path').value,area:el('area').value,owner:el('owner').value})};poll(true);
+async function poll(full){try{const s=await api('status'+(full?'?full=1':''));if(!full&&!s.running)return poll(true);state(s)}catch(e){scanError(e)}}
+async function act(path,body){try{state(await api(path,body))}catch(e){scanError(e)}}
+el('scan').onclick=()=>{el('scan').disabled=true;el('error').textContent='';el('add').querySelector('button').disabled=true;scanProgress({running:true});act('scan',{})};el('add').onsubmit=e=>{e.preventDefault();act('folder',{path:el('path').value,area:el('area').value,owner:el('owner').value})};poll(true);
 </script></body></html>
 

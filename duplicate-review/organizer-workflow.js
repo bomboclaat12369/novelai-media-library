@@ -153,20 +153,23 @@ async function showTransfer(plan){
   'Copies originals without resizing. Exact existing images are reused. Ratings, framing and existing metadata stay attached. Changes are applied together after the final check.';
  transferDialog.append(list,el('p',description,'muted'));
  const status=el('p'),cancel=button('Cancel',()=>transferDialog.close()),stop=button('Stop after current file',()=>{stopping=true;stop.disabled=true;status.textContent='Stopping after the current file…'});let stopping=false;
+ const copyMeter=el('progress');copyMeter.hidden=true;copyMeter.dataset.job='import';
+ copyMeter.style.cssText='width:100%;accent-color:#89dcbd';copyMeter.setAttribute('aria-label','Import progress');
  const retry=button('Preview again',()=>task(()=>previewTransfer({keepScope:true})),'primary');
  stop.hidden=true;retry.hidden=true;
  transferDialog.oncancel=event=>{if(applying){event.preventDefault();stopping=true;stop.disabled=true;}};let applying=false;
  async function apply(mode){
   applying=true;stopping=false;for(const control of transferDialog.querySelectorAll('button,input'))control.disabled=true;
-  stop.hidden=false;stop.disabled=false;
+  stop.hidden=false;stop.disabled=false;copyMeter.hidden=false;copyMeter.removeAttribute('value');
   try{
    for(let n=0;n<plan.imports.length;n++){
     if(stopping)break;
+    copyMeter.max=plan.imports.length;copyMeter.value=n;
     status.textContent='Copying '+(n+1)+' / '+plan.imports.length+' · '+plan.imports[n].name;
     await api('transfer-import',{job:data.job,token:plan.token,id:plan.imports[n].id});
    }
    if(stopping){status.textContent='Stopped. Your queue and copied originals are saved.';cancel.disabled=false;retry.hidden=false;retry.disabled=false;return;}
-   stop.disabled=true;status.textContent='Checking and applying imports…';
+   stop.disabled=true;copyMeter.removeAttribute('value');status.textContent='Checking and applying imports…';
    const result=await api('transfer-apply',{job:data.job,revision:data.state.revision,token:plan.token,conflicts:mode});
    await refresh();if(view)await open(currentKind,currentId,offset,false);
    const outcomes=Object.values(result.individuals||{}),review=outcomes.filter(i=>i.destination==='review').length;
@@ -183,12 +186,12 @@ async function showTransfer(plan){
    if(result.library_url){const link=el('a','Open Media Library');link.href=result.library_url;link.target='_blank';link.rel='noopener';transferDialog.append(link);}
    transferDialog.append(el('p','Original source files remain in place. A checkpoint was created before applying changes.','muted'),button('Close',()=>transferDialog.close()));
   }catch(e){status.textContent=e.message+' Preview again to resume safely.';cancel.disabled=false;retry.hidden=false;retry.disabled=false;}
-  finally{applying=false;stop.disabled=true;}
+  finally{applying=false;stop.disabled=true;copyMeter.hidden=true;}
  }
  if(plan.protected_auto_conflicts)transferDialog.append(el('p','Some automatically matched photos already belong to another Library Set. Skip conflicting images to keep their existing memberships.'));
  const confirm=button(transferReconcileOnly?'Apply review status changes':plan.conflicts.length?'Apply and move memberships':'Apply changes',()=>task(()=>apply('move')),'primary');
  confirm.disabled=!!plan.protected_auto_conflicts||!!plan.issues.length||(!readySets&&!individuals.length);
- transferDialog.append(status,confirm,stop,retry);
+ transferDialog.append(status,copyMeter,confirm,stop,retry);
  if(plan.conflicts.length){const skip=button('Skip conflicting set images',()=>task(()=>apply('skip')));skip.disabled=!!plan.issues.length;transferDialog.append(skip)}
  transferDialog.append(cancel);if(!transferDialog.open)transferDialog.showModal();
 }
@@ -254,18 +257,24 @@ async function openAutoSets(start='started'){
  close.dataset.matchStop='1';
  const holdLabel=el('label'),holdNew=el('input');holdNew.type='checkbox';
  holdLabel.append(holdNew,document.createTextNode(' Keep new auto-matched Sets under review'));
- matchOptions.replaceChildren(holdLabel,status,actions);
+ const meter=el('progress');meter.dataset.job='match';meter.hidden=true;
+ meter.setAttribute('aria-label','Matching photos');meter.style.cssText='width:100%;accent-color:#89dcbd';
+ function stage(p={}){
+  meter.hidden=false;
+  if(p.total>0){meter.max=p.total;meter.value=p.done||0}else meter.removeAttribute('value');
+ }
+ matchOptions.replaceChildren(holdLabel,status,meter,actions);
  status.textContent=missing?data.match_analyzed+' photos have saved analysis. '+missing+' still need analysis.':'Visual analysis ready. Match photos makes high-confidence assignments. Suggestion mode only changes manual review.';
  async function run(analyze){
   const revision=data.state.revision;
-  holdNew.disabled=true;
+  holdNew.disabled=true;stage();matchWorkspace.tools.open=true;
   actions.replaceChildren(close);
   try{
    await saveDraft();
    if(analyze){
     let progress=await api('index',{job:sourceJob,revision,for_set_matching:true});
     while(progress.running&&matchWorkspace.active&&!closed){
-     status.textContent=progress.phase+' · '+progress.done+' / '+progress.total;
+     stage(progress);status.textContent=progress.phase+(progress.total?' · '+(progress.done||0)+' / '+progress.total:'…');
      await new Promise(resolve=>setTimeout(resolve,1000));
      if(!matchWorkspace.active||closed)return;
      progress=await api('progress');
@@ -276,13 +285,13 @@ async function openAutoSets(start='started'){
     }
    }
    if(!matchWorkspace.active||closed)return;
-   status.textContent='Comparing saved analysis…';
+   stage();status.textContent='Comparing saved analysis…';
    let progress=await api('prepare-matches',{job:sourceJob,revision});
    token=progress.token;
    if(!matchWorkspace.active||closed){await api('cancel-matching',{match_token:token});return}
    close.textContent='Stop';
    while(progress.running&&matchWorkspace.active&&!closed){
-    status.textContent=progress.phase+(progress.total?' · '+progress.done+' / '+progress.total+' groups':'…');
+    stage(progress);status.textContent=progress.phase+(progress.total?' · '+progress.done+' / '+progress.total+' groups':'…');
     await new Promise(resolve=>setTimeout(resolve,600));
     if(!matchWorkspace.active||closed)return;
     progress=await api('match-progress?token_id='+encodeURIComponent(token));
@@ -290,7 +299,7 @@ async function openAutoSets(start='started'){
    if(!matchWorkspace.active||closed)return;
    if(progress.error)throw Error(progress.error);
    const matchToken=token;token=null;close.textContent='Back to Workbench';
-   status.textContent='Saving draft matches…';
+   stage();status.textContent='Saving draft matches…';
    const result=await api('auto_sets',{job:sourceJob,revision,match_token:matchToken,hold_for_review:holdNew.checked});
    const counts=result.auto_result;
    const position=captureSession();
@@ -308,8 +317,9 @@ async function openAutoSets(start='started'){
    actions.replaceChildren(matches,splits,likelyGroups,history,review,close);
    if(data.sets.some(g=>g.under_review))close.before(heldSets);
    workflowControls();
-   await openLikelyGroups(start);
+   meter.hidden=true;await openLikelyGroups(start);
   }catch(error){token=null;close.textContent='Back to Workbench';status.textContent=error.message;actions.replaceChildren(close)}
+  finally{meter.hidden=true}
  }
  if(missing)actions.append(button('Analyze and match',()=>task(()=>run(true)),'primary'));
  if(data.match_analyzed)actions.append(button(missing?'Match analyzed photos':'Match photos',()=>task(()=>run(false)),missing?'small':'primary'));

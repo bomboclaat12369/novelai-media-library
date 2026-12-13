@@ -167,6 +167,9 @@ def make_server(engine, port=0, token=None):
         return payload
     bulk_html = (Path(__file__).parent / 'bulk' / 'ui.html').read_text(encoding='utf-8')
     organizer_html = (Path(__file__).parent / 'organizer.html').read_text(encoding='utf-8')
+    activity = '<script nonce="__TOKEN__">'+(Path(__file__).parent/'job-progress.js').read_text(encoding='utf-8')+'</script>'
+    html,bulk_html,organizer_html = (page.replace('</head>',activity+'</head>',1)
+                                      for page in (html,bulk_html,organizer_html))
     update_js = (Path(__file__).parent / 'update-ui.js').read_text(encoding='utf-8')
     update_tag = '<script nonce="__TOKEN__">'+update_js+'</script>'
     auto_html = html.replace('__AUTO_REVIEW__',(Path(__file__).parent/'auto-review.js').read_text(encoding='utf-8'))

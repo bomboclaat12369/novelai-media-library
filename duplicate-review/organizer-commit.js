@@ -3,7 +3,12 @@ function organizerRequest(path, body) {
  return workbenchJSONRequest('/api/organizer/'+path,body);
 }
 
-async function workbenchJSONRequest(url, body) {
+function workbenchJSONRequest(url, body) {
+ return typeof workbenchProgress==='undefined' ? readWorkbenchJSON(url,body)
+   : workbenchProgress.track(url,()=>readWorkbenchJSON(url,body));
+}
+
+async function readWorkbenchJSON(url, body) {
  let response, result;
  try {
   response = await fetch(url, {

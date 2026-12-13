@@ -3,6 +3,7 @@ from pathlib import Path
 import json
 import os
 import threading
+import time
 
 from download_queue import intake_directory
 from storage_scan import AREAS, UNKNOWN, atomic_json, scan
@@ -118,6 +119,7 @@ class StorageReport:
     def status(self,full=False):
         with self.lock:
             out=dict(self.progress,error=self.error,finished=(self.result or {}).get('finished'))
+            if out['running']:out['elapsed_seconds']=int(time.monotonic()-self.started)
             if full:out.update(report=self.result,extra=self.extra)
             return out
 
@@ -140,6 +142,7 @@ class StorageReport:
     def start(self):
         with self.lock:
             if self.progress['running']:return self.status()
+            self.started=time.monotonic()
             self.progress=dict(running=True,files=0,folder='Discovering Suite folders')
             self.error=''
             threading.Thread(target=self.run,daemon=True).start()
@@ -152,6 +155,7 @@ class StorageReport:
             inputs=inventory(self.engine.state_dir,self.bulk.collections(),self.bulk.sections.rows(),
                              self.extra,lambda:self.engine.library.catalog()['root'])
             result=scan(*inputs,progress)
+            with self.lock:self.progress.update(folder='Saving the report')
             atomic_json(self.path,result)
             with self.lock:self.result=result
         except Exception as e:
