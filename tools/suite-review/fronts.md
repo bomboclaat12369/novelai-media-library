@@ -1,6 +1,6 @@
 # Standing character review
 
-If a front is already established and the task changes hair or clothes, use [locked character fits](OUTFIT.md) instead of regenerating a standing figure. Apply even to a first private trial.
+For changes to an established character use the [fitting workflow](OUTFIT.md). Keep the selected head and expression in place on clothing edits. Review hair changes separately.
 
 Use the same subject's photographs and current scoped approvals. Keep original files, crops and private studies local. The operator owns diagnosis. Do the following before asking the user for a theory or requesting another batch of references.
 

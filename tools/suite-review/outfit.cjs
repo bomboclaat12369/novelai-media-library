@@ -1,4 +1,4 @@
-// Registered layers only. Never output a redrawn figure or alter an existing master.
+// Registered clothing edits and historical layer proofs. Never alter a master.
 const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
 const assert=require('node:assert/strict');
 let sharp;
@@ -251,8 +251,107 @@ function audit(ctx,candidate) {
     ...(ctx.faceUnderlay?{faceUnderlayPixels:ctx.faceUnderlay.size}:{}),
     ...(ctx.blended?{headFringe,blendPixels:ctx.blended.size}:{})};
 }
+// For a clothing-only edit the editor sees the full subject, but cannot
+// contribute pixels above a verified stretch of bare neck. No face contour.
+function neckRow(im,y,center,checkExterior=true){
+  const {data,w}=im, at=x=>data[4*(w*y+x)+3];
+  assert(at(center)>=240,'No solid neck at the view center');
+  let l=center,r=center;
+  while(l>0&&at(l-1)>=128)l--;
+  while(r<w-1&&at(r+1)>=128)r++;
+  assert(l>1&&r<w-2&&r-l>=7,'Invalid neck span');
+  for(let x=0;x<w;x++) {
+    if(checkExterior&&(x<l-2||x>r+2))assert(at(x)<32,'Hair or clothing intersects neck transition');
+    if(x>l+1&&x<r-1)assert(at(x)>=224,'Gap in neck transition');
+  }
+  // Subpixel silhouette from partial coverage on the two contour pixels.
+  const edge=(x,d)=>x+d*((at(x)-127.5)/(at(x)-at(x+d)));
+  return [edge(l,-1),edge(r,1)];
+}
+function integratedPlan(plan,ctx){
+  const {reg,holds}=ctx,{integrated:v}=plan;
+  assert(!plan.layers&&!plan.hairIntent&&!plan.shoeExtension,'One full clothing edit only');
+  assert(v?.purpose==='clothing'&&v.clearNeck===true,'Inspect the bare neck before fitting');
+  assert(v.sha256!==reg.base.sha256&&!holds[v.sha256],'Held or unchanged input');
+  assert(Array.isArray(v.band)&&v.band.length===2&&v.band.every(Number.isSafeInteger),'Expected a reviewed neck band');
+  const [a,b]=v.band;
+  assert(a>=reg.head[1]+reg.head[3]&&b-a>=5&&b<reg.contact[1],'Band must be below chin and above garment contact');
+  assert(['fitted','covered'].includes(v.waist),'State whether the waist is visible');
+}
+async function clothing(plan,ctx){
+  integratedPlan(plan,ctx);
+  const {base,reg,spans}=ctx,{integrated:v}=plan,edit=await png(source(v));
+  equalSize(base,edit);
+  const [a,b]=v.band,{w,h}=base,center=reg.head[0]+Math.floor(reg.head[2]/2);
+  const current=Buffer.from(base.data);
+  edit.data.copy(current,4*w*b,4*w*b);
+  let maxEdgeOffset=0,maxSkinDelta=0;
+  const first=neckRow(base,a,center),last=neckRow(edit,b,center,false);
+  for(let y=a;y<=b;y++){
+    // The last row belongs entirely to the new outfit. A cape may start
+    // beside the neck there. It must still be separate from the skin.
+    const A=neckRow(base,y,center),B=neckRow(edit,y,center,y!==b);
+    const width=A[1]-A[0],shift=Math.max(...A.map((e,i)=>Math.abs(e-B[i])));
+    maxEdgeOffset=Math.max(maxEdgeOffset,shift);
+    assert(shift<=Math.min(3,Math.max(1,width*.035)),'Neck outlines diverge at row '+y);
+    const start=Math.ceil(Math.max(A[0],B[0]))+1,end=Math.floor(Math.min(A[1],B[1]))-1;
+    let sum=0;
+    for(let j=4*(y*w+start);j<4*(y*w+end+1);j+=4)for(let c=0;c<3;c++){
+      const diff=Math.abs(base.data[j+c]-edit.data[j+c]);
+      maxSkinDelta=Math.max(maxSkinDelta,diff);sum+=diff;
+    }
+    assert(maxSkinDelta<=32&&sum<=10*3*(end-start+1),'Lighting or trim crosses neck transition at row '+y);
+    if(y===a||y===b)continue;
+    const u=(y-a)/(b-a),t=u*u*(3-2*u);
+    const mix=(p,q)=>p+(q-p)*t;
+    // Tiny alpha fluctuations should not create a step over a short span.
+    // Connect the two ends directly when both contours are already close.
+    const edge=i=>{
+      const x=first[i]+(last[i]-first[i])*(.8*u+.2*t);
+      assert(Math.abs(x-mix(A[i],B[i]))<=1.25,'Nonuniform neck edge');
+      return x;
+    };
+    const L=edge(0),R=edge(1);
+    // Do not crossfade offset alpha edges. Interpolate coverage at one
+    // silhouette, sampling skin from the nearest covered pixel on each side.
+    for(let x=0;x<w;x++){
+      const j=4*(w*y+x),dist=Math.min(x-L,R-x);
+      if(dist< -1){current.fill(0,j,j+4);continue}
+      const off=span=>4*(w*y+Math.min(Math.floor(span[1]),Math.max(Math.ceil(span[0]),x)));
+      const i=off(A),k=off(B);
+      for(let c=0;c<3;c++)current[j+c]=Math.round(mix(base.data[i+c],edit.data[k+c]));
+      current[j+3]=Math.round(dist<1?255*Math.min(1,Math.max(0,.5+dist/1.5)):mix(base.data[i+3],edit.data[k+3]));
+    }
+  }
+  const fence=4*w*(a+1);
+  assert(current.subarray(0,fence).equals(base.data.subarray(0,fence)),'Changed original head');
+  assert(!current.subarray(4*w*b).equals(base.data.subarray(4*w*b)),'No clothing change');
+  const visible=[];
+  for(const [y,[l,r]] of spans){
+    const x=reg.waist.x,solid=p=>edit.data[4*(w*y+p)+3]>=128;
+    assert(solid(x),'Missing body below neck');
+    let left=x,right=x;
+    while(left>0&&solid(left-1))left--;
+    while(right<w-1&&solid(right+1))right++;
+    const width=r-l+1,delta=(right-left+1)/width-1;
+    if(delta>.3)continue; // e.g. a cape or arm joins the center run
+    visible.push([delta,Math.abs(right+left-r-l)/2/width]);
+  }
+  const median=k=>visible.map(row=>row[k]).sort((x,y)=>x-y)[Math.floor(visible.length/2)]??null;
+  if(v.waist==='fitted'){
+    assert(visible.length>=spans.size/2,'Insufficient visible waist');
+    assert(Math.abs(median(0))<=.05&&median(1)<=.035,'Review changed body proportions');
+  }
+  const report={method:'integrated',edit:v.sha256,unchangedThrough:a,neckBand:v.band,
+    headChanges:0,maxEdgeOffset,maxSkinDelta,visibleRows:visible.length,
+    medianWidthChange:median(0),medianCenterOffset:median(1),
+    registry:ctx.registryHash,base:reg.base.sha256,subject:reg.subject,view:reg.view,
+    baseStatus:reg.status,visualApproval:'pending'};
+  return {reg,base,fit:current,current,canvas:{w,h},report};
+}
 async function render(plan) {
   const ctx=await loadBase(plan),{base,reg}=ctx;
+  if(plan.integrated)return clothing(plan,ctx);
   assert(Array.isArray(plan.layers)&&plan.layers.length,'Require separate registered layers');
   const extra=plan.shoeExtension??0;
   assert(Number.isSafeInteger(extra)&&extra>=0&&extra<=base.h*.15,'Invalid shoe extension');
@@ -320,9 +419,14 @@ async function verify(file,dir,write=false) {
 // reviewer's observations to this exact output and the references they saw.
 function presentation(plan,r,assessment){
   assert(assessment?.outfit===r.files['outfit.png']&&assessment.fit===r.files['fit.png'],'Visual review must match both saved files');
-  const hasHair=plan.layers.some(l=>['hairStyle','hair','hairBehind'].includes(l.kind));
-  const hasGarment=plan.layers.some(l=>fitKinds.includes(l.kind)||l.kind==='drape');
+  const hasHair=plan.layers?.some(l=>['hairStyle','hair','hairBehind'].includes(l.kind));
+  const hasGarment=plan.integrated||plan.layers.some(l=>fitKinds.includes(l.kind)||l.kind==='drape');
   const checks=['identity','proportions','lightAndDark','displaySize','requestedDetails'];
+  if(plan.integrated){
+    assert(r.method==='integrated'&&r.headChanges===0&&r.edit===plan.integrated.sha256,'Wrong clothing proof');
+    checks.push('eyes','skinTone','neckTransition','bodyOutline');
+    if(plan.integrated.waist==='covered')checks.push('occlusion');
+  }
   if(hasHair){
     assert(['loose','restyle','retainRoots'].includes(plan.hairIntent),'State whether this style actually keeps the original roots');
     if(plan.hairIntent!=='retainRoots')assert(r.styledHeadPixels>0&&r.faceChanges===0,'The new style must replace the original crown');
@@ -369,7 +473,8 @@ async function main([mode,arg,dir]) {
     console.log('Mechanical check only. Inspect fit.png without hair, then outfit.png. User approval is separate.');
   } else if(mode==='preflight'){
     const plan=json(bytes(arg)),c=await loadBase(plan);
-    setupStyle(c,plan);
+      if(plan.integrated)integratedPlan(plan,c);
+      else setupStyle(c,plan);
     console.log(c.reg.status,c.reg.base.sha256,c.spans.size,'waist rows',c.guide?.zones.length||0,'hair anchors');
   } else throw Error('Use preflight PLAN, inspect PLAN PNG, build PLAN NEW_DIR, check PLAN DIR, present ASSESSMENT or release DECISION');
 }

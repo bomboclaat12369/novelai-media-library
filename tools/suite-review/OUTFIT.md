@@ -8,7 +8,26 @@ Use the actual full-figure decision. A portrait approval is insufficient. Regist
 
 Use the original, not the proposed garment, for measurements. The head rectangle is the **search area** for hair and facial identity. It is not a hairstyle template. Include the crown, ears and chin. Define contact as a bust-only rectangle, shoeTop as the first footwear row and waist as {x,top,bottom}. Check each center-connected torso span at alpha 128 separately from nearby arms or hanging hair. Exclude unreliable measurements. Use the selected view's own geometry, including its distinctive proportions.
 
-## Styling and clothing
+## Changing clothes on a fixed view
+
+Use this route when expression, pose and hairstyle stay the same. Use a confirmed standing master or an explicitly named provisional trial. Inspect the original eyes, skin and attachment first. Hold if the baseline itself has a defect. Do not substitute a portrait for the standing view. Review the portrait separately at comparable scale.
+
+1. Route the registered view as the only identity source. For an authorized render use the imagegen skill to edit the clothing in context, using garment references that exclude competing faces. Ask for the original canvas, head, proportions, stance and lighting. Keep the untouched returned file and input evidence. Never use a previous outfit as the next identity input.
+2. Check the whole drawing and visible anatomy before measuring. Inspect at native size. Check shoulders, waist, hips, leg length, hands, trim, skin contact and shadows. Clothing can change the visible outline. Stop on drift. Even a convincing edit can alter the eyes and introduce patches of color. Treat the generated head as unused.
+3. On the two unscaled images, identify a continuous strip of exposed neck below the chin and its shadow, above straps, trim, necklaces or a collar. Look at both edges. A minimum of six rows is needed including the two endpoints. Do not guess coordinates from another view. If clothing touches the jaw, hair crosses the strip, the neck is displaced, or light changes abruptly, stop. Plan a separate contact or hairstyle study. Never cut around the face or paint over a bad join.
+4. With authorization to assemble locally, create a private plan containing subject, view, baseSha256 and an integrated object. The object contains purpose "clothing", file and sha256 of the intact edit, band [firstRow,lastRow] using native inclusive rows, clearNeck true after inspection, and waist "fitted" or "covered". Use covered only for a genuinely obscured waist and document the occlusion. No extra layers. Run preflight, build and check below. Read the result again from disk.
+5. The base remains exact through firstRow. The area starting at lastRow comes entirely from the clothing edit. Only the intervening neck rows transition. The tool bounds edge displacement, silhouette breaks and local skin differences. For visible fitted waists it compares median width and center over isolated spans. These are conservative checks for obvious changes. They cannot prove correct anatomy, color or identity. Check for a ledge, two shadows, a strap remnant or an abrupt color change at native size, enlarged and at normal display size against both backgrounds.
+6. Compare the finished eyes, brows, lashes, iris details, cheek and forehead shading, freckles and mouth with the original in the same framing. Feature coordinates alone can miss a visibly different person. Reject blotchy or uneven color. Require exact preservation above the transition for this method, and inspect the entire lower silhouette separately. Add eyes, skinTone, neckTransition and bodyOutline observations to the presentation review. For covered waists add occlusion. Record what remains uncertain. A trial still needs the user's decision.
+
+## When hair or facial contact changes
+
+Review the hairstyle at head-and-shoulder detail before combining with clothing. Let strands overlap the skin and cast shadows naturally. Compare the visible features with the clean master. Do not invent evidence under occlusion. If the hair overlaps a collar or crosses the neck transition, the clothing-only method is inapplicable. Hold for a specific contact plan. Never reuse an altered face as a hair guide.
+
+## Historical layer proofs
+
+The following layer and contour options exist to reproduce and diagnose earlier studies and verify existing decisions. Do not use contour clipping for new hairstyles or stretch a separate garment onto a character. An old technical pass does not validate the appearance.
+
+### Earlier styling and clothing
 
 Use the imagegen skill for new art. Use the actual garment or hairstyle references for design and the selected person's base for structure. Supply crops without competing faces. See [reference routing](GUIDE.md). Compare the strongest earlier styling even if its anatomy was rejected, but do not transfer that anatomy. Document any deliberate adaptation. Inspect fit, color and scale on the person early. A swatch alone rarely conveys the cut or the way light falls across the garment.
 
@@ -19,7 +38,7 @@ Create a private plan with subject, view, baseSha256 and an ordered layers array
 - For high soles, set shoeExtension to the extra number of rows needed below the master, up to 15% of its height. Only the shoes layer uses the taller canvas. Keep the original top left origin and foot positions. Use transparent padding elsewhere. The fit stays native size and the styled proof includes the extension. Check downstream framing before use. Never crop shoes or shrink the person to satisfy a fixed canvas.
 - Physical changes caused by the outfit are appropriate. Whole-body regeneration, shifted posture and an unrelated change of build are not. When a design needs a different pose, framing or new evidence, separate that decision from accepting a weaker fit.
 
-## Hair
+### Earlier hair layers
 
 Use a separate private `.suite-private/art/locks/<subject>-<view>-hair.json` tied to the exact subject, view and baseSha256. Draw protectedRows on the unstyled master, from the actual upper boundary of the visible forehead through the chin. Supply [y,left,right] at contour changes, with inclusive coordinates and the last row at the bottom of the head rectangle minus one. Interpolation rounds outward. Inspect the contour over the base before use. It must protect facial features and the cheek and jaw lines, without locking tied-back roots, ears or background into the next hairstyle. Never move the facial outline to accommodate a failed draft.
 

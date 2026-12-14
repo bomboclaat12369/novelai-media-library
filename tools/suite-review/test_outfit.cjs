@@ -146,6 +146,48 @@ async function run(){
   const accepted='.suite-private/accepted';
   await api.verify('plan.json',accepted,true);
   const ready=release(accepted);assert.equal(ready.status,0,ready.stderr);
+  // A whole-figure clothing edit changed the eyes and complexion as well.
+  // Even exactly registered features cannot justify copying the redrawn head.
+  const clean=(await sharp('original.png').raw().toBuffer());
+  const edited=Buffer.from(clean);
+  for(const [x,y,color] of [[9,5,0x321234ff],[11,7,0x777777ff],[10,15,0x98a995ff],[10,23,0xff8888ff],[9,35,0xffff00ff]])
+    edited.writeUInt32BE(color,4*(w*y+x));
+  const full=async (file,buf)=>write(file,await sharp(buf,{raw:{width:w,height:h,channels:4}}).png().toBuffer());
+  const makePlan=patch=>({subject:reg.subject,view:reg.view,baseSha256:base.sha256,
+    integrated:{purpose:'clothing',clearNeck:true,waist:'fitted',band:[12,17],...patch}});
+  const edit=await full('raw.png',edited);
+  const originalReg={...reg,status:'approved'};
+  write(key,{...originalReg,contact:[9,18,10,2]});
+  const outfit=makePlan(edit);
+  const fixed=await api.render(outfit);
+  assert.deepEqual(fixed.current.subarray(0,13*w*4),clean.subarray(0,13*w*4));
+  assert.deepEqual(fixed.current.subarray(17*w*4),edited.subarray(17*w*4));
+  assert.equal(fixed.report.headChanges,0);
+  await assert.rejects(api.render({...outfit,hairIntent:'loose'}),/clothing edit only/);
+  await assert.rejects(api.render(makePlan({...edit,band:[9,17]})),/below chin/);
+  await assert.rejects(api.render(makePlan({...edit,clearNeck:false})),/bare neck/);
+  const bad=async (x,y,rgba,expected)=>{
+    const pixels=Buffer.from(edited);
+    pixels.writeUInt32BE(rgba,4*(y*w+x));
+    await assert.rejects(api.render(makePlan(await full('bad.png',pixels))),expected);
+  };
+  await bad(13,14,0xff0011ff,/Lighting or trim/);
+  await bad(3,15,0xffffffff,/intersects neck/);
+  await bad(12,15,0x99aa99c8,/Gap in neck/);
+  await bad(14,24,0,/Missing body/);
+  write('integrated.json',outfit);
+  const saved=await api.verify('integrated.json','.suite-private/newfit',true);
+  await api.verify('integrated.json','.suite-private/newfit');
+  const assessment={...evidence,fit:saved.files['fit.png'],outfit:saved.files['outfit.png'],
+    observations:{...evidence.observations}};
+  for(const key of ['eyes','skinTone','neckTransition','bodyOutline']){
+    assert.throws(()=>api.presentation(outfit,saved,assessment),new RegExp(key));
+    assessment.observations[key]={pass:true,note:'fixture'};
+  }
+  api.presentation(outfit,saved,assessment);
+  fs.copyFileSync('raw.png','.suite-private/newfit/outfit.png');
+  await assert.rejects(api.verify('integrated.json','.suite-private/newfit'),/not the exact build/);
+  write(key,originalReg);
   fs.copyFileSync('original.png',accepted+'/outfit.png');
   await assert.rejects(api.verify('plan.json',accepted),/not the exact build/);
   console.log('Base binding, waist, contact, facial contour, roots, shoe extension, presentation, no overwrite, release and substitution checks passed.');
