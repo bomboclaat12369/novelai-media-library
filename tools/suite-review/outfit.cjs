@@ -66,12 +66,39 @@ async function loadBase(plan) {
   return {reg,base,spans,holds,isHead,contact,registryHash:hash(raw)};
 }
 const kinds=['contact','fabric','drape','shoes','accessory','hair','hairBehind'];
+// Near-opaque values can occur throughout a painted face. Only allow antialiasing
+// within four native pixels of clear, exterior-connected canvas.
+function exterior(base){
+  const {w,h,data}=base,open=new Uint8Array(w*h),queue=new Uint32Array(w*h);
+  let end=0;
+  function visit(i){
+    if(!open[i]&&!data[i*4+3]){open[i]=1;queue[end++]=i}
+  }
+  for(let x=0;x<w;x++){visit(x);visit((h-1)*w+x)}
+  for(let y=0;y<h;y++){visit(y*w);visit(y*w+w-1)}
+  for(let n=0;n<end;n++){
+    const i=queue[n];
+    if(i%w)visit(i-1);
+    if(i%w<w-1)visit(i+1);
+    if(i>=w)visit(i-w);
+    if(i<w*(h-1))visit(i+w);
+  }
+  return (x,y)=>{
+    for(let d=1;d<=4;d++){
+      if((x>=d&&open[y*w+x-d])||(x+d<w&&open[y*w+x+d])||
+        (y>=d&&open[(y-d)*w+x])||(y+d<h&&open[(y+d)*w+x]))return true;
+    }
+    return false;
+  };
+}
 function paint(ctx,buf,layer,img){
   const {reg,base,spans,isHead,contact}=ctx;
   equalSize(img,base);
   const {kind,regions}=layer, {w,h}=base;
   assert(kinds.includes(kind)&&layer.reason?.trim()&&Array.isArray(regions)&&regions.length,'Missing region, kind or reason');
   assert(layer.coversWaist===undefined||typeof layer.coversWaist==='boolean','Expected boolean coversWaist');
+  if(layer.edgeBlend!==undefined)assert(kind==='hairBehind'&&typeof layer.edgeBlend==='boolean','Edge blending is only for background hair');
+  if(layer.edgeBlend){ctx.edge??=exterior(base);ctx.blended??=new Set()}
   const contains=regions.map(r=>box(r,w,h));
   const fitted=kind==='fabric'||kind==='contact';
   let n=0,waistPixels=0;
@@ -85,9 +112,16 @@ function paint(ctx,buf,layer,img){
       if(!opacity)continue;
       n++;
       if(!contains.some(f=>f(x,y)))throw Error('Undeclared layer content at '+[x,y]);
-      // Underlay only fills empty canvas. Preserve every original pixel including edge alpha.
+      // Optional destination-over at the outer fringe only. Never modify source pixels.
       if(kind==='hairBehind'){
-        if(!buf[j+3])img.data.copy(buf,j,j,j+4);
+        const a=buf[j+3];
+        if(!a)img.data.copy(buf,j,j,j+4);
+        else if(layer.edgeBlend&&a<255&&base.data[j+3]>0&&base.data[j+3]<255&&ctx.edge(x,y)){
+          const under=opacity*(255-a),total=a*255+under;
+          for(let c=0;c<3;c++)buf[j+c]=Math.round((buf[j+c]*a*255+img.data[j+c]*under)/total);
+          buf[j+3]=Math.round(total/255);
+          ctx.blended.add(j);
+        }
         continue;
       }
       if(isHead(x,y))throw Error('Layer hits immutable head at '+[x,y]);
@@ -117,17 +151,19 @@ function paint(ctx,buf,layer,img){
 function audit(ctx,candidate) {
   const {base,isHead,spans}=ctx;
   equalSize(base,candidate);
-  let headChanges=0,removed=0,changed=0,emptyHeadPixelsFilled=0;
+  let headChanges=0,removed=0,changed=0,emptyHeadPixelsFilled=0,headFringe=0;
   for(let j=0;j<base.data.length;j+=4){
     if(base.data.readUInt32LE(j)===candidate.data.readUInt32LE(j))continue;
     changed++;
     if(isHead((j/4)%base.w,Math.floor(j/4/base.w))){
       if(!base.data[j+3]&&candidate.data[j+3])emptyHeadPixelsFilled++;
+      else if(ctx.blended?.has(j))headFringe++;
       else headChanges++;
     }
     if(candidate.data[j+3]<base.data[j+3])removed++;
   }
-  return {headChanges,removed,changed,waistRows:spans.size,...(emptyHeadPixelsFilled?{emptyHeadPixelsFilled}:{})};
+  return {headChanges,removed,changed,waistRows:spans.size,...(emptyHeadPixelsFilled?{emptyHeadPixelsFilled}:{}),
+    ...(ctx.blended?{headFringe,blendPixels:ctx.blended.size}:{})};
 }
 async function render(plan) {
   const ctx=await loadBase(plan),{base,reg}=ctx;

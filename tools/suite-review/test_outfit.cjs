@@ -50,6 +50,17 @@ async function run(){
   api.paint(ctx,testBuf,behind,{w,h,data:Buffer.alloc(w*h*4).fill(255,4*(5*w+6),4*(5*w+8))});
   assert.equal(testBuf.readUInt32LE(4*(5*w+7)),old.readUInt32LE(4*(5*w+7)));
   assert.equal(testBuf[4*(5*w+6)+3],255);
+  const edge=Buffer.from(under.fit),j=4*(5*w+7),k=j+6*4;
+  edge[j+3]=128;edge[k+3]=253;
+  const inner=edge.readUInt32LE(k),solid=edge.readUInt32LE(j+4);
+  const edgeCtx={...ctx,base:{...ctx.base,data:Buffer.from(edge)}};
+  const sheet={w,h,data:Buffer.alloc(w*h*4).fill(255,j,j+28)};
+  api.paint(edgeCtx,edge,{...behind,edgeBlend:true},sheet);
+  assert.equal(edge[j],Math.round(0x99*128/255+127));
+  assert.equal(edge[j+3],255);
+  assert.equal(edge.readUInt32LE(k),inner);
+  assert.equal(edge.readUInt32LE(j+4),solid);
+  assert.equal(api.audit(edgeCtx,{w,h,data:edge}).headFringe,1);
   for(let j=0;j<under.fit.length;j+=4)if(under.fit[j+3])assert.equal(under.fit.readUInt32LE(j),under.current.readUInt32LE(j));
   assert.deepEqual(under.fit,(await api.render(plan)).current);
   const release=folder=>{
