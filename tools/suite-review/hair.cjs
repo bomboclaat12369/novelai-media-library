@@ -73,7 +73,11 @@ function assemble(src,raw,plan){
   if(data.readUInt32LE(j)!==src.data.readUInt32LE(j))changed++;
  }
  assert(changed>0,'No hair change');
- const guards={};
+ const guards={},contacts=plan.templeContacts??{};
+ // Inspect the already rendered overlap. The control must never shape a strand.
+ for(const key of Object.keys(contacts)){
+  assert(['leftEye','rightEye','leftBrow','rightBrow'].includes(key)&&Object.hasOwn(plan.visible,key),'Unknown temple control');
+ }
  for(const label of ['leftEye','rightEye','skin','nose','mouth','chin','costume'])assert(Object.hasOwn(plan.visible,label),'Missing visible control: '+label);
  for(const [label,rect] of Object.entries(plan.visible)){
   const [l,top,r,d]=box(rect,src);let drift=0,final=0,overlap=0,opaque=0;
@@ -86,13 +90,119 @@ function assemble(src,raw,plan){
    if([0,1,2].some(c=>Math.abs(raw.data[4*k+c]-src.data[j+c])>10))drift++;
   }
   assert(opaque>=r*d*.9,'Control covers background: '+label);
+  if(Object.hasOwn(contacts,label)){
+   const {reason,firstRow,widths}=contacts[label];
+   assert(reason?.trim()&&Number.isSafeInteger(firstRow)&&Array.isArray(widths)&&widths.length&&
+    firstRow>=top&&firstRow+widths.length<=top+d,'Invalid temple evidence at '+label);
+   assert(widths.every(n=>Number.isSafeInteger(n)&&n>=0&&n<=r/5)&&
+    overlap>0&&overlap<=r*d/10,'Excessive or missing temple contact at '+label);
+   let coveredChanges=0;
+   for(let v=top;v<top+d;v++){
+    const n=widths[v-firstRow]??0;
+    for(let i=0;i<r;i++){
+     const u=label.startsWith('left')?l+i:l+r-1-i;
+     const k=(v-y)*w+u-x,j=(v*src.w+u)*4;
+     assert(Boolean(matte[k])===(i<n),'Unreviewed contact at '+label+' row '+v);
+     if(i<n){
+      assert(src.data[j+3]>=240&&raw.data[4*k+3]>=240,'Transparent temple contact');
+      if(data.readUInt32LE(j)!==src.data.readUInt32LE(j))coveredChanges++;
+     }
+    }
+   }
+   assert(final===coveredChanges,'Visible feature changed at '+label);
+   guards[label]={area:r*d,rawRgbDeltaOver10:drift,finalRgbaChanges:final,reviewedContact:overlap,
+    visibleArea:r*d-overlap,visibleRgbaChanges:final-coveredChanges};
+   continue;
+  }
   assert(!overlap&&!final,'Review hair contact at '+label+' ('+overlap+' overlapping pixels)');
   guards[label]={area:r*d,rawRgbDeltaOver10:drift,finalRgbaChanges:final};
  }
  return {data,guards,changed};
 }
-async function run(mode,file,dir){
- assert(['build','check'].includes(mode),'Use build or check, a plan, and a private proof directory');
+// Independent evidence from the source and the registered proposal. Nothing
+// here modifies the matte. Coordinates are native, in the full base canvas.
+function inspect(src,raw,plan,result,spec){
+ const [left,top,w,h]=plan.frame,problems=[];
+ const {axis,band,crest,limits,locks,profile}=spec;
+ const inside=(x,y)=>Number.isInteger(x)&&Number.isInteger(y)&&x>=left&&x<left+w&&y>=top&&y<top+h;
+ const [first,last]=band;
+ assert(inside(axis,first)&&inside(axis,last)&&last-first>=4,'Invalid crown band');
+ assert(Array.isArray(crest)&&crest.length===2&&crest.every(x=>inside(x,first)),'Missing uncovered crest columns');
+ assert(limits&&['height','balance','part','hairline'].every(k=>Number.isFinite(limits[k])&&limits[k]>=0),'Set crown tolerances for this view');
+ const matte=weights(plan.strips,w,h);
+ const ix=(x,y)=>y*src.w+x,local=(x,y)=>(y-top)*w+x-left;
+ function shape(sample,column){
+  const solid=(x,y)=>sample[4*ix(x,y)+3]>=128;
+  let peak=first,sum=0;
+  assert(solid(column,first),'Crest column misses head');
+  while(peak>top&&solid(column,peak-1))peak--;
+  assert(peak>top,'No clear space above measured crown');
+  for(let y=first;y<=last;y++){
+   let l=axis,r=axis;
+   assert(solid(axis,y),'Crown band crosses background');
+   while(l>left&&solid(l-1,y))l--;
+   while(r<left+w-1&&solid(r+1,y))r++;
+   assert(l>left&&r<left+w-1,'Clipped crown');
+   sum+=(l+r)/2;
+  }
+  return {peak,center:sum/(last-first+1)};
+ }
+ const base=shape(src.data,crest[0]),saved=shape(result.data,crest[1]);
+ const height=base.peak-saved.peak,balance=saved.center-base.center;
+ if(Math.abs(height)>limits.height)problems.push('crown height');
+ if(Math.abs(balance)>limits.balance)problems.push('crown balance');
+ // Opaque accessories can hide the top edge. Keep the separately observed
+ // part and skin boundary distinct from the alpha-based crest measurement.
+ const offsets={};
+ for(const key of ['part','hairline']){
+  const pair=profile?.[key];
+  assert(Array.isArray(pair)&&pair.length===2&&pair.every(v=>inside(axis,v)),'Mark the '+key+' on both views');
+  offsets[key]=pair[1]-pair[0];
+  if(Math.abs(offsets[key])>limits[key])problems.push(key+' height');
+ }
+ assert(profile.part.every((v,i)=>v<profile.hairline[i]&&profile.hairline[i]<plan.visible.leftEye[1]),'Invalid part or hairline');
+ assert(Array.isArray(locks)&&locks.length,'Record strand evidence or an inspected clear temple');
+ const seen=new Set(),strands=[];
+ for(const {side,points,clear} of locks){
+  assert(['left','right'].includes(side)&&!seen.has(side),'Review each temple once');
+  seen.add(side);
+  const contact=plan.templeContacts?.[side+'Eye']||plan.templeContacts?.[side+'Brow'];
+  if(clear){
+   assert(!points&&!contact&&typeof clear==='string'&&clear.trim(),'Describe a genuinely clear temple');
+   strands.push({side,clear});continue;
+  }
+  assert(Array.isArray(points)&&points.length>=3,'Trace the leading lock through the temple');
+  let previous=-1,loss=0;
+  // Very soft contact shadows have no solid strand to sample inside the box.
+  const contacts=['Brow','Eye'].map(feature=>side+feature).filter(key=>{
+   const area=plan.templeContacts?.[key];
+   if(!area)return false;
+   const [l,,width]=plan.visible[key],u=side==='left'?l:l+width-1;
+   return area.widths.some((n,i)=>n&&matte[local(u,area.firstRow+i)]>=.8);
+  });
+  const witnessed=new Set();
+  for(const [x,y] of points){
+   assert(inside(x,y)&&y>previous,'Use ordered native strand samples');
+   previous=y;
+   const j=ix(x,y)*4,k=local(x,y);
+   for(const key of contacts){
+    const {firstRow,widths}=plan.templeContacts[key];
+    const [l,,width]=plan.visible[key],n=widths[y-firstRow];
+    if(n&&x>=l&&x<l+width&&(side==='left'?x-l:l+width-x-1)<n)witnessed.add(key);
+   }
+   const delta=Math.max(...[0,1,2,3].map(c=>Math.abs(raw.data[4*k+c]-src.data[j+c])));
+   assert(delta>=12,'Indistinct strand sample at '+x+','+y);
+   if(matte[k]<.8||[0,1,2,3].some(c=>Math.abs(result.data[j+c]-raw.data[4*k+c])>Math.ceil(delta*.2)))loss++;
+  }
+  assert(contacts.every(key=>witnessed.has(key)),'Sample actual contact at '+side+' temple');
+  if(loss)problems.push(side+' strand loss');
+  strands.push({side,samples:points.length,loss});
+ }
+ assert(seen.size===2,'Inspect both temples');
+ return {base,saved,height,balance,observedOffsets:offsets,strands,problems};
+}
+async function run(mode,file,dir,evidence){
+ assert(['build','check','review'].includes(mode),'Use build, check or review, a plan, and a private proof directory');
  const rawPlan=bytes(file),plan=parse(rawPlan);
  const holdsFile='.agents/skills/media-suite-character-likeness/references/revision-holds.json';
  const holds=fs.existsSync(holdsFile)?parse(bytes(holdsFile)):{};
@@ -113,7 +223,13 @@ async function run(mode,file,dir){
  const p=path.join(folder,'receipt.json');
  if(mode==='build')fs.writeFileSync(p,JSON.stringify(receipt,null,2)+'\n',{flag:'wx'});
  assert.deepEqual(parse(bytes(p)),receipt,'Stale review');
+ if(mode==='review'){
+  assert(evidence,'Supply independent crown and strand measurements');
+  const b=bytes(evidence),review=inspect(base,raw,plan,result,parse(b));
+  assert(!review.problems.length,'Review '+review.problems.join(', '));
+  return {output:receipt.output,plan:receipt.plan,evidence:hash(b),review,status:'Inspect visually before presentation'};
+ }
  return receipt;
 }
 if(require.main===module)run(...process.argv.slice(2)).then(r=>console.log(JSON.stringify(r))).catch(e=>{console.error('HOLD:',e.message.slice(0,300));process.exitCode=1});
-module.exports={assemble,run};
+module.exports={assemble,run,inspect};
