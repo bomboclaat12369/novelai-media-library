@@ -150,7 +150,9 @@ function exterior(base){
       if(dx*dx+dy*dy<=16&&x+dx>=0&&x+dx<w&&y+dy>=0&&y+dy<h)fringe[i+dy*w+dx]=1;
     }
   }
-  return (x,y)=>fringe[y*w+x];
+  const edge=(x,y)=>fringe[y*w+x];
+  edge.clear=(x,y)=>open[y*w+x]&&!data[4*(y*w+x)+3];
+  return edge;
 }
 function paint(ctx,buf,layer,img){
   const {reg,base,spans,isHead,contact}=ctx;
@@ -179,17 +181,22 @@ function paint(ctx,buf,layer,img){
       if(!opacity)continue;
       n++;
       if(!contains.some(f=>f(x,y)))throw Error('Undeclared layer content at '+[x,y]);
-      if(ctx.guide?.inside(x,y)&&(kind==='hairStyle'||kind==='hairBehind'))continue;
+      const protectedFace=ctx.guide?.inside(x,y);
+      if(protectedFace&&kind==='hairStyle')continue;
       // Optional destination-over at the outer fringe only. Never modify source pixels.
       if(kind==='hairBehind'){
         const a=buf[j+3];
+        // The facial contour rounds outwards. Only an exterior underlay can
+        // show through its clear margin or antialias pixels, never front hair.
+        if(protectedFace&&(!layer.edgeBlend||!(base.data[j+3]?ctx.edge(x,y):ctx.edge.clear(x,y))))continue;
         if(!a)img.data.copy(buf,j,j,j+4);
         else if(layer.edgeBlend&&a<240&&base.data[j+3]>0&&base.data[j+3]<240&&ctx.edge(x,y)){
           const under=opacity*(255-a),total=a*255+under;
           for(let c=0;c<3;c++)buf[j+c]=Math.round((buf[j+c]*a*255+img.data[j+c]*under)/total);
           buf[j+3]=Math.round(total/255);
           ctx.blended.add(j);
-        }
+        }else continue;
+        if(protectedFace)(ctx.faceUnderlay??=new Map()).set(j,buf.readUInt32LE(j));
         continue;
       }
       if(kind==='hairStyle'){
@@ -228,7 +235,10 @@ function audit(ctx,candidate) {
     if(base.data.readUInt32LE(j)===candidate.data.readUInt32LE(j))continue;
     changed++;
     if(isHead((j/4)%base.w,Math.floor(j/4/base.w))){
-      if(ctx.guide?.inside((j/4)%base.w,Math.floor(j/4/base.w))){faceChanges++;headChanges++}
+      if(ctx.faceUnderlay?.get(j)===candidate.data.readUInt32LE(j)){
+        if(base.data[j+3])headFringe++;else emptyHeadPixelsFilled++;
+      }
+      else if(ctx.guide?.inside((j/4)%base.w,Math.floor(j/4/base.w))){faceChanges++;headChanges++}
       else if(ctx.stylePixels?.has(j))styled++;
       else if(!base.data[j+3]&&candidate.data[j+3])emptyHeadPixelsFilled++;
       else if(ctx.blended?.has(j))headFringe++;
@@ -238,6 +248,7 @@ function audit(ctx,candidate) {
   }
   return {headChanges,removed,changed,waistRows:spans.size,...(emptyHeadPixelsFilled?{emptyHeadPixelsFilled}:{}),
     ...(ctx.guide?{faceChanges,styledHeadPixels:styled,rootCoverage:ctx.roots,guide:ctx.guideHash}:{}),
+    ...(ctx.faceUnderlay?{faceUnderlayPixels:ctx.faceUnderlay.size}:{}),
     ...(ctx.blended?{headFringe,blendPixels:ctx.blended.size}:{})};
 }
 async function render(plan) {

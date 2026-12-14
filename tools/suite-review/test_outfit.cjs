@@ -102,6 +102,21 @@ async function run(){
   assert.equal(edge.readUInt32LE(k),inner);
   assert.equal(edge.readUInt32LE(j+4),solid);
   assert.equal(api.audit(edgeCtx,{w,h,data:edge}).headFringe,1);
+  const jaw=Buffer.from(edgeCtx.base.data);
+  const jawCtx={...ctx,guide:{inside:()=>true},base:{...ctx.base,data:Buffer.from(jaw)}};
+  jawCtx.base.data[k+3]=jaw[k+3]=110;
+  const veil={w,h,data:Buffer.alloc(w*h*4).fill(255,j-4,k+4)};
+  api.paint(jawCtx,jaw,behind,veil);
+  assert.deepEqual(jaw,jawCtx.base.data);
+  api.paint(jawCtx,jaw,{...behind,edgeBlend:true},veil);
+  assert.equal(jaw.readUInt32LE(j-4),0xffffffff);
+  assert.equal(jaw.readUInt32LE(j),edge.readUInt32LE(j));
+  assert.equal(jaw.readUInt32LE(k),jawCtx.base.data.readUInt32LE(k));
+  assert.equal(jaw.readUInt32LE(j+4),solid);
+  assert.equal(api.audit(jawCtx,{w,h,data:jaw}).faceChanges,0);
+  assert.equal(jawCtx.faceUnderlay.size,2);
+  jaw[j]^=1;
+  assert.equal(api.audit(jawCtx,{w,h,data:jaw}).faceChanges,1);
   // Simulate an ear corner. The closest clear canvas is diagonal and a thin
   // antialias line would isolate the tiny clear pocket in a binary flood.
   const corner=Buffer.alloc(w*h*4,255),pos=(x,y)=>4*(w*y+x);
