@@ -1,0 +1,200 @@
+// Registered layers only. Never output a redrawn figure or alter an existing master.
+const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
+const assert=require('node:assert/strict');
+let sharp;
+try{sharp=require('sharp')}catch{sharp=require(path.join(require('node:os').homedir(),'.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/sharp'))}
+const hash=b=>crypto.createHash('sha256').update(b).digest('hex');
+const json=b=>JSON.parse(b.toString().replace(/^\uFEFF/,''));
+const id=s=>{assert(typeof s==='string'&&/^[a-z0-9][a-z0-9-]*$/.test(s),'Invalid subject or view');return s};
+const local=file=>{
+  const f=fs.realpathSync(file),rel=path.relative(process.cwd(),f);
+  assert(!path.isAbsolute(rel)&&!rel.startsWith('..'),'File must be in this workspace');
+  return f;
+};
+const bytes=file=>fs.readFileSync(local(file));
+function source(ref) {
+  const b=bytes(ref.file);
+  assert(hash(b)===ref.sha256,'Source changed: '+ref.file);
+  return b;
+}
+async function png(b) {
+  const image=sharp(b,{limitInputPixels:32e6}),m=await image.metadata();
+  assert(m.format==='png'&&!m.pages&&m.channels===4&&m.depth==='uchar'&&m.space==='srgb'&&(!m.orientation||m.orientation===1),'Expected native single 8-bit RGBA PNG');
+  return {w:m.width,h:m.height,data:await image.raw().toBuffer()};
+}
+const equalSize=(a,b)=>assert(a.w===b.w&&a.h===b.h,'Canvas changed. Never rescale a fitted figure.');
+function box(r,w,h) {
+  assert(Array.isArray(r)&&r.length===4&&r.every(Number.isSafeInteger),'Invalid rectangle');
+  const [x,y,a,b]=r;
+  assert(x>=0&&y>=0&&a>0&&b>0&&x+a<=w&&y+b<=h,'Rectangle outside canvas');
+  return (u,v)=>u>=x&&v>=y&&u<x+a&&v<y+b;
+}
+function torso(base,waist){
+  const {x,top,bottom}=waist;
+  assert([x,top,bottom].every(Number.isSafeInteger)&&x>0&&x<base.w-1&&top>0&&bottom>top&&bottom<base.h,'Invalid waist guide');
+  const spans=new Map();
+  for(let y=top;y<=bottom;y++){
+    const visible=u=>base.data[4*(y*base.w+u)+3]>=128;
+    let l=x,r=x;
+    assert(visible(x),'Missing torso center');
+    while(l>0&&visible(l-1))l--;
+    while(r<base.w-1&&visible(r+1))r++;
+    assert(l>0&&r<base.w-1&&r>l,'Cannot isolate torso');
+    spans.set(y,[l,r]);
+  }
+  return spans;
+}
+async function loadBase(plan) {
+  const file='.suite-private/art/locks/'+id(plan.subject)+'-'+id(plan.view)+'.json';
+  const raw=bytes(file),reg=json(raw);
+  assert(reg.subject===plan.subject&&reg.view===plan.view&&reg.base.sha256===plan.baseSha256,'Wrong or stale base for this character and view');
+  assert(['trial','approved'].includes(reg.status)&&reg.decision?.trim(),'Missing base decision');
+  const evidence=json(source(reg.record));
+  assert((evidence.output?.sha256||evidence.sha256)===reg.base.sha256,'Decision record refers to different art');
+  if(evidence.character)assert(evidence.character.toLowerCase()===reg.subject,'Wrong character record');
+  if(evidence.view)assert(evidence.view===reg.view,'Wrong approval view');
+  if(reg.status==='approved')assert(evidence.approved===true||evidence.approvedBy,'Missing explicit base approval');
+  const holdsFile='.agents/skills/media-suite-character-likeness/references/revision-holds.json';
+  const holds=fs.existsSync(holdsFile)?json(bytes(holdsFile)):{};
+  assert(!holds[reg.base.sha256],'Base is on hold');
+  const base=await png(source(reg.base));
+  assert(base.w===reg.width&&base.h===reg.height,'Wrong native dimensions');
+  const isHead=box(reg.head,base.w,base.h), contact=box(reg.contact,base.w,base.h);
+  assert(reg.head[1]===0&&reg.head[3]<=reg.contact[1]&&reg.contact[1]+reg.contact[3]<=reg.waist.top,'Overlapping anatomy guides');
+  assert(Number.isSafeInteger(reg.shoeTop)&&reg.shoeTop>reg.waist.bottom&&reg.shoeTop<base.h,'Invalid footwear guide');
+  const spans=torso(base,reg.waist);
+  return {reg,base,spans,holds,isHead,contact,registryHash:hash(raw)};
+}
+const kinds=['contact','fabric','drape','shoes','accessory','hair'];
+function paint(ctx,buf,layer,img){
+  const {reg,base,spans,isHead,contact}=ctx;
+  equalSize(img,base);
+  const {kind,regions}=layer, {w,h}=base;
+  assert(kinds.includes(kind)&&layer.reason?.trim()&&Array.isArray(regions)&&regions.length,'Missing region, kind or reason');
+  assert(layer.coversWaist===undefined||typeof layer.coversWaist==='boolean','Expected boolean coversWaist');
+  const contains=regions.map(r=>box(r,w,h));
+  const fitted=kind==='fabric'||kind==='contact';
+  let n=0,waistPixels=0;
+  for(let y=0;y<h;y++){
+    const span=spans.get(y);
+    for(let x=0;x<w;x++){
+      const j=(y*w+x)*4,opacity=img.data[j+3];
+      const onTorso=span&&x>=span[0]&&x<=span[1];
+      if(onTorso&&layer.coversWaist===true&&opacity!==255)
+        throw Error('Incomplete fitted waist at '+[x,y]+'. Fit the print to both original edges.');
+      if(!opacity)continue;
+      n++;
+      if(isHead(x,y))throw Error('Layer hits immutable head at '+[x,y]);
+      if(y<reg.head[3]&&(kind!=='hair'||base.data[j+3]))throw Error('Only external hair is allowed around the head');
+      if(!contains.some(f=>f(x,y)))throw Error('Undeclared layer content at '+[x,y]);
+      if(kind==='contact'&&!contact(x,y))throw Error('Contact change outside fitted bust');
+      if(kind==='shoes'&&y<reg.shoeTop)throw Error('Footwear cannot move legs');
+      if(kind==='fabric'&&layer.coversWaist&&span&&!onTorso&&base.data[j+3]>=128)
+        throw Error('Separate the fitted waist from arms at '+[x,y]);
+      if(onTorso){
+        if(kind==='fabric')waistPixels++;
+        if(kind==='fabric'&&!layer.coversWaist)throw Error('Waist contact requires a fitted waist layer');
+        if(kind==='contact')throw Error('Contact cannot change the waist');
+      }
+      // A fitted material changes color only, preserving every opacity and silhouette pixel.
+      const old=buf[j+3];
+      if(fitted&&!old)continue;
+      const alpha=fitted?old:opacity+old*(1-opacity/255);
+      const k=fitted?opacity/255:opacity/alpha;
+      for(let c=0;c<3;c++)buf[j+c]=Math.round(img.data[j+c]*k+buf[j+c]*(1-k));
+      buf[j+3]=Math.round(alpha);
+    }
+  }
+  assert(n>0&&n<w*h,'Missing or flattened layer');
+  if(layer.coversWaist)assert(kind==='fabric'&&waistPixels,'Expected fitted waist material');
+  return {kind,pixels:n,waistPixels};
+}
+function audit(ctx,candidate) {
+  const {base,isHead,spans}=ctx;
+  equalSize(base,candidate);
+  let headChanges=0,removed=0,changed=0;
+  for(let j=0;j<base.data.length;j+=4){
+    if(base.data.readUInt32LE(j)===candidate.data.readUInt32LE(j))continue;
+    changed++;
+    if(isHead((j/4)%base.w,Math.floor(j/4/base.w)))headChanges++;
+    if(candidate.data[j+3]<base.data[j+3])removed++;
+  }
+  return {headChanges,removed,changed,waistRows:spans.size};
+}
+async function render(plan) {
+  const ctx=await loadBase(plan),{base,reg}=ctx;
+  assert(Array.isArray(plan.layers)&&plan.layers.length,'Require separate registered layers');
+  const current=Buffer.from(base.data),layers=[];
+  let fit=null;
+  for(const layer of plan.layers){
+    assert(!ctx.holds[layer.sha256]&&layer.sha256!==reg.base.sha256,'Cannot use held or flattened art as a layer');
+    if(!['contact','fabric'].includes(layer.kind))fit??=Buffer.from(current);
+    else assert(!fit,'Fit before hair, accessories or drape');
+    const before=hash(current);
+    const report=paint(ctx,current,layer,await png(source(layer)));
+    assert(before!==hash(current),'Layer has no effect');
+    layers.push({...report,sha256:layer.sha256});
+  }
+  fit??=Buffer.from(current);
+  const stats=audit(ctx,{...base,data:current});
+  assert(!stats.headChanges&&!stats.removed&&stats.changed,'Requires an actual fit with intact identity');
+  for(let j=3;j<fit.length;j+=4)assert(fit[j]===base.data[j],'Fitted layer changed body geometry');
+  return {reg,base,fit,current,report:{...stats,layers,registry:ctx.registryHash,base:reg.base.sha256,
+      subject:reg.subject,view:reg.view,baseStatus:reg.status,visualApproval:'pending'}};
+}
+async function encode(data,base){
+  const pngBytes=await sharp(data,{raw:{width:base.w,height:base.h,channels:4}}).png().toBuffer();
+  assert((await png(pngBytes)).data.equals(data),'Export changed pixels');
+  return pngBytes;
+}
+async function verify(file,dir,write=false) {
+  const raw=bytes(file),plan=json(raw);
+  const {reg,report,base,fit,current}=await render(plan);
+  const folder=path.resolve(dir);
+  if(write){
+    const parent=local(path.dirname(folder));
+    assert(parent===path.dirname(folder)&&folder.startsWith(path.resolve('.suite-private')+path.sep),'Use a fresh private directory');
+    fs.mkdirSync(folder);
+  }
+  const receipt={...report,plan:hash(raw),files:{}};
+  for(const [name,data] of [['fit.png',fit],['outfit.png',current]]){
+    const output=path.join(folder,name);
+    if(write)fs.writeFileSync(output,await encode(data,base),{flag:'wx'});
+    const b=bytes(output),saved=await png(b);
+    equalSize(saved,base);
+    assert(saved.data.equals(data),name+' is not the exact build from the pinned base and layers');
+    receipt.files[name]=hash(b);
+  }
+  const manifest=path.join(folder,'receipt.json');
+  if(write)fs.writeFileSync(manifest,JSON.stringify(receipt,null,2)+'\n',{flag:'wx'});
+  assert.deepEqual(json(bytes(manifest)),receipt,'Stale receipt');
+  return receipt;
+}
+async function main([mode,arg,dir]) {
+  if(mode==='inspect'){
+    const ctx=await loadBase(json(bytes(arg)));
+    const stats=audit(ctx,await png(bytes(dir)));
+    console.log(JSON.stringify(stats));
+    assert(!stats.headChanges&&!stats.removed,'Changed head or inward outline. Hold for diagnosis.');
+    console.log('Diagnostic only. Unverified inputs cannot qualify as a fit.');
+  } else if(mode==='release'){
+    const decision=json(bytes(arg));
+    assert(decision.approved===true&&decision.approvalEvidence?.trim(),'User approval required for this exact outfit');
+    const {receipt,plan,folder}=decision;
+    const r=await verify(plan,folder);
+    assert(r.baseStatus==='approved','Provisional body cannot be released');
+    assert(receipt===hash(bytes(path.join(folder,'receipt.json'))),'Outfit changed after approval');
+    assert(decision.sha256===r.files['outfit.png']&&decision.subject===r.subject&&decision.view===r.view,'Wrong outfit approval');
+    assert(['face','head','body','waist','contact','edges'].every(k=>decision.review?.[k]===true),'Missing fit review');
+    console.log(JSON.stringify({subject:r.subject,view:r.view,sha256:decision.sha256}));
+  } else if(mode==='check'||mode==='build'){
+    const r=await verify(arg,dir,mode==='build');
+    console.log(JSON.stringify(r,null,2));
+    console.log('Mechanical check only. Inspect fit.png without hair, then outfit.png. User approval is separate.');
+  } else if(mode==='preflight'){
+    const c=await loadBase(json(bytes(arg)));
+    console.log(c.reg.status,c.reg.base.sha256,c.spans.size,'waist rows');
+  } else throw Error('Use preflight PLAN, inspect PLAN PNG, build PLAN NEW_DIR, check PLAN DIR or release DECISION');
+}
+if(require.main===module)main(process.argv.slice(2)).catch(e=>{console.error('HOLD:',e.message.slice(0,350));process.exitCode=1});
+module.exports={verify,loadBase,render,paint,torso,audit};

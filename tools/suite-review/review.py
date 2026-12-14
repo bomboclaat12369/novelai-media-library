@@ -94,6 +94,22 @@ def routing(plan, root, *, history=False):
             record.update(history_only=True,known_issues=[known[h] for h in sorted({original,actual}) if h in known])
         evidence.append(record)
     require(evidence,'Empty request')
+    if not history:
+        # A styling example can never become the second identity source.
+        purpose=plan.get('purpose')
+        has_garment=any('garment' in e['guide'] for e in evidence)
+        identities=[e for e in evidence if 'identity' in e['guide']]
+        if purpose in ('outfit','hairstyle') or (has_garment and identities):
+            require(len(identities)<=1,'Multiple identity guides in a styling job')
+            key=plan['subject'].lower()+'-'+plan.get('view','front')
+            require(all(c in 'abcdefghijklmnopqrstuvwxyz0123456789-' for c in key),'Invalid registry key')
+            lock=read(inside(root,'.suite-private/art/locks/'+key+'.json'))
+            base=lock['base']['sha256']
+            require(lock['subject']==plan['subject'].lower() and lock['view']==plan.get('view','front')
+                    and base==digest(inside(root,lock['base']['file'])) and base not in blocked,'Wrong or held figure')
+            for entry in evidence:
+                if entry['source']!=base:
+                    require(set(entry['guide'])<={'style','garment'},'Only the registered default can guide identity, scale or anatomy')
     if 'sent' in plan:
         require(plan['sent']==[r['supplied'] for r in evidence], 'Recorded input order or bytes differ')
     return evidence

@@ -44,3 +44,7 @@ duplicate and Set examples. Wardrobe covers Library clothing descriptions.
 Story Content covers optional source-linked rewards. Read
 [the review tools](tools/suite-review/GUIDE.md) when using the local checks.
 Keep private evidence under ignored storage. Only the user approves artwork.
+
+## Fixed character models
+
+For every new outfit, hairstyle, accessory or styling trial, including exploratory drafts, use the [locked fitting workflow](tools/suite-review/OUTFIT.md). Start from the exact registered front or matching view. Keep the original face, head shape, body geometry, markings and pose. Only separately isolated hair, clothing, accessories and directly supported contact effects may vary. Do not use an outfit or hairstyle redraw as a new identity source. Inspect the garment-only fit before adding overlays. Require a successful replay of the saved output before presenting any fit. A diagnostic failure stays on hold. A trial never replaces an approved default.

@@ -32,6 +32,27 @@ class ReviewTests(unittest.TestCase):
             (root/'x').write_bytes(b'changed')
             with self.assertRaises(ValueError):review.routing(p,root)
 
+    def test_style_does_not_supply_identity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            locks=root/'.suite-private/art/locks'
+            locks.mkdir(parents=True)
+            items=[]
+            for name in ('model','hair'):
+                (root/name).write_bytes(name.encode())
+                items.append(dict(subject='t',id=name,file=name,sha256=hashlib.sha256(name.encode()).hexdigest(),
+                                  role='fixture',avoid='body changes',risks=[],allows=['identity','style','stance'],use='input'))
+            (locks/'t-front.json').write_text(review.json.dumps(dict(subject='t',view='front',base=items[0])))
+            plan=dict(subject='t',purpose='hairstyle',items=items,
+                      send=[{'ref':'model','for':['identity']},{'ref':'hair','for':['style']}])
+            self.assertEqual(len(review.routing(plan,root)),2)
+            for guidance in (['identity','style'],['stance']):
+                plan['send'][1]['for']=guidance
+                with self.assertRaises(ValueError):review.routing(plan,root)
+            plan['send'].pop(0)
+            plan['send'][0]['for']=['identity']
+            with self.assertRaises(ValueError):review.routing(plan,root)
+
     def test_ratios(self):
         self.assertEqual(review.ratio_values({'hips':[0,0,10,0],'waist':[0,0,4,0]}),{'waist / hips':.4})
 

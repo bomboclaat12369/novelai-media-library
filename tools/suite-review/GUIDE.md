@@ -4,6 +4,8 @@ Run from the Suite root with Python 3.11+ or Node with sharp. Keep plans, local 
 
 ## Sources
 
+For outfit or hair changes use [locked character fits](OUTFIT.md). Use a routing plan with purpose `outfit` or `hairstyle` and the registered view. A styling source can guide only style or garment. A normal identity comparison for a new portrait is separate.
+
 `python tools/suite-review/review.py route plan.json` checks an ordered proposal before an edit. Compare the resulting file list with the actual tool inputs. Run again with the recorded `sent` hashes after the request. A pass verifies the record, not which features a model actually used. Independently check approval, identity, orientation and crop contents. Always record roles from the visible original. The script does not infer posture or permissions from pixels.
 
 Use a JSON object with a single subject, an items list and ordered send entries. The following example omits real files and shortens the checksum for illustration.
