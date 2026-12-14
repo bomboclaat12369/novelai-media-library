@@ -61,6 +61,22 @@ async function run(){
   assert.equal(edge.readUInt32LE(k),inner);
   assert.equal(edge.readUInt32LE(j+4),solid);
   assert.equal(api.audit(edgeCtx,{w,h,data:edge}).headFringe,1);
+  // Simulate an ear corner. The closest clear canvas is diagonal and a thin
+  // antialias line would isolate the tiny clear pocket in a binary flood.
+  const corner=Buffer.alloc(w*h*4,255),pos=(x,y)=>4*(w*y+x);
+  for(let x=0;x<=8;x++)corner[pos(x,3)+3]=0;
+  corner[pos(9,3)+3]=5;
+  corner[pos(10,3)+3]=0;
+  corner[pos(12,6)+3]=71;
+  corner[pos(13,5)+3]=240;
+  corner[pos(14,7)+3]=85;
+  const cctx={...await api.loadBase(plan),base:{w,h,data:Buffer.from(corner)}};
+  const underlay=Buffer.alloc(w*h*4);
+  for(const [x,y] of [[12,6],[13,5],[14,7]])underlay.writeUInt32BE(0x987655ff,pos(x,y));
+  api.paint(cctx,corner,{...behind,edgeBlend:true},{w,h,data:underlay});
+  assert.equal(corner[pos(12,6)+3],255);
+  assert.equal(corner[pos(13,5)+3],240);
+  assert.equal(corner[pos(14,7)+3],85);
   for(let j=0;j<under.fit.length;j+=4)if(under.fit[j+3])assert.equal(under.fit.readUInt32LE(j),under.current.readUInt32LE(j));
   assert.deepEqual(under.fit,(await api.render(plan)).current);
   const release=folder=>{

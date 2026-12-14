@@ -72,7 +72,9 @@ function exterior(base){
   const {w,h,data}=base,open=new Uint8Array(w*h),queue=new Uint32Array(w*h);
   let end=0;
   function visit(i){
-    if(!open[i]&&!data[i*4+3]){open[i]=1;queue[end++]=i}
+    // A nearly transparent antialias seam can isolate a clear pixel under an ear.
+    // Use faint neighbors for connectivity only. Distances still start at zero alpha.
+    if(!open[i]&&data[i*4+3]<=8){open[i]=1;queue[end++]=i}
   }
   for(let x=0;x<w;x++){visit(x);visit((h-1)*w+x)}
   for(let y=0;y<h;y++){visit(y*w);visit(y*w+w-1)}
@@ -83,13 +85,19 @@ function exterior(base){
     if(i>=w)visit(i-w);
     if(i<w*(h-1))visit(i+w);
   }
-  return (x,y)=>{
-    for(let d=1;d<=4;d++){
-      if((x>=d&&open[y*w+x-d])||(x+d<w&&open[y*w+x+d])||
-        (y>=d&&open[(y-d)*w+x])||(y+d<h&&open[(y+d)*w+x]))return true;
+  const fringe=new Uint8Array(w*h);
+  // Expand from clear boundary pixels, including diagonal and concave contours.
+  for(let n=0;n<end;n++){
+    const i=queue[n];
+    if(data[i*4+3])continue;
+    const x=i%w,y=Math.floor(i/w);
+    if(x>0&&x<w-1&&y>0&&y<h-1&&!(data[4*(i-1)+3]||data[4*(i+1)+3]||
+       data[4*(i-w)+3]||data[4*(i+w)+3]))continue;
+    for(let dy=-4;dy<=4;dy++)for(let dx=-4;dx<=4;dx++){
+      if(dx*dx+dy*dy<=16&&x+dx>=0&&x+dx<w&&y+dy>=0&&y+dy<h)fringe[i+dy*w+dx]=1;
     }
-    return false;
-  };
+  }
+  return (x,y)=>fringe[y*w+x];
 }
 function paint(ctx,buf,layer,img){
   const {reg,base,spans,isHead,contact}=ctx;
@@ -116,7 +124,7 @@ function paint(ctx,buf,layer,img){
       if(kind==='hairBehind'){
         const a=buf[j+3];
         if(!a)img.data.copy(buf,j,j,j+4);
-        else if(layer.edgeBlend&&a<255&&base.data[j+3]>0&&base.data[j+3]<255&&ctx.edge(x,y)){
+        else if(layer.edgeBlend&&a<240&&base.data[j+3]>0&&base.data[j+3]<240&&ctx.edge(x,y)){
           const under=opacity*(255-a),total=a*255+under;
           for(let c=0;c<3;c++)buf[j+c]=Math.round((buf[j+c]*a*255+img.data[j+c]*under)/total);
           buf[j+3]=Math.round(total/255);
