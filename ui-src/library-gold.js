@@ -116,9 +116,10 @@
   tools.prepend(commands);
   commands.append(heading('Library'));
   move(commands,['addMediaBtn','randomBtn','naiBattlesBtn','naiResumeRapid','refreshBtn']);
-  const display=element('div','glCommands');
-  tools.append(heading('View'),display);
-  display.append(...view.children);
+  // Embed the original view panel in Tools, retaining the live controls and their grouping.
+  view.removeAttribute('popover');
+  view.classList.add('glCommands');
+  tools.append(heading('View'),view);
   id('naiLibView').hidden=true;
   const filters=menu(bar,'libFilters','','Filters, categories and sorting');
   filters.trigger.append(icon('SlidersHorizontal'));
@@ -144,7 +145,8 @@
       if(entries.length)choices.append(heading(section),...entries.map(el=>proxy(el)));
     }
   });
-  bar.after(categories);
+  // Keep All first in category order for keyboard and programmatic navigation.
+  bar.after(categories,id('customCategories'));
   const context=element('div','glContext');categories.after(context);
   let lastData,lastRev,lastOwner;
   function updateHeader(){
@@ -323,7 +325,7 @@
       s.fav.disabled=s.edit.disabled=s.full.disabled=!item;
       s.zoom.disabled=!item||item.media_type==='video';
       if(mid&&(dual||i===0)){
-        const tile=grid.querySelector('.tile[data-id="'+CSS.escape(mid)+'"]');
+        const tile=Array.from(grid.querySelectorAll('.tile[data-id]')).find(node=>node.dataset.id===mid);
         if(tile){tile.dataset.viewer=tile.dataset.viewer?'A/B':(i?'B':'A');badges.push(tile)}
       }
     });
@@ -413,6 +415,9 @@
     .app .right #libFilters {width:36px;padding:2px}
     #libFilters:after{display:none}
     .app #libFiltersPanel,.app #naiLibToolsPanel {width:264px}
+    .app #naiLibToolsPanel #naiLibViewPanel.glCommands {
+      display:flex!important;position:static!important;width:100%;max-width:none;padding:0;overflow:visible;
+      box-shadow:none!important;border:none!important;background:none!important}
     .app .right #libFiltersPanel #mediaModes {background:var(--canvas);border-color:var(--line);margin:0;align-self:stretch}
     .app .right #libFiltersPanel #mediaModes button {flex:1;text-align:center}
     .glSort {display:flex;align-items:center;gap:5px}
