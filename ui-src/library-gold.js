@@ -232,6 +232,7 @@
       function populate(){
         const actions=[id('naiSetRenameBtn'),id('naiAddToOpenSetBtn'),id('naiSetEditBtn'),id('naiArrangeSet'),id('naiPickCards'),...head.querySelectorAll('.naiSetReminders button')].filter(Boolean);
         opts.replaceChildren(...actions.map(el=>proxy(el)));
+        if(root.naiOpenWardrobe && currentSet)opts.append(button('Wardrobe',()=>root.naiOpenWardrobe(currentSet.id)));
       }
       more.addEventListener('beforetoggle',e=>{if(e.newState==='open')populate()});
       const sortBy=head.querySelector('.naiSetSubnav select');

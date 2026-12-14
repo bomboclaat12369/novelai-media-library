@@ -1,0 +1,473 @@
+// Standalone Library Wardrobe. Private records and reference files stay on the local companion.
+(()=>{
+  'use strict';
+  const root=document.getElementById('nai-media-host')?.shadowRoot;
+  const tools=root?.getElementById('naiLibToolsPanel');
+  if(!tools||root.naiOpenWardrobe)return;
+  const markup=`<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wardrobe</title><style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--bg:#141311;--soft:#a9a49c;--gold:#eaca90;--paper:#f5f0e7;--line:#35322e;--lift:#24221f}
+body{margin:0;background:var(--bg);color:var(--paper);font:14px/1.45 "Segoe UI",sans-serif}
+button,input,textarea{font:inherit;color:inherit}
+button{background:transparent;border:0;cursor:pointer;border-radius:7px}
+button:hover{background:#ffffff0c}button:focus-visible,input:focus-visible,textarea:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
+button svg,header svg{width:18px;height:18px;vertical-align:middle;flex:none}
+small,.muted{color:var(--soft);font-size:13px}
+header,.row,.strip,.tall,.tools,.controls,.tabs,.choice,.subject{display:flex;align-items:center;gap:10px}
+header{height:66px;padding:0 24px;border-bottom:1px solid var(--line);gap:15px}
+header .logo{color:var(--gold);width:28px;height:28px}
+header strong{font:25px Georgia,serif;letter-spacing:-.6px}
+header .sep{height:20px;width:1px;background:var(--line)}
+.spacer{flex:1}
+header small{display:flex;gap:7px;align-items:center}
+main{display:grid;height:calc(100dvh - 66px);grid-template-columns:clamp(294px,22vw,380px) minmax(0,1fr) clamp(390px,30vw,535px)}
+aside{display:flex;flex-direction:column;min-height:0;border-right:1px solid var(--line)}
+.tools{margin:20px 16px 8px;border-radius:8px;border:1px solid var(--line);background:#0f0e0d;gap:8px;padding:0 12px;color:var(--soft)}
+.tools svg{width:16px;height:16px}
+.tools input{background:none;border:none;height:38px;min-width:0;width:100%;color:var(--paper)}
+.tools:focus-within{border-color:var(--gold)}.tools input:focus{outline:none}
+.tabs{padding:5px 14px 12px;gap:2px;border-bottom:1px solid var(--line)}
+.tabs button{padding:7px 0;flex:1;color:#bbb7ad;font-weight:500;font-size:13px}
+.tabs button[aria-pressed=true],.choice button[aria-pressed=true]{background:#342e24;color:var(--gold)}
+#list,article{overflow:auto;scrollbar-color:#4c4841 transparent;scrollbar-width:thin}
+#list{padding:0 10px 18px}
+.subject{padding:17px 10px 7px;color:var(--soft);font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:1.6px}
+.subject span{font-size:11px;color:#c2b9a9}
+.option{display:flex;align-items:center;gap:13px;padding:7px 10px;text-align:left;width:100%;border:1px solid transparent;line-height:1.5;margin:1px 0}
+.option img{width:46px;height:58px;object-fit:cover;object-position:50% 32%;border-radius:5px;background:#111}
+.option[aria-pressed=true]{background:#302a21;border-color:#846d46}
+.option[aria-pressed=true] b{color:#ffdda4}
+.option b,.option small{display:block}
+.option b{font-weight:600;font-size:14px}
+.option small{font-size:12px;margin-top:3px}
+.option svg{margin-left:auto;color:var(--gold);width:16px}
+figure{margin:0;display:flex;min-height:0;flex-direction:column;position:relative;background:#0b0a09}
+#stage{position:relative;flex:1;min-height:0;overflow:hidden;display:grid;place-items:center}
+#photo{height:100%;width:100%;inset:0;position:absolute;object-fit:contain;cursor:zoom-in}
+#stage.art{background:radial-gradient(ellipse at center,#474039,#211f1d)}
+#stage.art img{padding:15px}
+#stage.zoomed{position:fixed;inset:0;background:#080808;z-index:4}
+#stage.zoomed img{cursor:zoom-out}
+#close{position:absolute;right:15px;top:15px;background:#191919df;padding:10px;display:none}
+#stage.zoomed #close{display:grid}
+.strip{height:84px;justify-content:center;gap:8px;border-top:1px solid #25221e;background:#100f0e}
+.view{border:1px solid transparent;padding:2px;border-radius:6px;position:relative}
+.view img{display:block;width:43px;height:53px;border-radius:4px;object-fit:cover}
+.view[aria-pressed=true]{border-color:var(--gold)}
+.view.game{margin-left:10px;background:#3a322a}
+.view.game img{object-fit:contain}
+article{padding:clamp(24px,2.45vw,46px);border-left:1px solid var(--line);background:#191815}
+.row{justify-content:space-between}
+.tall{display:flex;align-items:center;gap:4px}
+.tall button{width:32px;height:32px;display:grid;place-items:center;border:1px solid #413e39}
+.eyebrow{font-weight:600;color:var(--gold);font-size:12px;letter-spacing:1.6px;text-transform:uppercase}
+h1{font:normal clamp(30px,2.65vw,53px)/1.08 Georgia,serif;text-wrap:balance;margin:22px 0 12px;letter-spacing:-.03em}
+#origin{color:#c2bcb1;font-size:13px}
+hr{margin:25px 0;border:none;border-top:1px solid var(--line)}
+h2{font-size:15px;margin:0;font-weight:600}
+.choice{padding:3px;background:#100f0d;gap:3px;border-radius:8px}
+.choice button{font-size:12px;font-weight:600;padding:5px 11px;color:var(--soft)}
+textarea{display:block;resize:vertical;width:100%;min-height:98px;background:#100f0d;border:1px solid #403b35;padding:15px 16px;font:17px/1.58 Georgia,serif;border-radius:9px;margin:14px 0 6px;max-height:45vh;scrollbar-width:thin}
+.controls{font-size:12px;color:var(--soft);margin:0 0 15px}
+#reset{color:var(--gold);padding:4px 6px}
+#reset:disabled{cursor:default;opacity:.45}
+#copy{display:flex;gap:9px;align-items:center;justify-content:center;background:var(--gold);color:#1c1710;font-weight:650;height:43px;width:100%}
+#copy:hover{background:#f6dca9}
+#hint{margin:9px 0 0;font-size:13px;color:#b1aca4}
+#link{margin-top:24px;text-align:left;width:100%;display:flex;align-items:center;background:var(--lift);border:1px solid var(--line);padding:10px 14px;gap:14px}
+#link[hidden]{display:none}#link:hover{border-color:var(--gold)}
+#link img{height:74px;width:44px;object-fit:contain}
+#link span{display:block}
+#link .eyebrow{font-size:10px;letter-spacing:1.5px}
+#link b{display:block;font-size:15px;margin:3px 0}
+#link small{font-size:12px}
+#link svg{margin-left:auto}
+#empty{padding:25px 12px;color:var(--soft)}
+@media(max-height:790px){header{height:52px}main{height:calc(100dvh - 52px)}article{padding:20px 24px}h1{margin-top:12px}hr{margin:16px 0}#link{margin-top:15px}.strip{height:70px}textarea{font-size:16px}}
+@media(max-width:1080px){main{grid-template-columns:245px minmax(0,1fr) 350px}article{padding:20px}.option{padding:5px}.option b{font-size:13px}.option img{width:39px;height:50px}.tabs{padding-inline:6px}}
+@media(max-width:850px){main{display:flex;height:auto;flex-direction:column}header .sep,header .muted{display:none}header{padding:0 15px}aside{height:235px}.tabs{padding-bottom:6px}.tools{margin-top:8px}#list{padding-top:3px}.subject{padding-top:5px}figure{height:55vh}article{overflow:visible}}
+
+[hidden]{display:none!important}
+select,input,textarea{font:inherit}
+select,.field{background:#100f0d;border:1px solid #433f37;padding:8px;border-radius:7px;color:var(--paper);min-width:0}
+button:disabled{opacity:.42;cursor:default}
+header{gap:12px}header .muted{font-size:13px}
+header button,.bar button,#save,#discard,#pin{background:var(--lift);border:1px solid #423e37;padding:7px 11px;font-weight:550;font-size:13px;white-space:nowrap}
+header button:hover,.bar button:hover,#pin:hover{background:#353129}
+#exit{padding:7px 12px}
+.bar{display:flex;gap:7px;align-items:center;margin:0 15px 10px}
+.bar select{flex:1;font-size:13px}
+aside .tools{margin:13px 15px 10px}
+#person{max-width:180px;font-size:14px}
+#list{flex:1;border-top:1px solid var(--line)}
+#list .option img{object-position:center 32%}
+.option .tag{text-transform:none;color:var(--gold)}
+.option b,small,#origin,h1{overflow-wrap:anywhere}
+#list .option .model{background:#4c4842;object-fit:contain}
+#stageGrid{display:flex;flex:1;min-height:0}
+#stage,.pinned{flex:1;min-width:0}
+.pinned{display:flex;flex-direction:column;border-right:1px solid var(--line)}
+.pinned img{width:100%;height:0;flex:1;min-height:0;object-fit:contain}
+.pinned button{padding:10px;color:var(--gold);background:#211f1c}
+.strip{height:76px;overflow-x:auto;padding:6px;justify-content:safe center;scrollbar-width:thin}
+.view img{height:49px;width:39px}
+.view.game{margin:0}
+#source{display:block;position:absolute;left:10px;bottom:10px;font-size:12px;background:#111c;padding:5px 9px;border-radius:6px;pointer-events:none}
+#source:empty{display:none}
+#stage.zoomed{display:grid}
+article{padding:clamp(18px,1.8vw,35px);display:block}
+h1{font-size:clamp(27px,2.3vw,39px);margin:13px 0 9px}
+hr{margin:17px 0}
+#fav{font-size:21px;color:var(--gold)}
+#fav[aria-pressed=true]{background:#403622}
+#mark{flex:1;min-width:0}
+#pin[aria-pressed=true]{background:#403622;color:var(--gold)}
+#review{margin-top:18px;gap:8px;display:flex;align-items:center}
+textarea{font:17px/1.55 Georgia,serif;padding:12px 14px;margin:10px 0 4px}
+#notes{font:14px/1.45 "Segoe UI",sans-serif;min-height:65px;height:65px}
+#save{background:var(--gold);color:#171614}
+#save:disabled{background:var(--lift);color:var(--muted)}
+#savebar{position:sticky;bottom:-1px;padding:9px 0;background:#191815;z-index:1;flex-wrap:wrap} #loading{position:absolute;top:0;left:0;width:100%;height:4px}
+#message{color:#eaca90;font-size:13px;flex:1}
+#problem{padding:10px 0;color:#ffb797}
+.mark{display:grid;gap:6px}
+.mark>label, #notesLabel{display:block;color:var(--soft);font-size:13px;margin-top:12px}
+.mark input{width:100%}
+details{margin-top:14px}
+summary{cursor:pointer;font-size:13px;color:var(--gold)}
+#empty{margin:auto;max-width:360px;text-align:center}
+#busy{position:fixed;inset:0;display:grid;place-content:center;background:#100f0eec;z-index:12;gap:12px;text-align:center}
+progress{accent-color:var(--gold);width:230px;height:7px}
+#savebar progress{width:54px}
+#link{margin-top:16px}
+#link img{height:60px}
+@media(max-width:1100px){.bar{margin-inline:9px}.bar button{padding:7px}.choice button{padding:5px 8px}header .muted,header .sep{display:none}header{gap:7px;padding:0 13px}}
+@media(max-width:850px){aside{height:300px}header{height:auto;min-height:52px;flex-wrap:wrap;padding-block:8px}#counts{display:none}.bar{margin-bottom:7px}}
+</style></head><body><header><svg class="logo" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M13 8a3 3 0 1 1 4 3q-1 .4-1 2v2M16 15 3 23q-2 2 1 2h24q3 0 1-2Z"/></svg><strong>Wardrobe</strong><select id="person" aria-label="Profile"></select><small id="counts"></small><div class="spacer"></div>
+<button id="add">+ From Sets</button><button id="random">Random</button><button id="exit">Close</button></header>
+<main><aside><label class="tools"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg><input type="search" placeholder="Find an outfit or color" aria-label="Find an outfit or color" id="search"></label>
+
+<div class="bar"><select id="color" aria-label="Color"></select><select id="kind" aria-label="Outfit type"></select></div>
+<div class="bar"><select id="state" aria-label="Collection"><option value="">All outfits</option><option value="game">After Hours</option><option value="favorite">Favorites</option><option value="planned">Want to use</option><option value="used">Already used</option><option value="unwritten">Needs text</option></select><button id="clear">Clear</button></div>
+<nav id="list" aria-label="Outfits"></nav></aside>
+<figure><div id="stageGrid"><div class="pinned" id="pinned" hidden><img alt=""><button></button></div>
+<div id="stage"><img id="photo" alt="" tabindex="0" role="button" aria-label="Enlarge reference"><span id="err" hidden>Reference unavailable</span><progress id="loading" hidden></progress><span id="source"></span><button id="close">Close</button></div></div><div class="strip" id="views"></div></figure>
+<article><div id="empty" hidden></div><div id="pane" hidden>
+<div class="row"><div class="eyebrow" id="meta"></div><div class="tall"><button id="fav" aria-label="Favorite outfit" title="Favorite outfit"></button><button id="prev" aria-label="Previous outfit" title="Previous outfit (←)"></button><button id="next" aria-label="Next outfit" title="Next outfit (→)"></button></div></div>
+<h1 id="title"></h1><div id="origin"></div><hr>
+<div class="row"><h2>NovelAI</h2><div class="choice" id="length"><button id="quick">Quick</button><button id="standard">Standard</button><button id="detail">Detailed</button></div></div>
+<textarea id="text" maxlength="1600" spellcheck="true" aria-label="Editable outfit description" placeholder="Write the outfit description for this length…"></textarea>
+<div class="controls"><span id="words"></span><div class="spacer"></div><button id="reset">Reset text</button></div>
+<button id="copy"></button><p id="hint" role="status"></p>
+<div id="review"><select id="mark" aria-label="Story use"><option value="">No status</option><option value="planned">Want to use</option><option value="used">Already used</option></select><button id="pin">Compare</button></div>
+<label id="notesLabel" for="notes">Chapter or scene notes</label>
+<textarea id="notes" maxlength="4000" placeholder="Private notes, excluded from Copy"></textarea>
+<details id="details"><summary>Edit name, type &amp; colors</summary><div class="mark">
+<label>Outfit name<input class="field" id="name" maxlength="120"></label>
+<label>Type<input class="field" id="type" maxlength="40" list="types"></label><datalist id="types"></datalist>
+<label>Colors, separated by commas<input class="field" id="colors" maxlength="400"></label>
+</div></details>
+<div class="row" id="savebar"><span id="message" role="status"></span><progress hidden></progress><button id="discard">Revert</button><button id="save">Save outfit</button></div>
+<div id="problem" role="alert" hidden></div>
+<button id="link" hidden></button>
+</div></article></main>
+<div id="busy"><span>Opening Wardrobe…</span><progress></progress></div>`;
+  // Render against a separate document so Library shortcuts and styles cannot leak into the editor.
+function wardrobe(doc,api) {
+  const $=id=>doc.getElementById(id), win=doc.defaultView;
+  const el=(tag,cls,text)=>{const node=doc.createElement(tag);if(cls)node.className=cls;if(text)node.textContent=text;return node};
+  const opt=(value,text)=>{const o=el('option','',text);o.value=value;return o};
+  const pressed=(b,v)=>b.setAttribute('aria-pressed',String(!!v));
+  const fields=['title','kind','colors','quick','standard','detail','favorite','status','notes'];
+  const lengths=['quick','standard','detail'],list=$('list'),txt=$('text'),problem=$('problem');
+  const message=(s='')=>{problem.textContent=s;problem.hidden=!s};
+  const hint='Paste into your existing scene instruction.';
+  const titleCase=v=>v.trim().replace(/\bgrey\b/ig,'Gray').replace(/\b\w/g,s=>s.toUpperCase());
+  const people=new Map(api.people.map(c=>[c.id,c.name]));
+  const bySet=new Map(api.sets.map(s=>[s.id,s]));
+  const who=t=>people.get(t.owner)||'Missing profile';
+  let items=[],available=[],shown=[],t=null,base=null,mode='standard',view=0,adding=false,pin=null,dirty=false,saving=false;
+  const tags=x=>[x.kind,...(x.tags||[])];
+  const validPhotos=x=>x.photos.map(p=>api.photo(p,x.owner)).filter(Boolean);
+  const statusLabels={planned:'Want to use',used:'Already used'};
+  function fill(id,values,label){
+    const node=$(id),prior=node.value;
+    node.replaceChildren(opt('',label),...[...new Set(values)].filter(Boolean).sort().map(v=>opt(v,v)));
+    if([...node.options].some(o=>o.value===prior))node.value=prior;
+  }
+  function choices(){
+    const src=adding?available:items;
+    fill('color',src.flatMap(x=>x.colors),'All colors');
+    fill('kind',src.flatMap(tags),'All types');
+    $('types').replaceChildren(...[...new Set(items.flatMap(tags))].sort().map(v=>opt(v,v)));
+  }
+  function drafts(){
+    const used=new Set(items.map(x=>x.sid));
+    const rules=[['Bikini',/bikini/i],['Cosplay',/cosplay|costume|cowgirl|nurse|spiderman|maid|halloween|santa/i],['Dress',/dress/i],['Lingerie',/lingerie|thong|panties|nightie|\bbra\b|underwear|corset/i],['Swimwear',/swimsuit|monokini|one piece/i],['Gym',/gym|yoga/i],['Top',/\btop\b|shirt/i],['Shorts',/shorts/i],['Skirt',/skirt/i],['Bodysuit',/bodysuit/i]];
+    const colors=/\b(black|white|gray|grey|red|blue|green|yellow|purple|gold|silver|pink|brown|orange|beige|teal|cream|rainbow)\b/gi;
+    available=api.sets.filter(s=>!used.has(s.id)).map(s=>{
+      const photos=[...new Set([s.cover_media_id,...s.media_ids])].filter(mid=>mid&&s.media_ids.includes(mid)&&api.usable(mid,s.character_id)).slice(0,12).map(mid=>({mid,label:'Library'}));
+      return {id:'',sid:s.id,owner:s.character_id,title:s.name,photos,kind:rules.find(r=>r[1].test(s.name))?.[0]||'Outfit',
+        colors:[...new Set([...(s.colors||[]),...(s.name.match(colors)||[])].map(titleCase))],quick:'',standard:'',detail:'',notes:'',favorite:false,status:''};
+    }).filter(x=>x.photos.length);
+  }
+  function matches(x){
+    const person=$('person').value,color=$('color').value,kind=$('kind').value,state=$('state').value;
+    const hay=[who(x),x.title,bySet.get(x.sid)?.name,...tags(x),...x.colors,x.game?'After Hours':'',x.notes,...lengths.map(m=>x[m])].join(' ').toLowerCase();
+    return (!person||x.owner===person)&&(!color||x.colors.includes(color))&&(!kind||tags(x).includes(kind))&&
+      (!state||(state==='game'?x.game:state==='favorite'?x.favorite:state==='unwritten'?!x.standard:x.status===state))&&
+      $('search').value.toLowerCase().trim().replace(/\bgrey\b/g,'gray').split(/\s+/).every(w=>hay.includes(w));
+  }
+  function highlight(reveal){
+    for(const b of list.querySelectorAll('button')){
+      const active=shown[+b.dataset.index]===base;
+      pressed(b,active);
+      if(reveal&&active)b.scrollIntoView({block:'nearest'});
+    }
+  }
+  function filter(prefer){
+    shown=(adding?available:items).filter(matches).sort((a,b)=>who(a).localeCompare(who(b))||(a.rank||Infinity)-(b.rank||Infinity)||a.title.localeCompare(b.title,undefined,{numeric:true}));
+    $('counts').textContent=shown.length+(adding?' available Sets':shown.length===1?' outfit':' outfits');
+    $('prev').disabled=$('next').disabled=$('random').disabled=shown.length<2;
+    list.replaceChildren();
+    let last='';
+    for(const [i,x] of shown.entries()){
+      if(last!==x.owner){
+        last=x.owner;const head=el('div','subject',who(x));head.append(el('span','',String(shown.filter(o=>o.owner===last).length)));list.append(head)
+      }
+      const btn=el('button','option');btn.dataset.index=i;
+      const p=validPhotos(x)[0],img=el('img',p?.art?'model':'');img.alt='';img.loading='lazy';
+      img.onerror=()=>img.style.visibility='hidden';
+      if(p)img.src=p.thumb||p.src;
+      const info=el('span'),label=[x.rank?'Rank '+x.rank:'',x.kind,statusLabels[x.status],x.game?'After Hours':''].filter(Boolean);
+      info.append(el('b','',(x.favorite?'★ ':'')+x.title),el('small','',label.join(' · ')));
+      btn.append(img,info);btn.onclick=()=>{if(base!==x&&canLeave())select(x)};list.append(btn);
+    }
+    if(!shown.length)list.append(el('div','subject','No matches'));
+    select(shown.includes(prefer)?prefer:shown.includes(base)?base:shown[0],true);
+  }
+  function canLeave(){
+    if(saving)return false;
+    return !dirty||win.confirm('Discard your unsaved changes to this outfit?');
+  }
+  const filters=['search','person','kind','color','state'];
+  function remember(){for(const k of filters)$(k).dataset.last=$(k).value}
+  function clear(keepPerson=false){for(const k of filters)if(k!=='person'||!keepPerson)$(k).value='';remember()}
+  function toggleAdd(on,prefer){
+    adding=on;
+    $('add').textContent=adding?'Back to outfits':'+ From Sets';
+    $('state').hidden=adding;
+    if(adding)drafts();
+    clear(true);choices();remember();filter(prefer||available.find(x=>x.sid===api.sid))
+  }
+  function setView(i){
+    view=i;
+    const pics=validPhotos(t),p=pics[i],photo=$('photo');
+    const wait=$('loading');
+    wait.hidden=!p;
+    photo.onload=()=>{wait.hidden=true};
+    $('stage').classList.toggle('art',!!p?.art);
+    $('err').hidden=!!p;photo.hidden=!p;
+    $('source').textContent=p?.label||'';
+    photo.alt=who(t)+' · '+t.title;
+    photo.onerror=()=>{if(p?.thumb&&photo.src!==p.thumb){photo.src=p.thumb;return}wait.hidden=true;photo.hidden=true;$('err').hidden=false};
+    if(p){photo.src=p.src;if(photo.complete)wait.hidden=true}else photo.removeAttribute('src');
+    Array.from($('views').children).forEach((b,k)=>pressed(b,k===i));
+    if(t.game)$('link').querySelector('small').textContent=p?.art&&pics.some(p=>!p.art)?'Return to photo':t.evidence;
+  }
+  function renderViews(){
+    const pics=validPhotos(t);
+    $('views').replaceChildren();
+    for(const [j,p] of pics.entries()){
+      const b=el('button',p.art?'view game':'view'),img=el('img');img.alt='';img.src=p.thumb||p.src;
+      b.title=p.label+' · '+(j+1);b.setAttribute('aria-label',b.title);b.append(img);b.onclick=()=>setView(j);$('views').append(b);
+    }
+    const game=pics.find(p=>p.art);
+    $('link').hidden=!game;
+    if(game){
+      const img=el('img');img.src=game.src;img.alt='';
+      const info=el('span');info.append(el('span','eyebrow','After Hours'),el('b','',t.title),el('small'));
+      $('link').replaceChildren(img,info,el('span','','↗'));
+      $('link').onclick=()=>setView(pics[view]?.art?0:pics.indexOf(game));
+    }
+    if(pics.length<t.photos.length)message('A reference has changed or is unavailable. Check the remaining views before copying.');
+    setView(0)
+  }
+  function count(){
+    $('words').textContent=(txt.value.trim().match(/\S+/g)||[]).length+' words';
+    $('copy').disabled=!txt.value.trim();
+    $('reset').disabled=txt.value===(t?.original?.[mode]??base?.[mode]??'');
+    txt.style.height='auto';txt.style.height=txt.scrollHeight+4+'px';
+  }
+  function switchMode(m){
+    mode=m;
+    txt.value=t[m]||'';
+    lengths.forEach(k=>pressed($(k),m===k));
+    $('hint').textContent=hint;count();
+  }
+  function dirtyState(){
+    dirty=fields.some(k=>JSON.stringify(t[k])!==JSON.stringify(base[k]));
+    $('save').disabled=saving||(!dirty&&!adding);
+    $('discard').disabled=saving||!dirty;
+    $('message').textContent=saving?'Saving…':dirty?'Unsaved changes':adding?'New outfit':'Saved';
+    $('fav').textContent=t.favorite?'★':'☆';pressed($('fav'),t.favorite);
+  }
+  function select(x,reveal=false){
+    base=x;dirty=false;message();
+    $('empty').hidden=!!x;$('pane').hidden=!x;
+    $('stage').hidden=$('views').hidden=!x;
+    if(!x){t=null;$('empty').textContent=adding?'No available Sets match. Try another profile or clear the filters.':'No matching outfits. Clear the filters or use + From Sets to add an outfit.';return}
+    t=structuredClone(x);
+    $('meta').textContent=who(t)+(t.rank?'   /   Rank '+t.rank:adding?'   /   New outfit':'');
+    $('title').textContent=t.title;
+    $('origin').textContent=[t.kind,bySet.get(t.sid)?.name||t.source,t.game&&bySet.has(t.sid)?'After Hours':''].filter(Boolean).join(' · ');
+    $('mark').value=t.status||'';$('notes').value=t.notes||'';
+    $('name').value=t.title;$('type').value=t.kind;$('colors').value=t.colors.join(', ');
+    $('details').open=adding;
+    $('save').textContent=adding?'Add outfit':'Save outfit';
+    $('pin').disabled=!validPhotos(t).length;
+    renderViews();switchMode(mode);dirtyState();highlight(reveal);
+    doc.querySelector('article').scrollTop=0
+  }
+  $('fav').onclick=()=>{t.favorite=!t.favorite;dirtyState()};
+  $('mark').onchange=()=>{t.status=$('mark').value;dirtyState()};
+  for(const [id,key] of [['name','title'],['type','kind'],['colors','colors'],['notes','notes']]){
+    $(id).oninput=()=>{const v=$(id).value;t[key]=key==='colors'?v.split(',').map(titleCase).filter(Boolean):v;dirtyState()};
+  }
+  for(const m of lengths)$(m).onclick=()=>switchMode(m);
+  txt.oninput=()=>{t[mode]=txt.value;count();dirtyState()};
+  $('reset').onclick=()=>{t[mode]=t.original?.[mode]??base[mode]??'';switchMode(mode);dirtyState()};
+  $('discard').onclick=()=>select(base);
+  $('save').onclick=async()=>{
+    if(saving)return;
+    if(!t.title.trim()||!t.kind.trim()){message('Enter a name and type.');$('details').open=true;return}
+    saving=true;dirtyState();message();
+    const bar=doc.querySelector('#savebar progress');bar.hidden=false;
+    const start=Date.now(),clock=win.setInterval(()=>{$('message').textContent='Saving · '+Math.floor((Date.now()-start)/1000)+'s'},1000);
+    doc.querySelector('main').inert=true;
+    try{
+      const row=await api.save(t);
+      const i=items.indexOf(base);
+      if(i<0)items.push(row);else items[i]=row;
+      if(adding)toggleAdd(false,row);
+      else {choices();remember();filter(row)}
+    }catch(e){message(e.message)}
+    finally{win.clearInterval(clock);bar.hidden=true;saving=false;doc.querySelector('main').inert=false;if(t)dirtyState()}
+  };
+  $('copy').onclick=async()=>{
+    const v=txt.value,x=t;let ok=false;
+    try{await win.navigator.clipboard.writeText(v);ok=true}
+    catch{txt.focus();txt.select();try{ok=doc.execCommand('copy')}catch{}}
+    if(x===t)$('hint').textContent=ok?'Copied. Paste into your scene instruction.':'Press Ctrl+C to copy the selected text.';
+  };
+  function unpin(){pin=null;$('pinned').hidden=true;$('pin').textContent='Compare';pressed($('pin'),false)}
+  $('pin').onclick=()=>{
+    if(pin)return unpin();
+    const p=validPhotos(t)[view];if(!p)return;
+    pin=t;$('pinned').hidden=false;
+    const img=$('pinned').querySelector('img');img.src=p.src;img.alt=t.title;
+    const b=$('pinned').querySelector('button');b.textContent=t.title+'  ×';b.onclick=unpin;
+    $('pin').textContent='End comparison';pressed($('pin'),true);
+    if(shown.length>1&&!dirty)step(1)
+  };
+  function step(dir){
+    if(shown.length<2||!canLeave())return;
+    select(shown[(shown.indexOf(base)+dir+shown.length)%shown.length],true)
+  }
+  $('prev').textContent='←';$('next').textContent='→';
+  $('prev').onclick=()=>step(-1);$('next').onclick=()=>step(1);
+  $('random').onclick=()=>step(1+Math.floor(Math.random()*(shown.length-1)));
+  function zoom(){const on=$('stage').classList.toggle('zoomed');$('photo').setAttribute('aria-label',on?'Close reference':'Enlarge reference')}
+  $('photo').onclick=$('close').onclick=zoom;
+  $('photo').onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();zoom()}};
+  $('clear').onclick=()=>{if(canLeave()){clear();filter()}};
+  $('add').onclick=()=>{if(canLeave())toggleAdd(!adding)};
+  for(const k of filters)$(k).addEventListener(k==='search'?'input':'change',()=>{
+    if(!canLeave()){$(k).value=$(k).dataset.last||'';return}
+    remember();filter()
+  });
+  function close(){if(canLeave())api.close()}
+  $('exit').onclick=close;
+  doc.addEventListener('keydown',e=>{
+    if(e.key==='Escape'){e.preventDefault();if($('stage').classList.contains('zoomed'))zoom();else close();return}
+    if(e.target.matches('textarea,input,select')||e.altKey||e.ctrlKey||e.metaKey)return;
+    if(['ArrowRight','ArrowLeft'].includes(e.key)){e.preventDefault();step(e.key==='ArrowRight'?1:-1)}
+  });
+  win.addEventListener('resize',()=>{if(t)count()});
+  $('copy').textContent='Copy outfit';
+  $('person').append(opt('','All profiles'),...api.people.map(c=>opt(c.id,c.name)));
+  $('person').value=api.owner||'';
+  $('add').hidden=!api.sets.length;
+  $('exit').hidden=!api.exit;
+  const started=Date.now(),timer=win.setInterval(()=>{$('busy').firstChild.textContent='Opening Wardrobe · '+Math.round((Date.now()-started)/1000)+'s'},1000);
+  api.open().then(data=>{
+    items=data;
+    const match=items.find(x=>x.sid&&x.sid===api.sid);
+    if(!api.sid&&!items.some(x=>x.owner===api.owner))$('person').value='';
+    if(api.sid&&!match&&api.sets.some(s=>s.id===api.sid))toggleAdd(true);
+    else{choices();remember();filter(match)}
+
+  }).catch(e=>{$('empty').hidden=false;$('empty').textContent=e.message;$('add').hidden=true;filters.forEach(k=>$(k).disabled=true);$('clear').disabled=true})
+    .finally(()=>{win.clearInterval(timer);$('busy').hidden=true});
+  return {close,dirty:()=>dirty||saving};
+}
+
+  let session=null;
+  async function request(action,body={}){
+    const response=await fetch('/api/wardrobe/'+action,{method:'POST',headers:{'Content-Type':'application/json','X-Library-Wardrobe':'1'},body:JSON.stringify(body),signal:AbortSignal.timeout(60000)});
+    if(response.status===404)throw Error('Update the Library companion and reopen Wardrobe.');
+    const data=await response.json();
+    if(!response.ok)throw Error(data.error||'Cannot access Wardrobe.');
+    return data;
+  }
+  root.naiOpenWardrobe=(sid=null)=>{
+    const lib=root.naiGetLibrary();
+    if(session||!lib)return;
+    for(const popup of root.querySelectorAll(':popover-open'))popup.hidePopover();
+    const owner=root.getElementById('characterSelect').value;
+    const sets=lib.sets.filter(s=>(s.kind||'set')==='set'&&!s.in_purgatory);
+    const usable=(mid,person)=>{
+      const m=root.naiFindMedia(mid,lib);
+      return m&&m.character_id===person&&!m.in_purgatory&&!m.in_review&&m.media_type!=='video';
+    };
+    const photo=(p,person)=>{
+      if(p.asset&&/^[a-f0-9]{64}$/.test(p.asset))return {src:'/api/wardrobe/assets/'+p.asset,art:p.label.startsWith('Model'),label:p.label};
+      if(!p.mid||!usable(p.mid,person))return null;
+      const m=root.naiFindMedia(p.mid,lib);
+      if(p.sha&&m.sha256!==p.sha)return null;
+      const url=k=>root.naiVersionMediaUrl(new URL('/api/media/'+encodeURIComponent(p.mid)+'/'+k,location.href));
+      return {src:url('original'),thumb:url('thumb'),label:'Library photo'};
+    };
+    const dialog=document.createElement('dialog'),frame=document.createElement('iframe');
+    dialog.style.cssText='position:fixed;inset:0;border:0;padding:0;margin:0;background:#141311;width:100vw;height:100dvh;max-width:none;max-height:none;';
+    frame.style.cssText='width:100%;height:100%;border:none;display:block';
+    frame.title='Wardrobe';
+    let changed=false;
+    const warn=e=>{if(session?.dirty()){e.preventDefault();e.returnValue=''}};
+    const close=()=>{
+      window.removeEventListener('beforeunload',warn);
+      session=null;dialog.close();dialog.remove();
+      if(changed)root.naiReloadLibrary?.()
+    };
+    const sync=data=>{if(data.revision!==lib.revision)changed=true;return data};
+    session={close,dirty:()=>false};
+    dialog.oncancel=e=>{e.preventDefault();session?.close()};
+    frame.onload=()=>{
+      if(!frame.contentDocument?.getElementById('busy'))return;
+      session=wardrobe(frame.contentDocument,{owner,sid,people:lib.characters,sets,photo,usable,
+        exit:true,close,
+        open:async()=>sync(await request('open')).items,
+        save:async t=>sync(await request('save',t)).item
+      });
+      frame.focus()
+    };
+    frame.srcdoc=markup;
+    dialog.append(frame);root.append(dialog);dialog.showModal();
+    window.addEventListener('beforeunload',warn);
+  };
+  const button=document.createElement('button');
+  button.type='button';button.id='naiWardrobe';button.textContent='Wardrobe';button.onclick=()=>root.naiOpenWardrobe();
+  tools.querySelector('.glCommands').append(button);
+})();

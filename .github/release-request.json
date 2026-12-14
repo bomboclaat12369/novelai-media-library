@@ -1,6 +1,11 @@
 {
   "schema": 1,
-  "id": "library-return-2.9.69",
-  "components": ["standalone"],
-  "publish": true
+  "id": "library-wardrobe-2.9.70",
+  "components": [
+    "standalone",
+    "runtime",
+    "workbench"
+  ],
+  "publish": true,
+  "workbench_notes": "Includes the updated Library companion with local Wardrobe support. No Workbench workflow changes."
 }

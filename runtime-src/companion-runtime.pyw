@@ -3855,7 +3855,7 @@ class LibraryStore:
                         events.append(self._tracking_event('relationship.replacement', ident,
                             {'before_sha256': old.get('sha256'), 'after_sha256': new.get('sha256'),
                              'relationship': 'replacement', 'same_photo_verified': False, **context}))
-        for table in ('duplicate_replacements','duplicate_cleanups','organizer_links','organizer_review_links','retired_sets'):
+        for table in ('duplicate_replacements','duplicate_cleanups','organizer_links','organizer_review_links','retired_sets','_wardrobe'):
             before=self._saved_data.get(table,{})
             after=self.data.get(table,{})
             for key in before.keys() | after.keys():
@@ -5560,6 +5560,20 @@ class LibraryStore:
                                         manifest.setdefault('missing_files',[]).append(rel);continue
                                     raise ValueError('Cannot checkpoint missing media: '+str(rel))
                                 archive.write(source,rel);manifest['files'][rel]=self._hash_file(source)
+                    if media:
+                        # Keep companion artwork with full media backups. Library photos
+                        # are already included above and never copied a second time.
+                        for row in self.data.get('_wardrobe', {}).values():
+                            for photo in row.get('photos', []):
+                                digest = photo.get('asset')
+                                if not digest:
+                                    continue
+                                if not re.fullmatch('[a-f0-9]{64}',digest):
+                                    raise ValueError('Invalid Wardrobe reference')
+                                rel = f'media/.wardrobe/{digest}.png'
+                                if rel not in manifest['files']:
+                                    archive.write(self.wardrobe_asset(digest), rel)
+                                    manifest['files'][rel] = digest
                     archive.writestr('checkpoint.json',json.dumps(manifest))
                 os.replace(temp,path)
             finally:temp.unlink(missing_ok=True)
@@ -6029,6 +6043,119 @@ class LibraryStore:
                     'path':str(path),'sha256':m.get('sha256',''),'bytes':m.get('file_bytes')})
             return records
 
+    def _wardrobe_file(self, name):
+        # File names are internal constants or a validated digest. Never accept a client path.
+        folder = self.root / 'media' / '.wardrobe'
+        path = folder / name
+        if folder.resolve() != self.root.resolve() / 'media' / '.wardrobe' or path.resolve() != folder.resolve() / name:
+            raise ValueError('Invalid Wardrobe folder')
+        return path
+
+    def wardrobe_asset(self, digest):
+        with self.lock:
+            if not any(photo.get('asset') == digest for row in self.data.get('_wardrobe', {}).values()
+                       for photo in row.get('photos', [])):
+                raise ValueError('Unknown Wardrobe reference')
+        path = self._wardrobe_file(digest + '.png')
+        if not path.is_file() or self._hash_file(path) != digest:
+            raise ValueError('Wardrobe reference missing or changed')
+        return path
+
+    @staticmethod
+    def _wardrobe_text(values):
+        fields = {'title':120, 'kind':40, 'quick':1600, 'standard':1600, 'detail':1600, 'notes':4000}
+        result = {}
+        for key, limit in fields.items():
+            value = values.get(key, '')
+            if not isinstance(value, str) or len(value) > limit:
+                raise ValueError('Check the length of ' + key)
+            result[key] = value.strip()
+        if not result['title'] or not result['kind']:
+            raise ValueError('Choose an outfit name and type.')
+        colors = values.get('colors', [])
+        if not isinstance(colors, list) or len(colors)>20 or any(not isinstance(c,str) or not 0<len(c)<=30 for c in colors):
+            raise ValueError('Invalid colors')
+        result['colors'] = list(dict.fromkeys(colors))
+        result['status'] = values.get('status', '')
+        result['favorite'] = values.get('favorite', False)
+        if result['status'] not in ('', 'planned', 'used') or type(result['favorite']) is not bool:
+            raise ValueError('Invalid Wardrobe status')
+        return result
+
+    @TrackingJournal.action("manual")
+    def wardrobe(self, body, *, opening=False):
+        with self.lock:
+            records = self.data.get('_wardrobe', {})
+            if opening:
+                # The optional local catalog is viewer data, never part of a release.
+                # Import once, preserving edits across restarts and metadata restores.
+                pack = self._wardrobe_file('catalog.json')
+                if not self.data.get('_wardrobe_initialized') and pack.is_file():
+                    seed = json.loads(pack.read_bytes())
+                    source = self.data.get('_tracking_store') or hashlib.sha256(str(self.root).encode()).hexdigest()
+                    if seed.get('schema') != 1 or seed.get('store') != hashlib.sha256(str(source).encode()).hexdigest():
+                        raise ValueError('Wardrobe catalog belongs to another library.')
+                    rows = dict(records)
+                    known = {r['sid'] for r in rows.values() if r.get('sid')}
+                    for raw in seed['items']:
+                        ident = raw['id']
+                        if not re.fullmatch('[a-f0-9]{32}',ident) or ident in rows or raw.get('sid') in known:
+                            raise ValueError('Duplicate or invalid Wardrobe entry')
+                        if not self.character(raw['owner']):
+                            raise ValueError('Unknown Wardrobe profile')
+                        if raw.get('sid'):
+                            known.add(raw['sid'])
+                        for p in raw['photos']:
+                            if 'asset' in p:
+                                if not re.fullmatch('[0-9a-f]{64}', p['asset']):
+                                    raise ValueError('Invalid Wardrobe reference')
+                            else:
+                                m = self.media_item(p['mid'])
+                                if m and m.get('character_id') != raw['owner']:
+                                    raise ValueError('Wardrobe photo belongs to another profile')
+                        text = self._wardrobe_text(raw)
+                        rows[ident] = {**raw, **text, 'original':text, 'version':1}
+                    self.data['_wardrobe'] = rows
+                    self.data['_wardrobe_initialized'] = True
+                    self.save(media_ids=[])
+                    records = rows
+                return {'items':copy.deepcopy(list(records.values())), 'revision':self.revision}
+
+            ident = str(body.get('id', ''))
+            current = records.get(ident)
+            if current:
+                if body.get('version') != current['version']:
+                    raise ValueError('This outfit changed in another window. Reopen Wardrobe to see that edit.')
+            else:
+                if ident:
+                    raise ValueError('Outfit missing. Reopen Wardrobe.')
+                sid = body.get('sid')
+                group = next((s for s in self.data['sets'] if s['id']==sid and not s.get('in_purgatory')
+                              and s.get('kind','set')=='set'), None)
+                if not group or group['character_id']!=body.get('owner'):
+                    raise ValueError('Choose an available Set for this profile.')
+                if any(r.get('sid') == sid for r in records.values()):
+                    raise ValueError('This Set already has an outfit. Reopen Wardrobe.')
+                ids = list(dict.fromkeys([group.get('cover_media_id'), *group['media_ids']]))
+                photos = []
+                for mid in ids:
+                    if mid not in group['media_ids']:
+                        continue
+                    m = self.media_item(mid)
+                    if m and m['character_id']==group['character_id'] and m.get('media_type')!='video' and not m.get('in_review') and not m.get('in_purgatory'):
+                        photos.append({'mid':mid, 'sha':m.get('sha256'), 'label':'Library'})
+                    if len(photos)>=12:break
+                if not photos:
+                    raise ValueError('This Set has no available photos.')
+                ident = uuid.uuid4().hex
+                current = dict(id=ident, owner=group['character_id'], sid=sid, photos=photos,
+                               source='Library Set', version=0, original=self._wardrobe_text(body))
+            entry = {**current, **self._wardrobe_text(body), 'version':current['version']+1}
+            self.data.setdefault('_wardrobe', {})[ident] = entry
+            self.save(media_ids=[])
+            return {'item':copy.deepcopy(entry), 'revision':self.revision}
+
+
     def _public_set(self, group):
         result = copy.deepcopy(group)
         date = self._set_recency(group)
@@ -6039,7 +6166,8 @@ class LibraryStore:
     def _public_data(self):
         private = {'sets', 'undo_history', 'duplicate_replacements', 'duplicate_cleanups', 'rapid_queue',
                    'rapid_states', 'review_sets', 'organizer_review_links', '_tracking_store',
-                   '_tracking_pending', '_tracking_batch', '_set_recency_restore_event'}
+                   '_tracking_pending', '_tracking_batch', '_set_recency_restore_event',
+                   '_wardrobe', '_wardrobe_initialized'}
         return {**{k:v for k,v in self.data.items() if k not in private},
                 'sets':[self._public_set(g) for g in self.data.get('sets', [])], 'revision':self.revision}
 
@@ -9396,6 +9524,12 @@ class MediaHandler(BaseHTTPRequestHandler):
                     break
                 remaining -= len(chunk)
 
+    def _wardrobe_origin(self):
+        host = self.headers.get('Host')
+        return (host in {f'localhost:{self.server.server_port}', f'127.0.0.1:{self.server.server_port}'}
+                and self.headers.get('Origin', 'http://' + host) == 'http://' + host
+                and self.headers.get('Sec-Fetch-Site', 'same-origin') in ('same-origin', 'none'))
+
     def do_HEAD(self) -> None:
         try:
             path = urllib.parse.urlparse(self.path).path
@@ -9428,6 +9562,14 @@ class MediaHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         try:
             path = urllib.parse.urlparse(self.path).path
+            asset = re.fullmatch(r'/api/wardrobe/assets/([0-9a-f]{64})',path)
+            if asset:
+                if not self._wardrobe_origin():
+                    self._send_json(403, {'error':'Local Library only'})
+                    return
+                image = self.store.wardrobe_asset(asset.group(1))
+                self._send_file_with_range(image, 'image/png')
+                return
             if path in {"/", "/library", "/library/"}:
                 # Bind the UI to loopback, including its browser Origin. Never serve
                 # executable library pages to arbitrary Host names (DNS rebinding).
@@ -9598,6 +9740,15 @@ class MediaHandler(BaseHTTPRequestHandler):
             return
         try:
             path = urllib.parse.urlparse(self.path).path
+            if path in ('/api/wardrobe/open', '/api/wardrobe/save'):
+                if not self._wardrobe_origin() or self.headers.get('X-Library-Wardrobe') != '1':
+                    self._send_json(403, {'error':'Local Library only'})
+                    return
+                body = self._read_json()
+                if not isinstance(body, dict):
+                    raise ValueError('Invalid outfit')
+                self._send_json(200, self.store.wardrobe(body, opening=path.endswith('/open')))
+                return
             if path in ('/api/missing-files/start','/api/missing-files/stop','/api/missing-files/recover'):
                 body=self._read_json();finder=self.store.missing_files
                 result=finder.start(body) if path.endswith('/start') else finder.stop(body.get('job_id')) if path.endswith('/stop') else finder.recover(body)
