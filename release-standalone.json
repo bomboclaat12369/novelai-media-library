@@ -3,7 +3,7 @@
     "payload/userscript-2.8.68.transport-start.txt",
     "payload/userscript-2.8.5.reset-state.txt",
     "payload/userscript-2.9.59.part01.txt",
-    "payload/userscript-2.9.66.virtual-grid.txt",
+    "payload/userscript-2.9.67.virtual-grid.txt",
     "payload/userscript-2.3.0.patch01.txt",
     "payload/userscript-2.3.0.patch02.txt",
     "payload/userscript-2.8.64.split-fullscreen.txt",
@@ -66,8 +66,8 @@
     "ui-src/library-gold.js",
     "payload/userscript-2.8.3.transport-end.txt"
   ],
-  "release_build": 220,
-  "version": "2.9.66",
+  "release_build": 221,
+  "version": "2.9.67",
   "title_artwork": {
     "team_captain": "assets/cards/captain-royal-ink.webp",
     "former_number_one": "assets/cards/former-number-one-legacy-gold.webp"

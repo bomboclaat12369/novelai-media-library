@@ -121,6 +121,26 @@
   view.classList.add('glCommands');
   tools.append(heading('View'),view);
   id('naiLibView').hidden=true;
+
+  // Dual-view proportions are independent of thumbnail density and Single/Wide.
+  const layoutKey='nai-standalone-dual-layout';
+  const layoutLabel=element('label','','Layout');
+  const layout=element('select');
+  layout.id='naiDualLayout';
+  layout.title='Size of the two viewers and the thumbnail panel';
+  layout.setAttribute('aria-label','Dual viewer layout');
+  layout.append(new Option('Large viewers','viewers'),new Option('Balanced','balanced'),
+    new Option('Large thumbnails','thumbnails'));
+  let stored;
+  try{stored=localStorage.getItem(layoutKey)}catch{}
+  layout.value=['balanced','thumbnails'].includes(stored)?stored:'viewers';
+  host.dataset.dualLayout=layout.value;
+  layout.addEventListener('change',()=>{
+    root.naiVirtualGrid.resizePane(()=>{host.dataset.dualLayout=layout.value});
+    try{localStorage.setItem(layoutKey,layout.value)}catch{}
+  });
+  layoutLabel.append(layout);
+  view.prepend(layoutLabel);
   const filters=menu(bar,'libFilters','','Filters, categories and sorting');
   filters.trigger.append(icon('SlidersHorizontal'));
   bar.querySelector('.naiSearchField').after(filters.trigger);
@@ -341,9 +361,18 @@
 
   style.textContent=`
     :host([data-dual=true]){
-      --dual-size:clamp(56vw,calc(150vh - 54px),min(76vw,100vw - 460px));
+      /* Fit 3:4 to the available height. Restore a one-third browser at the
+         other end, reserving extra room on displays where it is already wider. */
+      --viewer-pair:clamp(56vw,calc(150vh - 54px),min(76vw,100vw - 460px));
+      --thumbnail-pair:min(66.6666667vw,calc(var(--viewer-pair) - 5vw));
+      --dual-size:var(--viewer-pair);
       --nai-left-edge:var(--dual-size)!important;--nai-right-edge:var(--dual-size)!important
     }
+    :host([data-dual=true][data-dual-layout=balanced]){
+      --dual-size:calc((var(--viewer-pair) + var(--thumbnail-pair)) / 2)
+    }
+    :host([data-dual=true][data-dual-layout=thumbnails]){--dual-size:var(--thumbnail-pair)}
+    .app #naiDualLayout {width:auto;min-width:0;padding:6px 8px;font:12px var(--type)}
     .app .left .viewer {gap:0!important;padding:0!important}
     .app .left #stages .stage {border:0!important;box-shadow:none!important;background:#0e0d0c;overflow:hidden}
     .app .left #stages .stage::after,.app .naiStandaloneFullscreen{display:none!important}
