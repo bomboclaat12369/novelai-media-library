@@ -992,7 +992,7 @@
         openSetTools();
       });
       const random = root.getElementById('randomBtn');
-      if (random) toolbar.insertBefore(manage, random);
+      if (random?.parentElement===toolbar) toolbar.insertBefore(manage, random);
       else toolbar.appendChild(manage);
     }
     root.getElementById('naiManageSetsBtn')?.classList.toggle('hidden', suppressSets);
@@ -1624,6 +1624,27 @@
     finally { internalNavigation = false; }
   }
 
+  // Browsing is independent of marking a Set reviewed. Keep the filtered order.
+  function browseOrder() {
+    const current=setById(openSetId);
+    if (!current) return [];
+    return pendingOrder.filter(id=>{
+      const s=setById(id);
+      return s && s.character_id===current.character_id && !!s.in_purgatory===!!current.in_purgatory;
+    });
+  }
+  root.naiSetPosition=()=>{
+    const ids=browseOrder();
+    return {index:ids.indexOf(openSetId),total:ids.length};
+  };
+  root.naiStepSet=async delta=>{
+    const from=openSetId;
+    if(!from || orderSaving || root.naiSelectingImages?.())return;
+    const ids=browseOrder(),idx=ids.indexOf(from);
+    if(idx<0 || !ids[idx+delta])return;
+    await root.naiFinishShortlists();
+    if(openSetId===from)await openSet(ids[idx+delta],true);
+  };
   root.naiOpenGroup = openSet;
   root.naiOpenGroupManager = openSetManager;
   root.naiOpenGroupId = () => openSetId;
