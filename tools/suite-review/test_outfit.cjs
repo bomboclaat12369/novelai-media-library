@@ -39,6 +39,47 @@ async function run(){
   const added=await api.render({...plan,layers:[layer,hair]});
   assert.equal(added.report.headChanges,0);assert.equal(added.report.removed,0);
   assert(!added.fit.equals(added.current));
+  await assert.rejects(api.render({...plan,hairIntent:'loose',layers:[layer,hair]}),/one continuous/);
+  const style={...await tile('wig.png',4,1,20,17),kind:'hairStyle',regions:[[4,1,20,17]],reason:'continuous hair'};
+  const withStyle={...plan,hairIntent:'loose',layers:[layer,style]};
+  const contour='.suite-private/art/locks/fixture-front-hair.json';
+  const profile={subject:plan.subject,view:plan.view,baseSha256:base.sha256,
+    protectedRows:[[3,11,16],[5,9,18],[10,10,17],[11,12,15]],rootZones:[[9,1,4,2],[15,1,4,2]]};
+  write(contour,{...profile,baseSha256:'wrong'});
+  await assert.rejects(api.render(withStyle),/Stale facial/);
+  write(contour,profile);
+  await assert.rejects(api.render({...plan,layers:[{...hair,kind:'hairStyle'}]}),/Missing hair/);
+  const styled=await api.render(withStyle);
+  assert.equal(styled.report.faceChanges,0);
+  assert(styled.report.styledHeadPixels>0);
+  assert(styled.fit.equals((await api.render(plan)).current));
+  for(const [x,y] of [[14,3],[9,5],[18,5],[14,11]])assert.equal(styled.current.readUInt32BE(4*(x+y*w)),0x99aa99ff);
+  for(const [x,y] of [[14,1],[7,6],[20,6]])assert.equal(styled.current.readUInt32BE(4*(x+y*w)),0xe41b47ff);
+  const skin={...await tile('strap.png',10,13,3,4),kind:'surface',regions:[[10,13,3,4]],reason:'exposed shoulder'};
+  await assert.rejects(api.render({...plan,layers:[skin,layer]}),/garment effect/);
+  const exposed=await api.render({...plan,layers:[{...skin,effect:'exposure'},layer]});
+  assert.equal(exposed.report.headChanges,0);
+  assert.equal(exposed.report.removed,0);
+  const shoeData=Buffer.alloc(w*(h+4)*4);
+  shoeData.writeUInt32BE(0x080808ff,4*(w*(h+1)+12));
+  const shoeFile=write('shoes.png',await sharp(shoeData,{raw:{width:w,height:h+4,channels:4}}).png().toBuffer());
+  const shoes={...shoeFile,kind:'shoes',reason:'platform',regions:[[10,h,4,4]]};
+  const tall={...plan,shoeExtension:4,layers:[layer,shoes,hair]};
+  const projected=await api.render(tall);
+  assert.deepEqual(projected.current.subarray(0,w*h*4),added.current);
+  assert.equal(projected.report.shoePixels,1);
+  assert.equal(projected.fit.length,w*h*4);
+  write('tall.json',tall);
+  await api.verify('tall.json','.suite-private/tall',true);
+  await api.verify('tall.json','.suite-private/tall');
+  await assert.rejects(api.render({...tall,layers:[layer,hair]}),/Only shoes/);
+  await assert.rejects(api.render({...tall,layers:[layer,shoes,{...shoes,kind:'drape'}]}),/Canvas changed/);
+  const evidence={fit:report.files['fit.png'],outfit:report.files['outfit.png'],references:[{...base,purpose:'test'}],unresolved:[],
+    observations:Object.fromEntries(['identity','proportions','lightAndDark','displaySize','requestedDetails','cutAndFit','colorAndPrint','materialAndShadows','partToEnds','templesAndEars','toneAndVolume'].map(k=>[k,{pass:true,note:'fixture'}]))};
+  assert.throws(()=>api.presentation(withStyle,report,evidence),/replace the original crown/);
+  assert.throws(()=>api.presentation(plan,report,{...evidence,unresolved:['bad fit']}),/Unresolved/);
+  assert.throws(()=>api.presentation(plan,report,{...evidence,outfit:'old'}),/must match/);
+  assert.throws(()=>api.presentation(plan,report,{...evidence,observations:{...evidence.observations,colorAndPrint:{pass:false,note:'wrong scale'}}}),/colorAndPrint/);
   const behind={...await tile('behind.png',4,1,21,20),kind:'hairBehind',reason:'behind',regions:[[4,1,21,20]]};
   const under=await api.render({...plan,layers:[layer,behind]});
   assert.equal(under.report.headChanges,0);
@@ -80,7 +121,7 @@ async function run(){
   for(let j=0;j<under.fit.length;j+=4)if(under.fit[j+3])assert.equal(under.fit.readUInt32LE(j),under.current.readUInt32LE(j));
   assert.deepEqual(under.fit,(await api.render(plan)).current);
   const release=folder=>{
-    write('decision.json',{approved:true,approvalEvidence:'test',receipt:hash(fs.readFileSync(folder+'/receipt.json')),plan:'plan.json',folder,
+    write('decision.json',{approved:true,approvalEvidence:'test',receipt:hash(fs.readFileSync(folder+'/receipt.json')),plan:'plan.json',folder,presentation:write('assessment.json',{...evidence,plan:'plan.json',folder}),
       subject:reg.subject,view:reg.view,sha256:report.files['outfit.png'],review:{face:true,head:true,body:true,waist:true,contact:true,edges:true}});
     return spawnSync(process.execPath,[path.join(__dirname,'outfit.cjs'),'release','decision.json'],{encoding:'utf8'});
   };
@@ -92,7 +133,7 @@ async function run(){
   const ready=release(accepted);assert.equal(ready.status,0,ready.stderr);
   fs.copyFileSync('original.png',accepted+'/outfit.png');
   await assert.rejects(api.verify('plan.json',accepted),/not the exact build/);
-  console.log('Base binding, waist, contact, protected head, outer hair, no overwrite, release and substitution checks passed.');
+  console.log('Base binding, waist, contact, facial contour, roots, shoe extension, presentation, no overwrite, release and substitution checks passed.');
 }
 const here=process.cwd(),tmp=fs.mkdtempSync(path.join(os.tmpdir(),'suite-lock-'));
 process.chdir(tmp);

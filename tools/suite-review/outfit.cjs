@@ -65,7 +65,60 @@ async function loadBase(plan) {
   const spans=torso(base,reg.waist);
   return {reg,base,spans,holds,isHead,contact,registryHash:hash(raw)};
 }
-const kinds=['contact','fabric','drape','shoes','accessory','hair','hairBehind'];
+// A profile belongs to the base, never to the garment or proposed hairstyle.
+// Native scanline boundaries include the face, but leave the actual hair editable.
+function faceGuide(ctx,spec) {
+  const {reg,base}=ctx,{protectedRows:rows,rootZones:zones}=spec;
+  assert(spec.subject===reg.subject&&spec.view===reg.view&&spec.baseSha256===reg.base.sha256,'Stale facial contour');
+  const [left,,width,bottom]=reg.head;
+  assert(Array.isArray(rows)&&rows.length>=3&&rows.at(-1)[0]===bottom-1,'Guide must run through chin');
+  const spans=new Map();
+  let last;
+  for(const row of rows){
+    assert(Array.isArray(row)&&row.length===3&&row.every(Number.isSafeInteger),'Invalid face landmarks');
+    const [y,l,r]=row;
+    assert(y>=0&&y<bottom&&l>=left&&r<left+width&&l<r&&(!last||last[0]<y),'Invalid row on head');
+    if(last)for(let v=last[0];v<y;v++){
+      const t=(v-last[0])/(y-last[0]);
+      spans.set(v,[Math.floor(last[1]+(l-last[1])*t),Math.ceil(last[2]+(r-last[2])*t)]);
+    }
+    last=row;
+  }
+  spans.set(bottom-1,last.slice(1));
+  const inside=(x,y)=>{const s=spans.get(y);return !!s&&x>=s[0]&&x<=s[1]};
+  assert(Array.isArray(zones)&&zones.length>=2,'Identify the existing roots on both sides');
+  for(const z of zones){
+    box(z,base.w,base.h);
+    const [x,y,w,h]=z;
+    for(let v=y;v<y+h;v++)for(let u=x;u<x+w;u++)
+      assert(ctx.isHead(u,v)&&!inside(u,v)&&base.data[(v*base.w+u)*4+3]>=128,'Root anchor must be on existing hair outside face');
+  }
+  return {inside,zones};
+}
+function setupStyle(ctx,plan){
+  const styles=plan.layers?.filter(l=>l.kind==='hairStyle')||[];
+  const intent=plan.hairIntent;
+  if(intent!=null)assert(['loose','restyle','retainRoots'].includes(intent),'Unknown hair intention');
+  if(intent==='retainRoots')assert(!styles.length,'Choose restyle when replacing the crown');
+  if(styles.length||intent==='loose'||intent==='restyle'){
+    if(plan.layers)assert(styles.length===1,'Use one continuous registered front hairstyle');
+    const {reg}=ctx;
+    const raw=bytes('.suite-private/art/locks/'+reg.subject+'-'+reg.view+'-hair.json');
+    ctx.guide=faceGuide(ctx,json(raw));ctx.guideHash=hash(raw);ctx.stylePixels=new Set();
+    if(styles.length)assert(plan.layers.findLastIndex(l=>l.kind==='hairBehind')<plan.layers.indexOf(styles[0]),'Place background hair before the full style');
+  }
+}
+function rootCoverage(guide,img){
+  return guide.zones.map(([x,y,w,h])=>{
+    let covered=0;
+    for(let v=y;v<y+h;v++)for(let u=x;u<x+w;u++)
+      if(img.data[(v*img.w+u)*4+3]>=128)covered++;
+    assert(covered/(w*h)>=.7,'Missing hair over a registered root or temple at '+[x,y]+'. Check the actual hairstyle.');
+    return covered;
+  });
+}
+const kinds=['contact','fabric','surface','drape','shoes','accessory','hair','hairBehind','hairStyle'];
+const fitKinds=['contact','fabric','surface'];
 // Near-opaque values can occur throughout a painted face. Only allow antialiasing
 // within four native pixels of clear, exterior-connected canvas.
 function exterior(base){
@@ -101,14 +154,20 @@ function exterior(base){
 }
 function paint(ctx,buf,layer,img){
   const {reg,base,spans,isHead,contact}=ctx;
-  equalSize(img,base);
-  const {kind,regions}=layer, {w,h}=base;
+  const {kind,regions}=layer;
+  equalSize(img,kind==='shoes'&&ctx.extended?ctx.extended:base);
+  const {w,h}=img;
   assert(kinds.includes(kind)&&layer.reason?.trim()&&Array.isArray(regions)&&regions.length,'Missing region, kind or reason');
   assert(layer.coversWaist===undefined||typeof layer.coversWaist==='boolean','Expected boolean coversWaist');
   if(layer.edgeBlend!==undefined)assert(kind==='hairBehind'&&typeof layer.edgeBlend==='boolean','Edge blending is only for background hair');
   if(layer.edgeBlend){ctx.edge??=exterior(base);ctx.blended??=new Set()}
   const contains=regions.map(r=>box(r,w,h));
-  const fitted=kind==='fabric'||kind==='contact';
+  const fitted=fitKinds.includes(kind);
+  if(kind==='surface')assert(['fit','shadow','support','exposure'].includes(layer.effect),'Describe the garment effect on the surface');
+  if(kind==='hairStyle'){
+    assert(ctx.guide,'Registered face guide required');
+    ctx.roots=rootCoverage(ctx.guide,img);
+  }
   let n=0,waistPixels=0;
   for(let y=0;y<h;y++){
     const span=spans.get(y);
@@ -120,6 +179,7 @@ function paint(ctx,buf,layer,img){
       if(!opacity)continue;
       n++;
       if(!contains.some(f=>f(x,y)))throw Error('Undeclared layer content at '+[x,y]);
+      if(ctx.guide?.inside(x,y)&&(kind==='hairStyle'||kind==='hairBehind'))continue;
       // Optional destination-over at the outer fringe only. Never modify source pixels.
       if(kind==='hairBehind'){
         const a=buf[j+3];
@@ -132,8 +192,12 @@ function paint(ctx,buf,layer,img){
         }
         continue;
       }
-      if(isHead(x,y))throw Error('Layer hits immutable head at '+[x,y]);
-      if(y<reg.head[3]&&(kind!=='hair'||base.data[j+3]))throw Error('Only external hair is allowed around the head');
+      if(kind==='hairStyle'){
+        if(isHead(x,y))ctx.stylePixels.add(j);
+      }else{
+        if(isHead(x,y))throw Error('Layer hits immutable head at '+[x,y]);
+        if(y<reg.head[3]&&(kind!=='hair'||base.data[j+3]))throw Error('Use a registered hairstyle for hair across the crown');
+      }
       if(kind==='contact'&&!contact(x,y))throw Error('Contact change outside fitted bust');
       if(kind==='shoes'&&y<reg.shoeTop)throw Error('Footwear cannot move legs');
       if(kind==='fabric'&&layer.coversWaist&&span&&!onTorso&&base.data[j+3]>=128)
@@ -159,40 +223,58 @@ function paint(ctx,buf,layer,img){
 function audit(ctx,candidate) {
   const {base,isHead,spans}=ctx;
   equalSize(base,candidate);
-  let headChanges=0,removed=0,changed=0,emptyHeadPixelsFilled=0,headFringe=0;
+  let headChanges=0,removed=0,changed=0,emptyHeadPixelsFilled=0,headFringe=0,styled=0,faceChanges=0;
   for(let j=0;j<base.data.length;j+=4){
     if(base.data.readUInt32LE(j)===candidate.data.readUInt32LE(j))continue;
     changed++;
     if(isHead((j/4)%base.w,Math.floor(j/4/base.w))){
-      if(!base.data[j+3]&&candidate.data[j+3])emptyHeadPixelsFilled++;
+      if(ctx.guide?.inside((j/4)%base.w,Math.floor(j/4/base.w))){faceChanges++;headChanges++}
+      else if(ctx.stylePixels?.has(j))styled++;
+      else if(!base.data[j+3]&&candidate.data[j+3])emptyHeadPixelsFilled++;
       else if(ctx.blended?.has(j))headFringe++;
       else headChanges++;
     }
     if(candidate.data[j+3]<base.data[j+3])removed++;
   }
   return {headChanges,removed,changed,waistRows:spans.size,...(emptyHeadPixelsFilled?{emptyHeadPixelsFilled}:{}),
+    ...(ctx.guide?{faceChanges,styledHeadPixels:styled,rootCoverage:ctx.roots,guide:ctx.guideHash}:{}),
     ...(ctx.blended?{headFringe,blendPixels:ctx.blended.size}:{})};
 }
 async function render(plan) {
   const ctx=await loadBase(plan),{base,reg}=ctx;
   assert(Array.isArray(plan.layers)&&plan.layers.length,'Require separate registered layers');
-  const current=Buffer.from(base.data),layers=[];
+  const extra=plan.shoeExtension??0;
+  assert(Number.isSafeInteger(extra)&&extra>=0&&extra<=base.h*.15,'Invalid shoe extension');
+  if(extra)assert(plan.layers.some(l=>l.kind==='shoes'),'Only shoes can extend the canvas');
+  const current=Buffer.alloc(4*base.w*(base.h+extra)),layers=[];
+  base.data.copy(current);
+  ctx.extended={w:base.w,h:base.h+extra};
+  const native=current.subarray(0,base.data.length);
+  setupStyle(ctx,plan);
   let fit=null;
   for(const layer of plan.layers){
     assert(!ctx.holds[layer.sha256]&&layer.sha256!==reg.base.sha256,'Cannot use held or flattened art as a layer');
-    if(!['contact','fabric'].includes(layer.kind))fit??=Buffer.from(current);
+    if(!fitKinds.includes(layer.kind))fit??=Buffer.from(native);
     else assert(!fit,'Fit before hair, accessories or drape');
     const before=hash(current);
     const report=paint(ctx,current,layer,await png(source(layer)));
     assert(before!==hash(current),'Layer has no effect');
     layers.push({...report,sha256:layer.sha256});
   }
-  fit??=Buffer.from(current);
-  const stats=audit(ctx,{...base,data:current});
-  assert(!stats.headChanges&&!stats.removed&&stats.changed,'Requires an actual fit with intact identity');
+  fit??=Buffer.from(native);
+  const stats=audit(ctx,{...base,data:native});
+  if(extra){
+    let shoePixels=0;
+    for(let j=native.length+3;j<current.length;j+=4)if(current[j])shoePixels++;
+    assert(shoePixels,'Shoe extension unused');
+    stats.shoePixels=shoePixels;
+    stats.shoeExtension=extra;
+  }
+  assert(!stats.headChanges&&!stats.removed&&(stats.changed||stats.shoePixels),'Requires an actual fit with intact identity');
+  if(ctx.guide)assert(stats.styledHeadPixels>0,'New lengths leave the original hairstyle untouched');
   if(stats.emptyHeadPixelsFilled)assert(plan.layers.some(x=>x.kind==='hairBehind'),'Unexpected head overlap');
   for(let j=3;j<fit.length;j+=4)assert(fit[j]===base.data[j],'Fitted layer changed body geometry');
-  return {reg,base,fit,current,report:{...stats,layers,registry:ctx.registryHash,base:reg.base.sha256,
+  return {reg,base,fit,current,canvas:ctx.extended,report:{...stats,layers,registry:ctx.registryHash,base:reg.base.sha256,
       subject:reg.subject,view:reg.view,baseStatus:reg.status,visualApproval:'pending'}};
 }
 async function encode(data,base){
@@ -202,7 +284,7 @@ async function encode(data,base){
 }
 async function verify(file,dir,write=false) {
   const raw=bytes(file),plan=json(raw);
-  const {reg,report,base,fit,current}=await render(plan);
+  const {report,base,fit,current,canvas}=await render(plan);
   const folder=path.resolve(dir);
   if(write){
     const parent=local(path.dirname(folder));
@@ -210,11 +292,11 @@ async function verify(file,dir,write=false) {
     fs.mkdirSync(folder);
   }
   const receipt={...report,plan:hash(raw),files:{}};
-  for(const [name,data] of [['fit.png',fit],['outfit.png',current]]){
+  for(const [name,data,size] of [['fit.png',fit,base],['outfit.png',current,canvas]]){
     const output=path.join(folder,name);
-    if(write)fs.writeFileSync(output,await encode(data,base),{flag:'wx'});
+    if(write)fs.writeFileSync(output,await encode(data,size),{flag:'wx'});
     const b=bytes(output),saved=await png(b);
-    equalSize(saved,base);
+    equalSize(saved,size);
     assert(saved.data.equals(data),name+' is not the exact build from the pinned base and layers');
     receipt.files[name]=hash(b);
   }
@@ -223,6 +305,30 @@ async function verify(file,dir,write=false) {
   assert.deepEqual(json(bytes(manifest)),receipt,'Stale receipt');
   return receipt;
 }
+// A pixel test can reject a fit. It cannot judge visual fidelity. Bind the
+// reviewer's observations to this exact output and the references they saw.
+function presentation(plan,r,assessment){
+  assert(assessment?.outfit===r.files['outfit.png']&&assessment.fit===r.files['fit.png'],'Visual review must match both saved files');
+  const hasHair=plan.layers.some(l=>['hairStyle','hair','hairBehind'].includes(l.kind));
+  const hasGarment=plan.layers.some(l=>fitKinds.includes(l.kind)||l.kind==='drape');
+  const checks=['identity','proportions','lightAndDark','displaySize','requestedDetails'];
+  if(hasHair){
+    assert(['loose','restyle','retainRoots'].includes(plan.hairIntent),'State whether this style actually keeps the original roots');
+    if(plan.hairIntent!=='retainRoots')assert(r.styledHeadPixels>0&&r.faceChanges===0,'The new style must replace the original crown');
+    checks.push('partToEnds','templesAndEars','toneAndVolume');
+  }
+  if(hasGarment)checks.push('cutAndFit','colorAndPrint','materialAndShadows');
+  assert(Array.isArray(assessment.references)&&assessment.references.length,'Compare against the actual references');
+  for(const ref of assessment.references){
+    assert(ref.purpose?.trim()&&!Object.values(r.files).includes(ref.sha256),'Use an independent style reference');
+    source(ref);
+  }
+  assert(assessment.unresolved?.length===0&&Array.isArray(assessment.unresolved),'Unresolved visual defects or missing details');
+  for(const k of checks){
+    const entry=assessment.observations?.[k];
+    assert(entry?.pass===true&&typeof entry.note==='string'&&entry.note.trim(),'Missing or failed visual review: '+k);
+  }
+}
 async function main([mode,arg,dir]) {
   if(mode==='inspect'){
     const ctx=await loadBase(json(bytes(arg)));
@@ -230,12 +336,18 @@ async function main([mode,arg,dir]) {
     console.log(JSON.stringify(stats));
     assert(!stats.headChanges&&!stats.removed,'Changed head or inward outline. Hold for diagnosis.');
     console.log('Diagnostic only. Unverified inputs cannot qualify as a fit.');
+  } else if(mode==='present'){
+    const assessment=json(bytes(arg));
+    const r=await verify(assessment.plan,assessment.folder);
+    presentation(json(bytes(assessment.plan)),r,assessment);
+    console.log('Visual review recorded for the checked draft. User approval remains separate.');
   } else if(mode==='release'){
     const decision=json(bytes(arg));
     assert(decision.approved===true&&decision.approvalEvidence?.trim(),'User approval required for this exact outfit');
     const {receipt,plan,folder}=decision;
     const r=await verify(plan,folder);
     assert(r.baseStatus==='approved','Provisional body cannot be released');
+    presentation(json(bytes(plan)),r,json(source(decision.presentation)));
     assert(receipt===hash(bytes(path.join(folder,'receipt.json'))),'Outfit changed after approval');
     assert(decision.sha256===r.files['outfit.png']&&decision.subject===r.subject&&decision.view===r.view,'Wrong outfit approval');
     assert(['face','head','body','waist','contact','edges'].every(k=>decision.review?.[k]===true),'Missing fit review');
@@ -245,9 +357,10 @@ async function main([mode,arg,dir]) {
     console.log(JSON.stringify(r,null,2));
     console.log('Mechanical check only. Inspect fit.png without hair, then outfit.png. User approval is separate.');
   } else if(mode==='preflight'){
-    const c=await loadBase(json(bytes(arg)));
-    console.log(c.reg.status,c.reg.base.sha256,c.spans.size,'waist rows');
-  } else throw Error('Use preflight PLAN, inspect PLAN PNG, build PLAN NEW_DIR, check PLAN DIR or release DECISION');
+    const plan=json(bytes(arg)),c=await loadBase(plan);
+    setupStyle(c,plan);
+    console.log(c.reg.status,c.reg.base.sha256,c.spans.size,'waist rows',c.guide?.zones.length||0,'hair anchors');
+  } else throw Error('Use preflight PLAN, inspect PLAN PNG, build PLAN NEW_DIR, check PLAN DIR, present ASSESSMENT or release DECISION');
 }
 if(require.main===module)main(process.argv.slice(2)).catch(e=>{console.error('HOLD:',e.message.slice(0,350));process.exitCode=1});
-module.exports={verify,loadBase,render,paint,torso,audit};
+module.exports={verify,loadBase,render,paint,torso,audit,presentation};
