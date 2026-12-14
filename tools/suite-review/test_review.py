@@ -19,6 +19,16 @@ class ReviewTests(unittest.TestCase):
             for variant in (dict(exclude=[h]),dict(sent=['different']),dict(items=[r,dict(r,id='b',sha256='b'*64,use='check')]),
                             dict(send=[{'ref':'a','for':['headScale']}])):
                 with self.assertRaises(ValueError):review.routing(dict(p,**variant),root)
+            held=root/'.agents/skills/media-suite-character-likeness/references/revision-holds.json'
+            held.parent.mkdir(parents=True)
+            held.write_text(review.json.dumps({h:'seam'}))
+            with self.assertRaises(ValueError):review.routing(p,root)
+            result=review.routing(p,root,history=True)[0]
+            self.assertTrue(result['history_only'])
+            self.assertEqual(result['known_issues'],['seam'])
+            for change in (dict(sent=[]),dict(sent=['bad']),dict(exclude=[h])):
+                with self.assertRaises(ValueError):review.routing(dict(p,**change),root,history=True)
+            held.write_text('{}')
             (root/'x').write_bytes(b'changed')
             with self.assertRaises(ValueError):review.routing(p,root)
 

@@ -8,6 +8,8 @@ Run from the Suite root with Python 3.11+ or Node with sharp. Keep plans, local 
 
 Use a JSON object with a single subject, an items list and ordered send entries. The following example omits real files and shortens the checksum for illustration.
 
+For a completed repair run `python tools/suite-review/review.py history plan.json` to audit the original and supplied bytes against the recorded `sent` order. It labels every result as historical and reports known defects on the input or its parent. It never clears a hold. The normal route command still refuses held sources. Use the character repair workflow's scoped preflight for targeted source repairs.
+
 ```json
 {
   "subject":"subject-1",

@@ -39,7 +39,7 @@ def ratio_values(points):
             out[name]=round(length(m)/length(n),3)
     return out
 
-def routing(plan, root):
+def routing(plan, root, *, history=False):
     """Validate planned photo use separately from historical records."""
     byid = {r['id']:r for r in plan['items']}
     require(len(byid)==len(plan['items']), 'Duplicate ID')
@@ -56,7 +56,11 @@ def routing(plan, root):
         'mirrorUnknown':{'marks','leftRight'}, 'hiddenJaw':{'chinGap','jaw'},
         'tilt':{'headScale','height'},'covered':{'waist','hips','build'}
     }
-    blocked=set(plan.get('exclude',[]))|set(known)
+    blocked=set(plan.get('exclude',[]))
+    if not history:
+        blocked.update(known)
+    else:
+        require(plan.get('sent'), 'History requires recorded supplied hashes')
     reserved=set()
     for r in plan['items']:
         if r['use'] in ('hold','history','check') or r.get('issue'):
@@ -84,8 +88,11 @@ def routing(plan, root):
         actual=digest(inside(root,selected['file']))
         require(actual==selected['sha256'] and actual not in blocked and actual not in used,'Invalid supplied file')
         used.add(actual)
-        evidence.append(dict(id=r['id'],guide=entry['for'],avoid=r['avoid'],source=original,
-                             supplied=actual,file=selected['file']))
+        record=dict(id=r['id'],guide=entry['for'],avoid=r['avoid'],source=original,
+                    supplied=actual,file=selected['file'])
+        if history:
+            record.update(history_only=True,known_issues=[known[h] for h in sorted({original,actual}) if h in known])
+        evidence.append(record)
     require(evidence,'Empty request')
     if 'sent' in plan:
         require(plan['sent']==[r['supplied'] for r in evidence], 'Recorded input order or bytes differ')
@@ -210,6 +217,7 @@ if __name__=='__main__':
     p.add_argument('plan')
     p.add_argument('out',type=Path)
     sub.add_parser('route').add_argument('plan')
+    sub.add_parser('history').add_argument('plan')
     sub.add_parser('metrics').add_argument('events')
     p=sub.add_parser('cases')
     p.add_argument('expected')
@@ -223,8 +231,8 @@ if __name__=='__main__':
         with a.out.open('x',encoding='utf-8') as f:
             f.write(result)
         print(a.out)
-    elif a.job=='route':
-        print(json.dumps(routing(read(a.plan),Path.cwd().resolve()),indent=2))
+    elif a.job in ('route','history'):
+        print(json.dumps(routing(read(a.plan),Path.cwd().resolve(),history=a.job=='history'),indent=2))
     elif a.job=='metrics':
         print(json.dumps(decisions(read(a.events)),indent=2))
     elif a.job=='cases':
