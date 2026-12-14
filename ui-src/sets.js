@@ -77,6 +77,30 @@
   const ALICE_CHARACTER_ID = '744a53a2ad5b4aa59696ea97e7c645f4';
   let aliceSetSort = 'set-order';
   let openSetId = null;
+  // A temporary place in the list, independent of selections and review status.
+  let returnedSetId=null, returnedTile=null;
+  function clearReturnMark(){
+    returnedTile?.removeAttribute('aria-current');
+    returnedSetId=returnedTile=null;
+  }
+  function markReturnedSet(tile,entry){
+    if(returnedSetId && entry.value.id===returnedSetId && returnedTile!==tile){
+      returnedTile?.removeAttribute('aria-current');
+      returnedTile=tile;
+      tile.setAttribute('aria-current','location');
+    }
+  }
+  window.addEventListener('click',event=>{
+    if(returnedSetId && !internalNavigation && !event.composedPath().includes(returnedTile))clearReturnMark();
+  },true);
+  function returnToSetList(setId,scrollTop){
+    clearReturnMark();
+    returnedSetId=setId;
+    renderSetsView();
+    const index=pendingOrder.indexOf(setId);
+    if(index<0)clearReturnMark();
+    root.naiVirtualGrid.restoreScroll(scrollTop,index);
+  }
   function usesAliceSetSort(set) {
     return set?.character_id === ALICE_CHARACTER_ID && set.id !== RECENT_SET_ID;
   }
@@ -114,7 +138,6 @@
     .naiSetReminderBadge{border:1px solid #bba27366;border-radius:4px;padding:3px 6px;background:#30283aeF;color:#f4dca5;font:600 10px/1.3 system-ui}
     .naiSetTile>.naiSetReminders{position:absolute;right:4px;top:4px;z-index:4;pointer-events:none}
     .naiSetTile .naiSetReminderBadge{font-size:8px;padding:2px 3px}
-    .naiSetTile.naiSetHasReminders{border-color:#bba273}
     .naiSetHasReminders .naiSetCoverStatus{display:none}
     .naiReviewSetRow{display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:10px 0;border-bottom:1px solid #45435a}
     .naiReviewSetRow>strong{flex:1;min-width:100px;overflow-wrap:anywhere}
@@ -937,11 +960,7 @@
       setsButton.addEventListener('click', event => {
         event.preventDefault();
         event.stopImmediatePropagation();
-        openSetId = null;
-        setsView = true;
-        favoriteSetsOnly = false;setPurgatory=false;
-        defaultSetSearch();restoreSetSearch();
-        renderSetsView();
+        enterSetList(false,false);
       });
       const buttons = baseCatButtons();
       const anchor = buttons[2]?.nextSibling || null;
@@ -953,14 +972,14 @@
     let favoritesButton=root.getElementById('naiFavoriteSetsCat');
     if(!favoritesButton){
       favoritesButton=document.createElement('button');favoritesButton.type='button';favoritesButton.id='naiFavoriteSetsCat';favoritesButton.className='cat naiSetsCat';
-      favoritesButton.onclick=event=>{event.preventDefault();event.stopImmediatePropagation();openSetId=null;setsView=true;favoriteSetsOnly=true;setPurgatory=false;defaultSetSearch();restoreSetSearch();renderSetsView();};
+      favoritesButton.onclick=event=>{event.preventDefault();event.stopImmediatePropagation();enterSetList(true,false);};
       setsButton.after(favoritesButton);
     }
     favoritesButton.textContent=`★ Favorite Sets ${favorites}`;
     favoritesButton.classList.toggle('hidden',suppressSets);
     favoritesButton.classList.toggle('active',setsView && !openSetId && favoriteSetsOnly);
     let heldButton=root.getElementById('naiSetPurgatoryCat');
-    if(!heldButton){heldButton=document.createElement('button');heldButton.id='naiSetPurgatoryCat';heldButton.className='cat naiSetsCat';heldButton.onclick=event=>{event.preventDefault();event.stopImmediatePropagation();setPurgatory=true;favoriteSetsOnly=false;openSetId=null;setsView=true;defaultSetSearch();restoreSetSearch();renderSetsView();};favoritesButton.after(heldButton);}
+    if(!heldButton){heldButton=document.createElement('button');heldButton.id='naiSetPurgatoryCat';heldButton.className='cat naiSetsCat';heldButton.onclick=event=>{event.preventDefault();event.stopImmediatePropagation();enterSetList(false,true);};favoritesButton.after(heldButton);}
     heldButton.textContent='Set Purgatory '+held;
     heldButton.classList.toggle('hidden',suppressSets);heldButton.classList.toggle('active',setsView&&!openSetId&&setPurgatory);
     setsButton.classList.toggle('active',setsView&&!openSetId&&!favoriteSetsOnly&&!setPurgatory);
@@ -1307,6 +1326,11 @@
     if(collectionSort==='images-desc')sets.sort((a,b)=>stats.get(b.id).images-stats.get(a.id).images || name(a,b));
     if(collectionSort==='images-asc')sets.sort((a,b)=>stats.get(a.id).images-stats.get(b.id).images || name(a,b));
     if(collectionSort==='name')sets.sort(name);
+    if(collectionSort==='reminders' || reminderFields.some(([field])=>field===collectionSort)){
+      const flagged=set=>collectionSort==='reminders'
+        ? reminderFields.some(([field])=>set[field]) : !!set[collectionSort];
+      sets.sort((a,b)=>Number(flagged(b))-Number(flagged(a)) || name(a,b));
+    }
     if(collectionSort==='updated'){
       const updated=new Map(sets.map(set=>[set.id,setChangeTime(set)]));
       sets.sort((a,b)=>updated.get(b.id)-updated.get(a.id)||name(a,b));
@@ -1339,7 +1363,9 @@
     };
     addSelect('naiSetCategoryFilter','Set category',[['','All Set categories'],['__none','Uncategorized Sets'],...categories.map(c=>[c.id,c.name])],setCategory,value=>setCategory=value);
     addSelect('naiSetVideoPresence','Filter collections by videos',[['any','Any media'],['yes','With videos'],['no','Without videos']],videoPresence,value=>videoPresence=value);
-    addSelect('naiSetSort','Sort collections',[['default','Default order'],['updated','Recently updated'],['images-desc','Most images first'],['images-asc','Fewest images first'],['name','Name A–Z'],...(root.naiSortRankedSets?[['rank_high','Highest MMR'],['rank_low','Lowest MMR'],['rank_few','Fewest comparisons']]:[])],collectionSort,value=>collectionSort=value);
+    addSelect('naiSetSort','Sort collections',[['default','Default order'],['updated','Recently updated'],['images-desc','Most images first'],['images-asc','Fewest images first'],['name','Name A–Z'],
+      ['reminders','Possible Duo or Evo first'],['possible_duo','Possible Duo first'],['possible_evolution','Possible Evo first'],
+      ...(root.naiSortRankedSets?[['rank_high','Highest MMR'],['rank_low','Lowest MMR'],['rank_few','Fewest comparisons']]:[])],collectionSort,value=>collectionSort=value);
     const actions=document.createElement('div');actions.className='naiSetBrowserActions';
     const action=(id,text,fn)=>{const b=document.createElement('button');b.id=id;b.textContent=text;b.onclick=fn;actions.append(b);return b;};
     action('naiCreateSet','+ New Set',()=>openSetManager());
@@ -1382,7 +1408,7 @@
     head.append(actions,controls);
     const empty=document.createElement('div'); empty.className='empty';
     empty.textContent=favoriteSetsOnly?'No favorite sets match this view. Use the star on a set to add it.':'No collections match this view.';
-    root.naiVirtualGrid.render(`sets:${setFilterKey()}:${setPurgatory}:${charSelect.value}:${setCategory}:${favoriteSetsOnly}:${videoPresence}:${collectionSort}:${q}`,sets.map(set=>({key:`set:${set.id}:${set.review_new_ids?.length}:${stats.get(set.id).main}:${!!set.reviewed}:${set.name}:${set.cover_media_id}:${set.cover_source}:${!!set.favorite}:${!!set.possible_duo}:${!!set.possible_evolution}:${set.updated_at || ''}:${availableSetIds(set).join(',')}:${(set.categories||[]).join(',')}:${selectingSets}:${chosenSets.has(set.id)}`,value:set})),{create:entry=>createSetTile(entry.value),empty,header:head,headerKey:`${setFilterKey()}:${sets.length}:${pending.length}:${q}:${setPurgatory}:${videoPresence}:${collectionSort}:${setCategory}:${JSON.stringify(categories)}:${selectingSets}:${chosenSets.size}`});
+    root.naiVirtualGrid.render(`sets:${setFilterKey()}:${setPurgatory}:${charSelect.value}:${setCategory}:${favoriteSetsOnly}:${videoPresence}:${collectionSort}:${q}`,sets.map(set=>({key:`set:${set.id}:${set.review_new_ids?.length}:${stats.get(set.id).main}:${!!set.reviewed}:${set.name}:${set.cover_media_id}:${set.cover_source}:${!!set.favorite}:${!!set.possible_duo}:${!!set.possible_evolution}:${set.updated_at || ''}:${availableSetIds(set).join(',')}:${(set.categories||[]).join(',')}:${selectingSets}:${chosenSets.has(set.id)}`,value:set})),{create:entry=>createSetTile(entry.value),onVisibleEntry:markReturnedSet,empty,header:head,headerKey:`${setFilterKey()}:${sets.length}:${pending.length}:${q}:${setPurgatory}:${videoPresence}:${collectionSort}:${setCategory}:${JSON.stringify(categories)}:${selectingSets}:${chosenSets.size}`});
   }
 
   root.naiCreateSetTile = createSetTile;
@@ -1671,6 +1697,7 @@
     pickingSetId = null;
     arranging = shortlistOnly = newOnly = false;
     aliceSetSort = 'set-order';
+    clearReturnMark();
     openSetId = setId;
     setsView = false;
     defaultMediaSearch();
@@ -1699,7 +1726,20 @@
     } catch (_) { /* Browsing the loaded snapshot also works offline. */ }
   }
 
+  function enterSetList(favorites,held){
+    const leaving=openSetId;
+    openSetId=null;
+    setsView=true;
+    favoriteSetsOnly=favorites;
+    setPurgatory=held;
+    defaultSetSearch();
+    restoreSetSearch();
+    if(leaving && leaving!==RECENT_SET_ID)returnToSetList(leaving,returnView?.scrollTop||0);
+    else renderSetsView();
+  }
+
   function returnToPreviousView() {
+    const leaving=openSetId;
     const previous = returnView || {categoryKey:'all', search:''};
     openSetId = null;
     if(previous.categoryKey==='recent_set_items'){
@@ -1710,8 +1750,7 @@
       favoriteSetsOnly=previous.categoryKey==='favorite_sets';
       setsView = true;
       searchInput.value = previous.search || '';
-      renderSetsView();
-      root.naiVirtualGrid.restoreScroll(previous.scrollTop||0);
+      returnToSetList(leaving,previous.scrollTop||0);
       return;
     }
     setsView = false;
@@ -2271,6 +2310,7 @@
   }, true);
 
   charSelect.addEventListener('change', () => {
+    clearReturnMark();
     setsView = false;
     setCategory = '';defaultMediaSearch();
     selectingSets=false;chosenSets.clear();

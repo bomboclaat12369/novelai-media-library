@@ -303,6 +303,8 @@
       selectSlot(i);id(command)?.click();
     });
     const count=element('span','glIndex'),fav=action('Star','Favorite','favBtn');
+    fav.classList.add('glFavorite');
+    const quality=element('span','glQuality');
     const edit=action('Pencil','Edit','editBtn');
     const full=action('Maximize','Fullscreen','fullBtn');
     const zoom=glyph('ZoomIn','Zoom · '+label,()=>{
@@ -322,9 +324,34 @@
       const pos=stage.getBoundingClientRect();
       stage.style.setProperty('--gl-origin',((e.clientX-pos.left)/pos.width*100)+'% '+((e.clientY-pos.top)/pos.height*100)+'%');
     });
-    rail.append(slot,action('ChevronLeft','Previous','prevBtn'),count,action('ChevronRight','Next','nextBtn'),fav,edit,zoom,full,more);
+    rail.append(slot,action('ChevronLeft','Previous','prevBtn'),count,action('ChevronRight','Next','nextBtn'),quality,fav,edit,zoom,full,more);
     rails.append(rail);
-    slots.push({slot,count,fav,edit,zoom,full,stage});
+    slots.push({slot,count,quality,fav,edit,zoom,full,stage});
+  }
+  function paintQuality(slot,item){
+    const box=slot.quality;
+    const key=item && item.media_type!=='video' ? item.id+':'+(item.sha256||'') : '';
+    if(slot.qualityKey===key)return;
+    slot.qualityKey=key;
+    box.replaceChildren();
+    box.removeAttribute('title');
+    if(!key)return;
+    function show(source,loading=false){
+      if(slot.qualityKey!==key)return;
+      const w=Number(source?.width||item.width),h=Number(source?.height||item.height);
+      const bytes=source?.file_bytes??item.file_bytes;
+      const size=bytes!=null?root.naiFormatBytes(bytes):'';
+      const dims=w>0&&h>0?w+' × '+h:'';
+      const mp=dims?(w*h/1e6).toFixed(2)+' MP':'';
+      const values=[dims,mp,size];
+      box.title=values.filter(Boolean).join(' · ');
+      box.replaceChildren();
+      if(dims)box.append(element('span','glPixels',dims),element('span','glMP',mp));
+      else box.append(element('span','glPixels',loading?'…':'Resolution unavailable'));
+      if(size)box.append(element('span','glBytes',size));
+    }
+    show(item,true);
+    root.naiSourceQuality(item.id).then(info=>show(info),()=>show(item));
   }
   let badges=[];
   function paintSlots(){
@@ -341,6 +368,7 @@
       const pos=current?current.indexOf(mid):root.naiVirtualGrid.mediaIndex?.(mid)??-1;
       const total=current?.length??root.naiVirtualGrid.mediaCount;
       s.count.textContent=active?id('counter').textContent:((pos<0?'—':pos+1)+' / '+(total??'—'));
+      paintQuality(s,(dual||i===0)?item:null);
       s.fav.setAttribute('aria-pressed',String(!!item?.favorite));
       s.fav.disabled=s.edit.disabled=s.full.disabled=!item;
       s.zoom.disabled=!item||item.media_type==='video';
@@ -379,20 +407,30 @@
     .app #stages #stage1 {border-right:1px solid #161310!important}
     .app #stages .glZoom img {transform:scale(2)!important;transform-origin:var(--gl-origin,center)!important;cursor:zoom-out}
     .glRails {display:flex;flex:0 0 36px;background:var(--canvas);border-top:1px solid #342f29}
-    .glRail {min-width:0;display:flex;align-items:center;flex:1;gap:clamp(1px,.38vw,10px);padding:0 6px;overflow-x:auto;scrollbar-width:none;container-type:inline-size}
+    .glRail {min-width:0;display:flex;align-items:center;flex:1;gap:clamp(1px,1vw - 11px,10px);padding:0 6px;overflow-x:auto;scrollbar-width:none;container-type:inline-size}
     .glRail+.glRail {border-left:1px solid var(--line)}
     :host([data-dual=false]) .glRail+.glRail {display:none}
     .app :is(.glRail,.glSetFooter,.glSummary,.glPager) button,.app .panel .glIcon,.app #libIdentity {
       display:inline-flex;align-items:center;justify-content:center;gap:6px;white-space:nowrap;background:transparent;border:0;
       color:var(--ink);padding:5px 7px;height:31px;font:500 14px var(--type);border-radius:6px;flex:none}
     .app .glRail button {min-width:30px;padding:4px}
-    .app .glRail button:nth-child(5){margin-left:auto}
+    .glQuality {display:flex;align-items:center;justify-content:center;flex:1;white-space:nowrap;
+      color:var(--muted);font:12px/1.2 var(--type);font-variant-numeric:tabular-nums}
+    .glQuality .glPixels {color:var(--ink)}
+    .glQuality span+span::before {content:'·';padding:0 7px;color:var(--muted)}
+    @container(max-width:620px){.glQuality .glBytes{display:none}}
+    @container(max-width:520px){
+      .glQuality {flex-direction:column;font-size:11px}
+      .glQuality span+span::before {display:none}
+      .app .panel .glRail button {min-width:26px;width:26px;padding:2px}
+      .glIndex {font-size:11px}
+    }
     .app .glRail .glSlot {font-size:17px;color:var(--muted)}
     .app .glRail .glSlot[aria-pressed=true]{color:var(--gold);border-radius:0;box-shadow:inset 0 -2px var(--gold)}
     .app .glRail .glIcon[aria-pressed=true] {color:var(--gold)}
-    .glRail button:nth-child(5)[aria-pressed=true] svg {fill:currentColor}
+    .glRail .glFavorite[aria-pressed=true] svg {fill:currentColor}
     .glIndex {font:13px var(--type);font-variant-numeric:tabular-nums;min-width:45px;white-space:nowrap;text-align:center}
-    @container(max-width:360px){.app .glRail button {min-width:24px;padding:2px}.glIndex{font-size:11px}}
+    @container(max-width:360px){.app .panel .glRail button {min-width:23px;width:23px;padding:1px}}
     .app #glViewerOptions {width:min(540px,94vw);inset:auto;max-height:84vh}
     .app #glViewerOptions .panel-head {display:flex;gap:6px;flex-wrap:wrap;padding:6px;min-height:0;background:none;border:0}
     .app #glViewerOptions .panel-head .grow {flex-basis:100%}

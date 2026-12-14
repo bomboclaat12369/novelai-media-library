@@ -94,14 +94,17 @@
     /* Keep persistent states inside the tile and the transient gold ring outside.
        The badge is the source of truth, including after Undo and grid recycling. */
     .app #grid {--gl-reminder:#56ded2;--gl-replace:#ff796f}
-    .app #grid .naiSetTile.naiSetHasReminders {--gl-marker:var(--gl-reminder)}
     .app #grid .tile:has(> .naiReplacementBadge) {--gl-marker:var(--gl-replace)}
-    .app #grid :is(.naiSetTile.naiSetHasReminders,.tile:has(> .naiReplacementBadge)) {
+    .app #grid .tile:has(> .naiReplacementBadge) {
       border-color:var(--gl-marker)!important}
-    .app #grid :is(.naiSetTile.naiSetHasReminders,.tile:has(> .naiReplacementBadge))::before {
+    .app #grid .tile:has(> .naiReplacementBadge)::before {
       content:"";position:absolute;inset:0;z-index:7;pointer-events:none;border-radius:6px;
       box-shadow:inset 0 0 0 2px var(--gl-marker),inset 0 0 0 3px #100e0c99}
-    .app #grid :is(.naiSetTile.naiSetHasReminders,.tile:has(> .naiReplacementBadge)):is(:hover,:focus-visible,.active,.selected,[data-viewer],.naiPicked,:has(.naiSetSelect:checked),:has(.naiPickMain)) {
+    .app #grid .naiSetTile[aria-current=location] .naiSetCaption {
+      background:linear-gradient(transparent,#675293 45%,#49336e)}
+    .app #grid .naiSetTile[aria-current=location] .naiSetCaption .naiSetCount {color:#f1eaff}
+    .app #grid .naiSetTile[aria-current=location]:not(:hover) {border-color:#c6acff}
+    .app #grid .tile:has(> .naiReplacementBadge):is(:hover,:focus-visible,.active,.selected,[data-viewer],.naiPicked,:has(.naiPickMain)) {
       outline:2px solid var(--gold)!important;outline-offset:0!important}
     .app #grid .naiSetTile .naiSetReminderBadge {
       background:#072c2b;color:#bafff9;border:1px solid var(--gl-reminder);
