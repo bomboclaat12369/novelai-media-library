@@ -65,7 +65,7 @@ async function loadBase(plan) {
   const spans=torso(base,reg.waist);
   return {reg,base,spans,holds,isHead,contact,registryHash:hash(raw)};
 }
-const kinds=['contact','fabric','drape','shoes','accessory','hair'];
+const kinds=['contact','fabric','drape','shoes','accessory','hair','hairBehind'];
 function paint(ctx,buf,layer,img){
   const {reg,base,spans,isHead,contact}=ctx;
   equalSize(img,base);
@@ -84,9 +84,14 @@ function paint(ctx,buf,layer,img){
         throw Error('Incomplete fitted waist at '+[x,y]+'. Fit the print to both original edges.');
       if(!opacity)continue;
       n++;
+      if(!contains.some(f=>f(x,y)))throw Error('Undeclared layer content at '+[x,y]);
+      // Underlay only fills empty canvas. Preserve every original pixel including edge alpha.
+      if(kind==='hairBehind'){
+        if(!buf[j+3])img.data.copy(buf,j,j,j+4);
+        continue;
+      }
       if(isHead(x,y))throw Error('Layer hits immutable head at '+[x,y]);
       if(y<reg.head[3]&&(kind!=='hair'||base.data[j+3]))throw Error('Only external hair is allowed around the head');
-      if(!contains.some(f=>f(x,y)))throw Error('Undeclared layer content at '+[x,y]);
       if(kind==='contact'&&!contact(x,y))throw Error('Contact change outside fitted bust');
       if(kind==='shoes'&&y<reg.shoeTop)throw Error('Footwear cannot move legs');
       if(kind==='fabric'&&layer.coversWaist&&span&&!onTorso&&base.data[j+3]>=128)
@@ -112,14 +117,17 @@ function paint(ctx,buf,layer,img){
 function audit(ctx,candidate) {
   const {base,isHead,spans}=ctx;
   equalSize(base,candidate);
-  let headChanges=0,removed=0,changed=0;
+  let headChanges=0,removed=0,changed=0,emptyHeadPixelsFilled=0;
   for(let j=0;j<base.data.length;j+=4){
     if(base.data.readUInt32LE(j)===candidate.data.readUInt32LE(j))continue;
     changed++;
-    if(isHead((j/4)%base.w,Math.floor(j/4/base.w)))headChanges++;
+    if(isHead((j/4)%base.w,Math.floor(j/4/base.w))){
+      if(!base.data[j+3]&&candidate.data[j+3])emptyHeadPixelsFilled++;
+      else headChanges++;
+    }
     if(candidate.data[j+3]<base.data[j+3])removed++;
   }
-  return {headChanges,removed,changed,waistRows:spans.size};
+  return {headChanges,removed,changed,waistRows:spans.size,...(emptyHeadPixelsFilled?{emptyHeadPixelsFilled}:{})};
 }
 async function render(plan) {
   const ctx=await loadBase(plan),{base,reg}=ctx;
@@ -138,6 +146,7 @@ async function render(plan) {
   fit??=Buffer.from(current);
   const stats=audit(ctx,{...base,data:current});
   assert(!stats.headChanges&&!stats.removed&&stats.changed,'Requires an actual fit with intact identity');
+  if(stats.emptyHeadPixelsFilled)assert(plan.layers.some(x=>x.kind==='hairBehind'),'Unexpected head overlap');
   for(let j=3;j<fit.length;j+=4)assert(fit[j]===base.data[j],'Fitted layer changed body geometry');
   return {reg,base,fit,current,report:{...stats,layers,registry:ctx.registryHash,base:reg.base.sha256,
       subject:reg.subject,view:reg.view,baseStatus:reg.status,visualApproval:'pending'}};
