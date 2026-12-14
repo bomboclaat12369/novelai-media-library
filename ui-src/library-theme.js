@@ -91,6 +91,25 @@
     .app #grid .tile:is(.selected,.active,[data-viewer]) {outline:2px solid var(--gold);outline-offset:-2px}
     .app #grid .tile .naiPickMain {background:var(--gold)!important;color:var(--deep)!important;border-color:var(--deep)!important}
     .app #grid .tile .libPhotoTip {background:var(--sheet)!important;color:var(--ink)!important}
+    /* Keep persistent states inside the tile and the transient gold ring outside.
+       The badge is the source of truth, including after Undo and grid recycling. */
+    .app #grid {--gl-reminder:#56ded2;--gl-replace:#ff796f}
+    .app #grid .naiSetTile.naiSetHasReminders {--gl-marker:var(--gl-reminder)}
+    .app #grid .tile:has(> .naiReplacementBadge) {--gl-marker:var(--gl-replace)}
+    .app #grid :is(.naiSetTile.naiSetHasReminders,.tile:has(> .naiReplacementBadge)) {
+      border-color:var(--gl-marker)!important}
+    .app #grid :is(.naiSetTile.naiSetHasReminders,.tile:has(> .naiReplacementBadge))::before {
+      content:"";position:absolute;inset:0;z-index:7;pointer-events:none;border-radius:6px;
+      box-shadow:inset 0 0 0 2px var(--gl-marker),inset 0 0 0 3px #100e0c99}
+    .app #grid :is(.naiSetTile.naiSetHasReminders,.tile:has(> .naiReplacementBadge)):is(:hover,:focus-visible,.active,.selected,[data-viewer],.naiPicked,:has(.naiSetSelect:checked),:has(.naiPickMain)) {
+      outline:2px solid var(--gold)!important;outline-offset:0!important}
+    .app #grid .naiSetTile .naiSetReminderBadge {
+      background:#072c2b;color:#bafff9;border:1px solid var(--gl-reminder);
+      padding:2px 4px;font:700 10px/1.2 var(--type);box-shadow:0 1px 3px #0008}
+    .app #grid .tile > .naiReplacementBadge {
+      display:grid;place-items:center;height:21px;min-width:21px;padding:0 3px;
+      border-radius:5px;background:var(--gl-replace);color:#260908;
+      font:700 16px/1 "Segoe UI Symbol",var(--type);box-shadow:0 0 0 1px #260908b3;z-index:5}
     /* Shared menu hierarchy. Keep image, card and voting targets at their native size. */
     .naiBattleWrap .naiBattleHead,.naiProfile .naiProfileHead,.naiMatchDialog .naiMatchHead,
     .naiPostDialog .naiPostBar,.naiWorkflowPanel .modalHead,.naiMissingPanel .modalHead {

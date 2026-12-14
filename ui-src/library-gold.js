@@ -346,7 +346,7 @@
       s.zoom.disabled=!item||item.media_type==='video';
       if(mid&&(dual||i===0)){
         const tile=Array.from(grid.querySelectorAll('.tile[data-id]')).find(node=>node.dataset.id===mid);
-        if(tile){tile.dataset.viewer=tile.dataset.viewer?'A/B':(i?'B':'A');badges.push(tile)}
+        if(tile){tile.dataset.viewer='';badges.push(tile)}
       }
     });
   }
@@ -464,6 +464,8 @@
     .glContext:empty {display:none}
     .glContext button {display:flex;align-items:center;gap:8px;margin:3px 12px;color:var(--gold);background:var(--tint)}
     .app .right #grid {padding-inline:10px}
+    /* Align the sticky Set title with the scrollport, including in Pick mode. */
+    .app .right #grid:has(> .naiSetBreadcrumb #naiSetMore) {padding-top:0}
     .app .right #grid .naiSetBreadcrumb {border:0;background:var(--canvas);box-shadow:none;padding:6px 1px}
     .app #grid .naiSetBreadcrumb:has(#naiSetMore){flex-wrap:nowrap;gap:5px;position:sticky;top:0;z-index:12}
     .app #grid .naiSetBreadcrumb:has(#naiSetMore) .naiSetTitle {font-size:14px;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--ink)}
@@ -474,7 +476,6 @@
     .glSortIcon:focus-within {outline:1px solid var(--gold)}
     .app #grid #naiSetMorePanel {width:235px}
     .app #grid #naiSetMorePanel button {width:100%;text-align:left;font-size:13px!important}
-    .app #grid .tile[data-viewer]::after {content:attr(data-viewer);position:absolute;bottom:5px;right:5px;z-index:6;color:white;background:#181512db;border-radius:5px;padding:2px 5px;font:600 12px var(--type);pointer-events:none}
     .glSetFooter:empty {display:none}
     .glSetFooter {padding:0 14px 4px;flex:none}
     .glPickRow,.glPager {display:flex;gap:6px;align-items:center;justify-content:space-between;padding:9px 0;border-top:1px solid var(--line)}
