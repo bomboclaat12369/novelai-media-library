@@ -1,0 +1,4 @@
+interface:
+  display_name: "Media Suite Match Evaluation"
+  short_description: "Check labeled duplicate and Set matching results"
+  default_prompt: "Use $media-suite-matching to compare matching results on labeled private examples."

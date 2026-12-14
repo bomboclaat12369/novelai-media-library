@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src file:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'">
+<title>Studio review</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#131416;color:#f6f2e9;font:15px/1.5 system-ui,sans-serif}
+main{width:min(1460px,94%);margin:2.25rem auto}header,nav,.row{display:flex;align-items:center;justify-content:space-between;gap:.55em;flex-wrap:wrap}
+h1,h2,p{margin:0}h1{font:normal clamp(30px,3vw,52px) Georgia,serif;letter-spacing:-1px}h2{font-size:1.25rem}
+small,.flag{color:#eac57e;font:bold 11px/2 system-ui;letter-spacing:1.7px;text-transform:uppercase}p{color:#c4c4c6;max-width:90ch}
+nav{justify-content:flex-start;margin:1.6em 0;border-bottom:1px solid #413d37;padding-bottom:.85em}
+button{border:1px solid #484848;border-radius:7px;background:#202125;color:inherit;font:inherit;padding:.5em .9em;cursor:pointer}
+button:hover{border-color:#eac57e}button[aria-pressed=true]{background:#f2d197;color:#211c15;border-color:transparent}
+#grid{display:grid;grid-template-columns:repeat(var(--cols),minmax(0,1fr));gap:1rem;margin-top:1.15em}
+article,details{background:#212226;overflow:hidden;border-radius:12px;border:1px solid #36373a}
+article header{padding:.65em .95em}article p{padding:.75em .95em;font-size:.93em}
+.frame{display:block;background:#0d0e10;height:clamp(320px,58vh,820px);position:relative;overflow:hidden}
+.light .frame{background:#eeeae2}.small .frame{height:186px}svg{display:block;width:100%;height:100%}
+line{stroke:#2adbc3;stroke-width:2;vector-effect:non-scaling-stroke}
+body:not(.guide) line{display:none}.outline .cut{filter:brightness(0) invert(1)}.outline.light .cut{filter:brightness(0)}
+.hold{color:#ffa18b}.tag{font-size:12px;color:#ddbc81}
+#controls{display:flex;flex-wrap:wrap;gap:.45em;margin-top:1em}#controls button{font-size:13px}
+details{margin-top:1.15em;padding:1rem}summary{cursor:pointer}li{margin:.45em 0;color:#c4c4c6}
+@media(max-width:880px){#grid{grid-template-columns:1fr}main{margin-top:1em}}
+</style>
+<main>
+<header><div><small>Media Suite &nbsp; / &nbsp; Private study</small><h1></h1></div><span class="tag" id="status"></span></header>
+<nav></nav>
+<div class="row"><h2></h2><span id="count" class="tag"></span></div>
+<p id="note"></p><div id="controls"></div>
+<div id="grid"></div>
+<details><summary>Source roles and limits</summary><p id="limits"></p><ol></ol></details>
+</main>
+<script>
+'use strict';
+const data=/*REVIEW_DATA*/;
+const $=s=>document.querySelector(s), el=(tag,text,cls)=>{let x=document.createElement(tag);x.textContent=text||'';x.className=cls||'';return x};
+const byId=new Map(data.items.map(x=>[x.id,x]));
+document.title=$('h1').textContent=data.title;
+$('#status').textContent=data.status;
+$('#limits').textContent=data.limits;
+const names={input:'Prior input',check:'Review only',target:'Target',review:'Draft',hold:'On hold',history:'History'};
+for(const x of data.items)$('ol').append(el('li',[x.id,names[x.use],x.role,x.avoid&&'Avoid using for '+x.avoid,x.issue].filter(Boolean).join('  ·  ')));
+for(const [name,cls] of [['Light background','light'],['Small preview','small'],['Measure lines','guide'],['Silhouette','outline']]){
+ if((cls==='guide'&&!data.items.some(x=>x.lines))||(cls==='outline'&&!data.items.some(x=>x.cut)))continue;
+ const b=el('button',name);b.setAttribute('aria-pressed','false');
+ b.onclick=()=>b.setAttribute('aria-pressed',document.body.classList.toggle(cls));$('#controls').append(b)
+}
+function svg(tag,attrs){
+ const node=document.createElementNS('http://www.w3.org/2000/svg',tag);
+ for(const [key,value] of Object.entries(attrs))node.setAttribute(key,value);
+ return node
+}
+function show(index){
+ const panel=data.panels[index];
+ Array.from($('nav').children).forEach((b,i)=>b.setAttribute('aria-pressed',i===index));
+ $('h2').textContent=panel.name;$('#note').textContent=panel.note;
+ const grid=$('#grid');grid.replaceChildren();grid.style.setProperty('--cols',Math.min(panel.views.length,3));
+ let ready=0,fail=0;
+ const progress=()=>{if(grid.firstChild===first)$('#count').textContent=ready+' / '+panel.views.length+' loaded'+(fail?' · '+fail+' missing':'')};
+ let first;
+ for(const v of panel.views){
+  const item=byId.get(v.ref),card=el('article'),head=el('header'),anchor=el('a',null,'frame');
+  if(!first)first=card;
+  head.append(el('b',v.title||item.id),el('small',names[item.use],item.use==='hold'?'hold':''));
+  anchor.href=item.url;anchor.target='_blank';anchor.rel='noopener';anchor.title='Open original in a new tab';
+  const img=new Image();
+  img.onerror=()=>{fail++;progress();anchor.textContent='Reference unavailable'};
+  img.onload=()=>{
+   const w=img.naturalWidth,h=img.naturalHeight,[x,y,a,b]=v.crop||[0,0,1,1];
+   const graph=svg('svg',{viewBox:[x*w,y*h,a*w,b*h].join(' '),role:'img','aria-label':v.title||item.id});
+   const sub=svg('svg',{x:x*w,y:y*h,width:a*w,height:b*h,viewBox:[x*w,y*h,a*w,b*h].join(' '),overflow:'hidden'});
+   sub.append(svg('image',{href:item.url,width:w,height:h,class:item.cut?'cut':''}));
+   for(const [k,[x1,y1,x2,y2]] of Object.entries(item.lines||{})){
+    const mark=svg('line',{x1,y1,x2,y2});const title=svg('title',{});title.textContent=k;mark.append(title);sub.append(mark)
+   }
+   graph.append(sub);anchor.append(graph);ready++;progress()
+  };
+  card.append(head,anchor,el('p',v.role||item.role));if(item.avoid)card.append(el('p','Avoid using for '+item.avoid[0].toLowerCase()+item.avoid.slice(1),'tag'));
+  if(item.issue)card.append(el('p',item.issue,'hold'));
+  if(!v.crop && Object.keys(item.ratios).length)card.append(el('p',Object.entries(item.ratios).map(([k,n])=>k+' '+n).join('  ·  '),'tag'));
+  grid.append(card);img.src=item.url
+ }
+ progress()
+}
+data.panels.forEach((p,i)=>{const b=el('button',p.name);b.onclick=()=>show(i);$('nav').append(b)});show(0)
+</script>
+</html>

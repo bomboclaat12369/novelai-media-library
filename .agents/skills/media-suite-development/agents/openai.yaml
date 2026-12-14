@@ -1,0 +1,4 @@
+interface:
+  display_name: "Media Suite Development"
+  short_description: "Select focused Suite tests and verify release scope"
+  default_prompt: "Use $media-suite-development to identify the smallest checks and required release components."

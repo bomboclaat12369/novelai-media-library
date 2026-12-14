@@ -1,0 +1,238 @@
+"""Local-only evidence sheets, review receipts and regression comparisons."""
+import argparse
+from collections import Counter, defaultdict
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+def read(path):
+    return json.loads(Path(path).read_text(encoding="utf-8-sig"))
+
+def require(test, reason):
+    if not test:
+        raise ValueError(reason)
+
+def digest(path):
+    with path.open('rb') as f:
+        return hashlib.file_digest(f, 'sha256').hexdigest()
+
+def inside(root, name):
+    path = Path(name)
+    require(not path.is_absolute() and '..' not in path.parts, "Use project-relative paths")
+    target = (root / path).resolve(strict=True)
+    require(target.is_relative_to(root) and target.is_file(), "Source outside project")
+    return target
+
+def ratio_values(points):
+    pairs = {"head / shoulders":("head","shoulders"), "waist / hips":("waist","hips"),
+             "shoulders / hips":("shoulders","hips"), "torso / legs":("torso","legs"),
+             "chin gap / head height":("chinGap","headHeight")}
+    out = {}
+    for name, (m,n) in pairs.items():
+        if m in points and n in points:
+            def length(key):
+                x,y,u,v = points[key]
+                return ((x-u)**2 + (y-v)**2)**0.5
+            require(length(m)>0 and length(n)>0, "Empty measurement")
+            out[name]=round(length(m)/length(n),3)
+    return out
+
+def routing(plan, root):
+    """Validate planned photo use separately from historical records."""
+    byid = {r['id']:r for r in plan['items']}
+    require(len(byid)==len(plan['items']), 'Duplicate ID')
+    holds = root / '.agents/skills/media-suite-character-likeness/references/revision-holds.json'
+    known = read(holds) if holds.is_file() else {}
+    used=set()
+    conflicts={
+        'close':{'headScale','build','height','legs','shoulders'},
+        'lean':{'headScale','height','shoulders','legs'},
+        'armsUp':{'shoulders','torso','build','chinGap'},
+        'kneeling':{'height','legs','stance','build'},
+        'seated':{'height','legs','stance','build'},
+        'heels':{'height','legs'}, 'crossed':{'legs','hips','height'},
+        'mirrorUnknown':{'marks','leftRight'}, 'hiddenJaw':{'chinGap','jaw'},
+        'tilt':{'headScale','height'},'covered':{'waist','hips','build'}
+    }
+    blocked=set(plan.get('exclude',[]))|set(known)
+    reserved=set()
+    for r in plan['items']:
+        if r['use'] in ('hold','history','check') or r.get('issue'):
+            blocked.add(r['sha256'])
+            if r.get('family'):
+                reserved.add(r['family'])
+    evidence=[]
+    for entry in plan['send']:
+        r=byid[entry['ref']]
+        require(r['subject']==plan['subject'] and r['use'] in ('input','target'), 'Ineligible input')
+        allowed={'identity','headScale','build','chinGap','height','legs','shoulders','stance','torso','hips','waist','marks','leftRight','jaw','garment','style'}
+        require(r.get('avoid') and r.get('role') and isinstance(entry['for'],list) and entry['for'] and
+                set(entry['for'])<=set(r['allows'])<=allowed, 'Role conflict for '+r['id'])
+        require(r.get('family') not in reserved,'Overlaps a reserved source family')
+        require(isinstance(r.get('risks'),list) and set(r['risks'])<=conflicts.keys(),'Review camera and pose risks')
+        for risk in r['risks']:
+            require(not set(entry['for']) & conflicts[risk], risk+' conflicts with intended use of '+r['id'])
+        original=digest(inside(root,r['file']))
+        require(original==r['sha256'] and original not in blocked, 'Source changed or blocked')
+        selected=entry.get('frame',r)
+        if 'frame' in entry:
+            rect=selected.get('box',[])
+            require(selected.get('source')==original and len(rect)==4 and all(type(n)==int for n in rect)
+                    and min(rect[:2])>=0 and min(rect[2:])>0 and selected.get('file')!=r['file'],'Missing crop origin')
+        actual=digest(inside(root,selected['file']))
+        require(actual==selected['sha256'] and actual not in blocked and actual not in used,'Invalid supplied file')
+        used.add(actual)
+        evidence.append(dict(id=r['id'],guide=entry['for'],avoid=r['avoid'],source=original,
+                             supplied=actual,file=selected['file']))
+    require(evidence,'Empty request')
+    if 'sent' in plan:
+        require(plan['sent']==[r['supplied'] for r in evidence], 'Recorded input order or bytes differ')
+    return evidence
+
+def sheet(plan, root):
+    require(plan['mode'] in ('figure','card'), 'Unknown review type')
+    holds = root / '.agents/skills/media-suite-character-likeness/references/revision-holds.json'
+    known = read(holds) if holds.is_file() else {}
+    exclusions = set(plan.get('exclude',[]))
+    items = plan['items']
+    ids = [x['id'] for x in items]
+    require(ids and len(set(ids))==len(items), 'IDs must be unique')
+    supplied, checks = set(), set()
+    for index,item in enumerate(items,1):
+        path=inside(root,item['file'])
+        require(path.suffix.lower() in ('.png','.webp','.jpg','.jpeg'), "Expected raster image")
+        h = digest(path)
+        require(h==item['sha256'], 'Changed source '+item['id'])
+        require(item.get('subject')==plan['subject'] and item['role'].strip(), 'Check owner and role')
+        require(item['use'] in ('input','check','target','review','history','hold'), 'Unknown role')
+        require(item['use']=='history' or h not in exclusions, 'Excluded reference')
+        issue=item.get('issue') or known.get(h)
+        if issue:
+            require(item['use'] in ('hold','history'), "Flagged source must be held for diagnosis")
+            item['issue']=issue
+        if item['use']=='input':
+            require(h not in supplied,'Repeated input')
+            supplied.add(h)
+        if item['use']=='check':
+            checks.add(h)
+        item['url']=path.as_uri()
+        item['ratios']=ratio_values(item.get('lines',{}))
+        print(f"\r[{'#'*(index*20//len(items)):<20}] {index}/{len(items)} sources",end='',file=sys.stderr,flush=True)
+    print(file=sys.stderr)
+    require(not supplied.intersection(checks), 'A review-only image was used as input')
+    pairs = plan.get('panels',[])
+    require(pairs and all(p['views'] for p in pairs), 'Missing comparison panels')
+    for panel in pairs:
+        for v in panel['views']:
+            require(v['ref'] in ids, 'Missing reference')
+            if 'crop' in v:
+                x,y,w,h = v['crop']
+                require(x>=0 and y>=0 and w>0 and h>0 and x+w<=1.000001 and y+h<=1.000001,'Invalid crop')
+    template=Path(__file__).with_name('sheet.html').read_text(encoding='utf-8')
+    return template.replace('/*REVIEW_DATA*/',json.dumps(plan,allow_nan=False).replace('<',r'\u003c'))
+
+def decisions(events):
+    groups=defaultdict(list)
+    for e in events:
+        groups[(e['subject'],e['job'],e['kind'])].append(e)
+    stats=[]
+    for (subject,job,kind),batch in groups.items():
+        visual = [e for e in batch if e['result']!='technical']
+        require(all(e['result'] in ('pending','approved','revise','technical') for e in batch),'Invalid result')
+        require(len(set(e['attempt'] for e in batch))==len(batch), 'Duplicate attempt')
+        require(not any(e['result']=='approved' for e in visual[:-1]),'Start a new job after approval')
+        first=visual[0] if visual else {}
+        total=lambda k:sum(e[k] for e in batch) if all(isinstance(e.get(k),int) and e[k]>=0 for e in batch) else None
+        stats.append(dict(subject=subject,job=job,kind=kind,first=first.get('result'),
+            first_checks=first.get('checks',{}),technical=len(batch)-len(visual),renders=total('renders'),
+            minutes=total('minutes'),local_fixes=total('fixes'),missed_defects=total('escaped'),
+            revisions_to_approval=len(visual)-1 if visual and visual[-1]['result']=='approved' else None,
+            retry_causes=Counter(e.get('cause','unknown') for e in visual if e['result']=='revise')))
+    return stats
+
+def cases(expected,observed):
+    def index(rows):
+        byid={r['id']:r for r in rows}
+        require(byid and len(byid)==len(rows),'Empty or duplicate case IDs')
+        return byid
+    want,got=index(expected),index(observed)
+    require(want.keys()==got.keys(), 'Case IDs differ')
+    errors=[]
+    for key,case in want.items():
+        actual=got[key]
+        require(case['kind'] in ('duplicate','set'),'Unknown evaluation type')
+        require(len(case['hashes'])>=2 and all(len(h)==64 and all(c in '0123456789abcdef' for c in h) for h in case['hashes']), 'Missing image hashes')
+        require(case['hashes']==actual['hashes'] and case['kind']==actual['kind'], 'Evidence changed for '+key)
+        require(actual['build'] and case['decision'] and type(actual['match'])==type(case['expected'])==bool,'Provide build, review and boolean results')
+        if case['expected']!=actual['match']:
+            errors.append(dict(id=key,kind=case['kind'],error='miss' if case['expected'] else 'false positive'))
+    return dict(checked=len(want), failures=errors)
+
+def release(paths, root=Path('.')):
+    membership=defaultdict(set)
+    for component in ('standalone','userscript','runtime'):
+        config=root/('release-'+component+'.json')
+        if not config.exists():
+            continue
+        cfg=read(config)
+        for path in [*cfg.get('parts',[]),*cfg.get('module_sources',{}).values(),
+                     *cfg.get('title_artwork',{}).values(),cfg.get('source'),cfg.get('edition_catalog'),cfg.get('base_catalog')]:
+            if isinstance(path,str):
+                membership[path].add(component)
+        membership[config.name].add(component)
+    components=set()
+    manual=[]
+    for name in paths:
+        if name in membership:
+            components.update(membership[name])
+        elif name.startswith('ui-src/') or name=='release-standalone.json':
+            components.add('standalone')
+            manual.append(name)
+        elif name.startswith('runtime-src/') or name=='release-runtime.json':
+            components.update(('runtime','workbench'))
+        elif name.startswith('duplicate-review/'):
+            components.add('workbench')
+        elif name.startswith(('tools/suite-review/','.agents/skills/','docs/')):
+            continue
+        else:
+            manual.append(name)
+    if 'runtime' in components:
+        components.add('workbench')
+    return dict(minimum_components=sorted(components),check_manually=manual,
+                note='Inspect actual release configs and shared inputs before publishing.')
+
+if __name__=='__main__':
+    ap=argparse.ArgumentParser()
+    sub=ap.add_subparsers(dest='job',required=True)
+    p=sub.add_parser('sheet')
+    p.add_argument('plan')
+    p.add_argument('out',type=Path)
+    sub.add_parser('route').add_argument('plan')
+    sub.add_parser('metrics').add_argument('events')
+    p=sub.add_parser('cases')
+    p.add_argument('expected')
+    p.add_argument('observed')
+    p=sub.add_parser('scope')
+    p.add_argument('base',nargs='?',default='HEAD')
+    a=ap.parse_args()
+    if a.job=='sheet':
+        result=sheet(read(a.plan),Path.cwd().resolve())
+        require(a.out.suffix.lower()=='.html' and a.out.resolve().is_relative_to(Path.cwd().resolve()),'Use a new private HTML path inside the project')
+        with a.out.open('x',encoding='utf-8') as f:
+            f.write(result)
+        print(a.out)
+    elif a.job=='route':
+        print(json.dumps(routing(read(a.plan),Path.cwd().resolve()),indent=2))
+    elif a.job=='metrics':
+        print(json.dumps(decisions(read(a.events)),indent=2))
+    elif a.job=='cases':
+        result=cases(read(a.expected),read(a.observed))
+        print(json.dumps(result,indent=2))
+        sys.exit(bool(result['failures']))
+    else:
+        def files(*args):
+            return subprocess.check_output(['git',*args]).decode().split('\0')
+        paths=files('diff','--name-only','--no-renames','-z',a.base,'--')+files('ls-files','-o','--exclude-standard','-z')
+        print(json.dumps(release(sorted(set(paths)-{''})),indent=2))

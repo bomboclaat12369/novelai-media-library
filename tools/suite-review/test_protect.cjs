@@ -1,0 +1,18 @@
+const {compare}=require('./protect.cjs');
+const assert=require('node:assert/strict');
+const base={w:3,h:3,file:'a',data:Buffer.alloc(36)};
+const result={...base,file:'b',data:Buffer.alloc(36)};
+const allow=[[1,0,1,3]],lock=[[1,1,1,1]];
+result.data[4]=1;
+assert.equal(compare(base,result,allow,lock).outside,0);
+result.data[19]=25;
+const stats=compare(base,result,allow,lock);
+assert.equal(stats.alpha,1);
+assert.equal(stats.outside,1);
+assert.deepEqual(stats.first,[1,1]);
+result.data[0]=1;
+assert.equal(compare(base,result,allow,lock).outside,2);
+assert.throws(()=>compare(base,result,[[0,0,3,3]],[]));
+assert.throws(()=>compare(base,result,[[0,0,4,1]],[]));
+assert.throws(()=>compare(base,{...result,w:2},allow,lock));
+console.log('Protected island, boundary, alpha, size and empty protection checks passed.');

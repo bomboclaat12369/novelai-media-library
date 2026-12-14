@@ -1,0 +1,4 @@
+interface:
+  display_name: "Media Suite Wardrobe"
+  short_description: "Review Library outfit references and scene descriptions"
+  default_prompt: "Use $media-suite-wardrobe to verify a batch of Library outfit descriptions against the photographs."

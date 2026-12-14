@@ -1,0 +1,59 @@
+import hashlib
+from pathlib import Path
+import tempfile
+import unittest
+import review
+
+class ReviewTests(unittest.TestCase):
+    def test_routing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            (root/'x').write_bytes(b'original')
+            h=hashlib.sha256(b'original').hexdigest()
+            r=dict(subject='t',id='a',file='x',sha256=h,role='eye contour',avoid='scale',
+                   risks=['lean'],allows=['identity','headScale'],use='input',family='one')
+            p=dict(subject='t',items=[r],send=[{'ref':'a','for':['identity']}],sent=[h])
+            self.assertEqual(review.routing(p,root)[0]['source'],h)
+            for variant in (dict(subject='other'),dict(use='check'),dict(use='hold'),dict(issue='bad'),dict(allows=['stance'])):
+                with self.assertRaises(ValueError):review.routing(dict(p,items=[dict(r,**variant)]),root)
+            for variant in (dict(exclude=[h]),dict(sent=['different']),dict(items=[r,dict(r,id='b',sha256='b'*64,use='check')]),
+                            dict(send=[{'ref':'a','for':['headScale']}])):
+                with self.assertRaises(ValueError):review.routing(dict(p,**variant),root)
+            (root/'x').write_bytes(b'changed')
+            with self.assertRaises(ValueError):review.routing(p,root)
+
+    def test_ratios(self):
+        self.assertEqual(review.ratio_values({'hips':[0,0,10,0],'waist':[0,0,4,0]}),{'waist / hips':.4})
+
+    def test_decisions(self):
+        row=dict(subject='t',job='one',kind='fit')
+        events=[dict(row,attempt=i,result=v) for i,v in enumerate(('technical','revise','pending'))]
+        pending=review.decisions(events)[0]
+        self.assertEqual(pending['first'],'revise')
+        self.assertIsNone(pending['minutes'])
+        self.assertIsNone(pending['revisions_to_approval'])
+        events[-1]['result']='approved'
+        self.assertEqual(review.decisions(events)[0]['revisions_to_approval'],1)
+        with self.assertRaises(ValueError):review.decisions(events+events)
+
+    def test_cases(self):
+        rows=[dict(id=str(i),kind=k,hashes=['a'*64,'b'*64],expected=bool(i),decision='fixture') for i,k in enumerate(('duplicate','set'))]
+        actual=[dict(r,build='sample',match=r['expected']) for r in rows]
+        self.assertFalse(review.cases(rows,actual)['failures'])
+        for r in actual:r['match']=not r['match']
+        self.assertEqual([e['error'] for e in review.cases(rows,actual)['failures']],['false positive','miss'])
+        with self.assertRaises(ValueError):review.cases(rows,actual[:1])
+        actual[1]['hashes']=['a'*64,'c'*64]
+        with self.assertRaises(ValueError):review.cases(rows,actual)
+
+    def test_scope(self):
+        self.assertEqual(review.release(['runtime-src/a.py'])['minimum_components'],['runtime','workbench'])
+        self.assertEqual(review.release(['tools/suite-review/x'])['minimum_components'],[])
+        self.assertTrue(review.release(['unknown'])['check_manually'])
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            for app in ('userscript','standalone'):
+                (root/('release-'+app+'.json')).write_text('{"module_sources":{"file":"ui-src/both.js"}}')
+            self.assertEqual(review.release(['ui-src/both.js'],root)['minimum_components'],['standalone','userscript'])
+
+if __name__=='__main__':unittest.main()

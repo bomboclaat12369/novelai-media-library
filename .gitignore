@@ -3,3 +3,4 @@ __pycache__/
 tools/node_modules/
 .release-output/
 novelai-story/private/
+/.suite-private/

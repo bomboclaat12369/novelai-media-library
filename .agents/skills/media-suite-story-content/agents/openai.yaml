@@ -1,0 +1,4 @@
+interface:
+  display_name: "Media Suite Story Content"
+  short_description: "Trace approved story passages into optional game content"
+  default_prompt: "Use $media-suite-story-content to check the source and unlock rules for an optional story reward."

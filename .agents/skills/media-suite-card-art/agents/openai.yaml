@@ -1,0 +1,4 @@
+interface:
+  display_name: "Media Suite Card Art"
+  short_description: "Review card revisions and retain approved layers"
+  default_prompt: "Use $media-suite-card-art to review a revised card against its approved components."

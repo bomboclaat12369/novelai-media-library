@@ -1,0 +1,4 @@
+interface:
+  display_name: "Media Suite Character Likeness"
+  short_description: "Select photo references and preserve 2D character likeness"
+  default_prompt: "Use $media-suite-character-likeness to review this character's photos and recommend the strongest references for a new 2D portrait."
