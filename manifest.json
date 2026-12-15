@@ -128,7 +128,7 @@
     "https://raw.githubusercontent.com/bomboclaat12369/novelai-media-library/main/payload/runtime-2.7.102.part81.b64"
   ],
   "userscript_sha256": "318183793d803aa860ba5de97633ab3577fda07bc7194bc9dd83e09174a87208",
-  "standalone_url": "https://raw.githubusercontent.com/bomboclaat12369/novelai-media-library/main/payload/standalone-2.9.71.html",
-  "standalone_sha256": "da78e157468afcab43883ecd4584d4f19071a3c9bce143ce31d965340dd8590a",
-  "standalone_version": "2.9.71"
+  "standalone_url": "https://raw.githubusercontent.com/bomboclaat12369/novelai-media-library/main/payload/standalone-2.9.72.html",
+  "standalone_sha256": "8b4eafeddb07a80e2e2f9e64399bf6112cdb0ed1d387382104381eb2a04f7c3e",
+  "standalone_version": "2.9.72"
 }
