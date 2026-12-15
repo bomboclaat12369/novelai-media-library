@@ -305,12 +305,14 @@
     });
     const count=element('span','glIndex'),fav=action('Star','Favorite','favBtn');
     fav.classList.add('glFavorite');
-    const quality=element('span','glQuality');
+    const quality=element('span','glQuality'),details=element('div','glDetails');
+    const memberships=element('div','glViewerSets');
+    details.append(memberships,quality);
     const edit=action('Pencil','Edit','editBtn');
     const full=action('Maximize','Fullscreen','fullBtn');
     const zoom=glyph('ZoomIn','Zoom · '+label,()=>{
       selectSlot(i);
-      stage.classList.toggle('glZoom');zoom.setAttribute('aria-pressed',String(stage.classList.contains('glZoom')));
+      photoZoom.toggle();
     });
     const more=glyph('Ellipsis','Viewer options · '+label,()=>{
       selectSlot(i);
@@ -320,14 +322,30 @@
       overflow.showPopover();
     });
     more.setAttribute('aria-controls',overflow.id);
-    stage.addEventListener('pointermove',e=>{
-      if(!stage.classList.contains('glZoom'))return;
-      const pos=stage.getBoundingClientRect();
-      stage.style.setProperty('--gl-origin',((e.clientX-pos.left)/pos.width*100)+'% '+((e.clientY-pos.top)/pos.height*100)+'%');
-    });
-    rail.append(slot,action('ChevronLeft','Previous','prevBtn'),count,action('ChevronRight','Next','nextBtn'),quality,fav,edit,zoom,full,more);
+    const photoZoom=root.naiBindPhotoZoom(stage,zoom);
+    zoom.title='Scroll to zoom · Drag to pan · Click to toggle 2× or fit';
+    rail.append(slot,action('ChevronLeft','Previous','prevBtn'),count,action('ChevronRight','Next','nextBtn'),details,fav,edit,zoom,full,more);
     rails.append(rail);
-    slots.push({slot,count,quality,fav,edit,zoom,full,stage});
+    slots.push({slot,count,quality,fav,edit,zoom,full,memberships});
+  }
+  function paintMemberships(slot,item,index){
+    const groups=item ? root.naiPhotoSets(item.id,library()) : [];
+    const key=JSON.stringify([item?.id,...groups.map(g=>[g.id,g.name])]);
+    if(slot.membershipKey===key)return;
+    slot.membershipKey=key;
+    slot.memberships.replaceChildren();
+    for(const group of groups){
+      const label=group.name||'Untitled';
+      const link=button('Open Set · '+label,()=>{
+        if(root.naiSlotMediaIds()[index]!==item.id)return;
+        selectSlot(index);
+        root.naiOpenViewerSet(group.id,item.id);
+      },'glViewerSet');
+      link.dataset.groupId=group.id;
+      link.innerHTML=root.naiIconSvg('link');
+      link.append(element('span','',label));
+      slot.memberships.append(link);
+    }
   }
   function paintQuality(slot,item){
     const box=slot.quality;
@@ -363,13 +381,13 @@
     badges=[];
     slots.forEach((s,i)=>{
       const mid=ids[i],item=mid&&root.naiFindMedia(mid);
-      if(s.mid!==mid){s.stage.classList.remove('glZoom');s.stage.style.removeProperty('--gl-origin');s.zoom.setAttribute('aria-pressed','false');s.mid=mid}
       const active=host.dataset.activeSlot===String(i);
       s.slot.setAttribute('aria-pressed',String(active));
       const pos=current?current.indexOf(mid):root.naiVirtualGrid.mediaIndex?.(mid)??-1;
       const total=current?.length??root.naiVirtualGrid.mediaCount;
       s.count.textContent=active?id('counter').textContent:((pos<0?'—':pos+1)+' / '+(total??'—'));
       paintQuality(s,(dual||i===0)?item:null);
+      paintMemberships(s,(dual||i===0)?item:null,i);
       s.fav.setAttribute('aria-pressed',String(!!item?.favorite));
       s.fav.disabled=s.edit.disabled=s.full.disabled=!item;
       s.zoom.disabled=!item||item.media_type==='video';
@@ -406,7 +424,6 @@
     .app .left #stages .stage {border:0!important;box-shadow:none!important;background:#0e0d0c;overflow:hidden}
     .app .left #stages .stage::after,.app .naiStandaloneFullscreen{display:none!important}
     .app #stages #stage1 {border-right:1px solid #161310!important}
-    .app #stages .glZoom img {transform:scale(2)!important;transform-origin:var(--gl-origin,center)!important;cursor:zoom-out}
     .glRails {display:flex;flex:0 0 36px;background:var(--canvas);border-top:1px solid #342f29}
     .glRail {min-width:0;display:flex;align-items:center;flex:1;gap:clamp(1px,1vw - 11px,10px);padding:0 6px;overflow-x:auto;scrollbar-width:none;container-type:inline-size}
     .glRail+.glRail {border-left:1px solid var(--line)}
@@ -415,7 +432,21 @@
       display:inline-flex;align-items:center;justify-content:center;gap:6px;white-space:nowrap;background:transparent;border:0;
       color:var(--ink);padding:5px 7px;height:31px;font:500 14px var(--type);border-radius:6px;flex:none}
     .app .glRail button {min-width:30px;padding:4px}
-    .glQuality {display:flex;align-items:center;justify-content:center;flex:1;white-space:nowrap;
+    .glDetails {display:flex;min-width:0;flex:1;align-items:center;justify-content:center;gap:14px}
+    .glViewerSets {display:flex;align-items:center;min-width:0;gap:4px}
+    .glViewerSets:empty {display:none}
+    .app .panel .glRail button.glViewerSet {display:inline-flex;flex:0 1 auto;min-width:0;width:auto;max-width:100%;height:26px;color:var(--gold);font:600 13px var(--type);gap:5px;padding:0 4px}
+    .glViewerSet svg {flex:none;width:14px;height:14px}
+    .glViewerSet span {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .glViewerSet:hover span {text-decoration:underline}
+    @container(max-width:750px){
+      .glDetails:has(.glViewerSet) {flex-direction:column;gap:0}
+      .glViewerSets {max-width:100%}
+      .app .panel .glRail button.glViewerSet {height:18px;font-size:12px}
+      .glDetails:has(.glViewerSet) .glQuality {flex-direction:row;font-size:11px}
+    }
+    @container(max-width:565px){.glDetails:has(.glViewerSet) .glMP {display:none}}
+    .glQuality {display:flex;align-items:center;justify-content:center;white-space:nowrap;
       color:var(--muted);font:12px/1.2 var(--type);font-variant-numeric:tabular-nums}
     .glQuality .glPixels {color:var(--ink)}
     .glQuality span+span::before {content:'·';padding:0 7px;color:var(--muted)}
@@ -439,7 +470,10 @@
     .app #glViewerOptions #naiCompactFooter {height:auto;min-height:0;overflow:visible;padding:0;gap:6px}
     .app #glViewerOptions #naiCompactFooter :is(.naiStandaloneMetadata,.viewerNav,#naiMemberships,#selectedBadges) {height:auto;flex-wrap:wrap;overflow:visible;flex-basis:auto}
     .app #glViewerOptions #naiCompactFooter :is(#qualityInfo,#selectedName,#naiMemberships,#selectedBadges){max-width:100%;white-space:normal;flex-basis:100%;padding:3px 6px;overflow-wrap:anywhere}
-    .app #glViewerOptions button[data-caption]::after {content:attr(data-caption);font:13px var(--type);margin-left:6px}
+    .app #glViewerOptions #naiCompactFooter .viewerNav button[data-caption]:not(.hidden):not([hidden]) {
+      display:inline-flex!important;align-items:center;justify-content:center;gap:7px;line-height:1;white-space:nowrap;
+      height:34px!important;flex:1 1 96px!important;padding:0 10px!important}
+    .app #glViewerOptions button[data-caption]::after {content:attr(data-caption);font:13px var(--type)}
     .app #glViewerOptions button.icon {width:auto!important;flex:auto!important;min-width:32px;height:32px}
     .app .right .panel-head {padding:9px 12px 7px;background:none;border-bottom:0}
     .app .right .panel-head .row {gap:5px;flex-wrap:nowrap}

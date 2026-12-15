@@ -1,11 +1,6 @@
 {
   "schema": 1,
-  "id": "library-discard-review-2.9.71-2.0.141",
-  "components": [
-    "standalone",
-    "runtime",
-    "workbench"
-  ],
-  "publish": true,
-  "workbench_notes": "Find photos from checked Library Set deletions in Discarded. Retired Sets with a later review flag stay out of imports when all members were discarded. Keep new draft additions and restore prior memberships on Library Undo."
+  "id": "library-viewer-zoom-2.9.72",
+  "components": ["standalone"],
+  "publish": true
 }

@@ -63,12 +63,13 @@
     "ui-src/set-viewer-preview.js",
     "ui-src/library-visuals.js",
     "ui-src/library-theme.js",
+    "ui-src/viewer-zoom.js",
     "ui-src/library-gold.js",
     "ui-src/library-wardrobe.js",
     "payload/userscript-2.8.3.transport-end.txt"
   ],
-  "release_build": 225,
-  "version": "2.9.71",
+  "release_build": 226,
+  "version": "2.9.72",
   "title_artwork": {
     "team_captain": "assets/cards/captain-royal-ink.webp",
     "former_number_one": "assets/cards/former-number-one-legacy-gold.webp"

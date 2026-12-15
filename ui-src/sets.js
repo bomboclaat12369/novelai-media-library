@@ -1688,7 +1688,17 @@
   root.naiOpenGroupId = () => openSetId;
   root.naiSetBrowserActive = () => setsView && !openSetId;
   root.naiSetArranging = () => arranging || selectingSets;
-  async function openSet(setId, continuing = false) {
+  root.naiOpenViewerSet = (setId, photoId) => {
+    const group = root.naiFindSet(setId, root.naiGetLibrary());
+    if (!group?.media_ids.includes(photoId)) return;
+    if (charSelect.value !== group.character_id) {
+      if (![...charSelect.options].some(o=>o.value===group.character_id)) return;
+      charSelect.value = group.character_id;
+      charSelect.dispatchEvent(new Event('change',{bubbles:true}));
+    }
+    return openSet(setId, !!openSetId && openSetId!==RECENT_SET_ID, photoId);
+  };
+  async function openSet(setId, continuing = false, viewerPhoto = null) {
     const characterId = charSelect.value;
     if (!library?.revision || !setById(setId)) {
       try { await refreshLibrary(); } catch (err) { alert(err.message); return; }
@@ -1718,7 +1728,11 @@
     if (setId === RECENT_SET_ID) return;
     const ids = availableSetIds(set);
     const cover = ids.includes(set.cover_media_id) ? set.cover_media_id : ids[0];
-    if (cover) {
+    if (viewerPhoto && ids.includes(viewerPhoto)) {
+      // Following a viewer link should leave both originals and their zoom intact.
+      root.naiVirtualGrid.restoreScroll(0,root.naiVirtualGrid.mediaIndex(viewerPhoto));
+      updateSetCounter();
+    } else if (cover) {
       const previous = uiState().activeSlot === 1 ? 1 : 0;
       const temporary = root.naiGetSplitView?.() && previous !== 1;
       if (temporary) root.naiSetActiveSlot(1);
