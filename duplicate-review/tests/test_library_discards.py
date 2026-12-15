@@ -1,4 +1,5 @@
 from pathlib import Path
+import json
 import sys
 import tempfile
 import unittest
@@ -44,6 +45,24 @@ class LibraryDiscardTests(unittest.TestCase):
         self.store.undo_last(self.store.data['undo_history'][-1]['id'])
         self.assertEqual(org.summary()['discarded_count'],1)
         self.assertEqual(org.discarded,{self.ids[0]})
+
+    def test_review_only_change_does_not_resurrect_the_retired_set(self):
+        org=self.org
+        draft=dict(id='held',name='Example',members=self.ids[:3],library_id=self.group['id'],
+                   under_review=True,updated=2,applied_at=1)
+        def save():
+            with org.db() as db:
+                db.execute('INSERT OR REPLACE INTO sets VALUES (?,?,?)',(org.scope,'held',json.dumps(draft)))
+        save()
+        self.delete()
+        org.summary()
+        self.assertNotIn('held',org.sets())
+        draft['members'].append(self.ids[3])
+        save()
+        self.assertEqual(org.sets()['held']['members'],[self.ids[3]])
+        self.store.undo_last(self.store.data['undo_history'][-1]['id'])
+        org.summary()
+        self.assertEqual(org.sets()['held']['members'],self.ids[:4])
 
     def test_legacy_recovery_and_expired_undo(self):
         self.delete()

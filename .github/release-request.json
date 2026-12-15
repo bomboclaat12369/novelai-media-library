@@ -1,11 +1,9 @@
 {
   "schema": 1,
-  "id": "library-set-discard-2.9.71",
+  "id": "workbench-retired-review-discard-2.0.141",
   "components": [
-    "standalone",
-    "runtime",
     "workbench"
   ],
   "publish": true,
-  "workbench_notes": "Checked Set deletions in the Library now send eligible photos to Workbench Discarded. Open or refresh the linked collection to restore photos, including retained Library-only originals. Library Undo leaves earlier Discard decisions intact."
+  "workbench_notes": "Find photos from checked Library Set deletions in Discarded. Retired Sets with a later review flag stay out of imports when all members were discarded. Keep new draft additions and restore prior memberships on Library Undo."
 }

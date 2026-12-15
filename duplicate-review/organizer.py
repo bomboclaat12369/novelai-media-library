@@ -133,7 +133,7 @@ class Organizer:
         self.likely_reviews.clear()
         self.download_review_index = None
         self.bound=key;self.catalog=dict(cat);self.posts={};self.order_cache={}
-        self.discard_fallbacks={};self.retired_discards=set()
+        self.discard_fallbacks={};self.retired_discards={}
         self.recovered_refs=set()
         self.library_relinks=library_relinks
         download_posts.current_library_paths(self.catalog,self.engine,intake.parent,library_relinks)
@@ -305,11 +305,15 @@ class Organizer:
                 members=(aliases.get(i,i) for i in result.get(sid,{}).get('members',[])+g['members'])
                 g['members']=list(dict.fromkeys(i for i in members if i not in removed))
                 g['saved']=True;result[sid]=g
-        # Hide only retired snapshots. Keep any later or partial draft edits accessible.
+        # A review flag may postdate Apply. An exact retired membership still
+        # belongs to the deleted Set. Preserve the stored draft for Library Undo.
         for key,g in list(result.items()):
-            if g.get('library_id') in getattr(self,'retired_discards',()) and (
-                    not g.get('saved') or (g.get('applied_at') and not g.get('applied_partial')
-                    and not g.get('purgatory_edited') and (g.get('updated') or 0)<=g['applied_at'])):
+            retired=getattr(self,'retired_discards',{}).get(g.get('library_id'))
+            if retired is None:continue
+            members={self.catalog.get(i,{}).get('sha',i) for i in g['members']}
+            complete=g.get('applied_at') and not g.get('applied_partial') and not g.get('purgatory_edited')
+            exact=members and members==retired and not g.get('removed_members')
+            if not g.get('saved') or (complete and (exact or (g.get('updated') or 0)<=g['applied_at'])):
                 del result[key]
         for g in result.values():g['colors']=set_name_colors(g['name'],g.get('colors',[]))
         if not include_discarded:

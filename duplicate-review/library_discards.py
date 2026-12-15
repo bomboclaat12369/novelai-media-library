@@ -87,7 +87,7 @@ def sync(org,owner,catalog):
             org.catalog[ident]=prior
     org.discard_fallbacks={}
     feed=catalog['workbench_discards']
-    org.retired_discards={group['source'] for group in feed.values()}
+    org.retired_discards={group['source']:{m['sha256'] for m in group['photos']} for group in feed.values()}
     if feed:
         media=Path(catalog['root'])/'media'
         by_sha={row.get('sha'):key for key,row in org.catalog.items()}
