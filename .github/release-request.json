@@ -1,7 +1,9 @@
 {
   "schema": 1,
-  "id": "workbench-retired-review-discard-2.0.141",
+  "id": "library-discard-review-2.9.71-2.0.141",
   "components": [
+    "standalone",
+    "runtime",
     "workbench"
   ],
   "publish": true,

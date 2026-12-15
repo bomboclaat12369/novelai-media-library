@@ -388,21 +388,37 @@ test('canonical crop editor stores draft crop without importing and commits it o
 });
 
 test('update indicator distinguishes active and ready versions and blocks reload during review', async () => {
-  const f = await fixture();
+  let holdRefresh=false,resume;
+  const f = await fixture({configure(w){
+    const send=w.GM_xmlhttpRequest;
+    w.GM_xmlhttpRequest=options=>{
+      if(holdRefresh && new URL(options.url).pathname==='/api/standalone/check'){
+        holdRefresh=false;
+        resume=()=>send(options);
+        return {abort(){}};
+      }
+      return send(options);
+    };
+  }});
   try {
     const status=f.root.getElementById('naiUpdateStatus');
     assert.match(status.textContent,new RegExp(`v${config.version} active`));
     assert.equal(status.querySelector('button').hidden,true);
     f.setUpdate('9.9.9');status.querySelectorAll('button')[1].click();
-    await delay(20);
+    await waitFor(()=>!status.querySelectorAll('button')[1].disabled,f.errors);
     assert.match(status.textContent,/v9.9.9 available/);
     assert.equal(status.querySelector('button').hidden,false);
     assert.equal(status.querySelector('button').disabled,false);
     await f.open([1]);
     assert.equal(status.querySelector('button').disabled,true);
+    holdRefresh=true;
     f.root.getElementById('naiReviewClose270').click();
-    // Closing waits for the queue state to persist. Observe that boundary before checking the update control.
+    // Closing persists the queue, then refreshLibrary triggers another update check.
     await waitFor(()=>!f.root.getElementById('naiReviewClose270'),f.errors);
+    await waitFor(()=>!!resume,f.errors);
+    assert.equal(status.querySelector('button').disabled,true);
+    resume();
+    await waitFor(()=>!status.querySelectorAll('button')[1].disabled,f.errors);
     assert.equal(status.querySelector('button').disabled,false);
     assert.deepEqual(f.errors,[]);
   } finally { f.dom.window.close(); }
