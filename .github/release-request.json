@@ -1,11 +1,11 @@
 {
   "schema": 1,
-  "id": "library-wardrobe-2.9.70",
+  "id": "library-set-discard-2.9.71",
   "components": [
     "standalone",
     "runtime",
     "workbench"
   ],
   "publish": true,
-  "workbench_notes": "Includes the updated Library companion with local Wardrobe support. No Workbench workflow changes."
+  "workbench_notes": "Checked Set deletions in the Library now send eligible photos to Workbench Discarded. Open or refresh the linked collection to restore photos, including retained Library-only originals. Library Undo leaves earlier Discard decisions intact."
 }

@@ -43,6 +43,7 @@ ORGANIZER = {
     'posts': (['scope','id'], ['scope','id','status'], 'decision.post'),
     'rejected': (['scope','context','id'], ['scope','context','id'], 'decision.rejected'),
     'discarded': (['hash'], ['hash','batch','data'], 'decision.discarded'),
+    'library_discards': (['store','owner','event','hash'], ['store','owner','event','hash','data'], 'decision.library_discard'),
     'parked': (['scope','post','hash'], ['scope','post','hash'], 'decision.deferred'),
     'video_references': (['scope','sha'], ['scope','sha','data'], 'analysis.video_frame'),
     'category_catalog': (['scope'], ['scope','data'], 'organizer.categories'),

@@ -3598,7 +3598,8 @@ class LibraryStore:
         recovered_order = self._recover_organizer_order()
         matching_deps=self.root/'.outfit-search'/('python-'+str(sys.version_info.major)+'.'+str(sys.version_info.minor))
         if matching_deps.is_dir() and str(matching_deps) not in sys.path:sys.path.insert(0,str(matching_deps))
-        if self._refresh_set_metadata() or recovered_order:
+        recovered_discards = self._recover_set_discards()
+        if self._refresh_set_metadata() or recovered_order or recovered_discards:
             self.save()
         self._upload_lock = threading.RLock()
         self._uploads: dict[str, dict[str, Any]] = {}
@@ -3855,7 +3856,7 @@ class LibraryStore:
                         events.append(self._tracking_event('relationship.replacement', ident,
                             {'before_sha256': old.get('sha256'), 'after_sha256': new.get('sha256'),
                              'relationship': 'replacement', 'same_photo_verified': False, **context}))
-        for table in ('duplicate_replacements','duplicate_cleanups','organizer_links','organizer_review_links','retired_sets','_wardrobe'):
+        for table in ('duplicate_replacements','duplicate_cleanups','organizer_links','organizer_review_links','retired_sets','_wardrobe','workbench_discards'):
             before=self._saved_data.get(table,{})
             after=self.data.get(table,{})
             for key in before.keys() | after.keys():
@@ -4233,8 +4234,38 @@ class LibraryStore:
                 for e in reversed(entries)
             ]}
 
+    def _recover_set_discards(self):
+        """Only a committed, still retired Set and an explicit removed-photo list prove intent."""
+        changed = False
+        for entry in self.data.get('undo_history', []):
+            if entry.get('kind') != 'set_operation' or entry.get('kept') or not entry.get('removed_photos'):
+                continue
+            if entry.get('id') in self.data.get('workbench_discards', {}):
+                continue
+            removed = entry['removed']
+            retired = self.data.get('retired_sets', {}).get(removed['id'])
+            if retired != {'owner':removed['character_id'], 'successor':None} or self.set_item(removed['id']):
+                continue
+            self._retain_set_discards(entry)
+            changed = True
+        return changed
+
+    def _retain_set_discards(self, entry):
+        group = entry['removed']
+        photos = [{k:m[k] for k in ('id','stored_rel','sha256','original_name') if k in m}
+                  for record in entry['removed_photos'] for m in [record['media']]
+                  if m['character_id']==group['character_id'] and m['id'] in group['media_ids']
+                  and m.get('media_type')=='image']
+        self.data.setdefault('workbench_discards', {})[entry['id']] = dict(
+            owner=group['character_id'], source=group['id'], at=entry['recorded_at'], photos=photos)
+
+    @staticmethod
+    def _discard_media(data):
+        return [m for group in data.get('workbench_discards', {}).values() for m in group['photos']]
+
     def _protected_media_files(self) -> set:
         protected = {m.get(k) for m in self.data["media"] + self.data.get("rapid_queue", []) for k in ("stored_rel", "thumb_rel")}
+        protected.update(m['stored_rel'] for m in self._discard_media(self.data))
         for entry in self.data.get("undo_history", []):
             if entry['kind']=='set_operation':
                 for record in entry.get('removed_photos',[]):
@@ -4277,6 +4308,8 @@ class LibraryStore:
     def _save_undo(self, entry: dict[str, Any]) -> None:
         previous = self.data.get("undo_history", [])
         entry.update(id=uuid.uuid4().hex, recorded_at=now_iso())
+        if entry['kind']=='set_operation' and entry.get('removed_photos'):
+            self._retain_set_discards(entry)
         combined = previous + [entry]
         self.data["undo_history"] = combined[-20:]
         try:
@@ -4607,12 +4640,19 @@ class LibraryStore:
             result={'removed':source['name'],'kept':target['name'] if target else None,
                     'members':len(members),'main':sum(self._in_main(m) and m.get('media_type')=='image' for m in photos),
                     'cards':recipes,'eligible':[m['id'] for m in eligible],'delete_photos':delete_photos,
+                    'workbench_discard':True,
                     'votes':{g['id']:ratings.get(g['id'],{}).get('played',0) for g in groups}}
             token=hashlib.sha256(json.dumps([action,groups,result,self.revision],sort_keys=True).encode()).hexdigest()
             if 'token' not in body:
                 return dict(result,token=token)
             if body['token']!=token:
                 raise ValueError('This preview is out of date. Check both Sets again before saving.')
+            if delete_photos:
+                for m in eligible:
+                    path = (self.root / m['stored_rel']).resolve()
+                    if (not path.is_relative_to(self.media_dir.resolve()) or not path.is_file()
+                            or self._hash_file(path) != m.get('sha256')):
+                        raise ValueError('A photo could not be verified for Workbench Discard. The Set is unchanged.')
             entry=dict(kind='set_operation',media_id=members[0] if members else '',label='Merge Sets' if target else 'Delete Set',
                        filename=source['name'],removed=copy.deepcopy(source),index=self.data['sets'].index(source),
                        kept=copy.deepcopy(target))
@@ -4665,6 +4705,7 @@ class LibraryStore:
         self._media_lookup=None
         self.data['sets'].insert(entry['index'],copy.deepcopy(source))
         self.data.get('retired_sets',{}).pop(source['id'],None)
+        self.data.get('workbench_discards',{}).pop(entry['id'],None)
         self.data['undo_history']=history[:-1]
         self.save()
 
@@ -5546,7 +5587,7 @@ class LibraryStore:
             try:
                 with zipfile.ZipFile(temp,'w',zipfile.ZIP_DEFLATED) as archive:
                     for name,content in files.items():archive.writestr(name,content)
-                    for item in self.data['media']+self.data.get('rapid_queue',[]):
+                    for item in self.data['media']+self.data.get('rapid_queue',[])+self._discard_media(self.data):
                             # A selected matching frame is application state,
                             # so metadata-only checkpoints include it too.
                             refs=[(item.get('video_match_frame') or {}).get('stored_rel')]
@@ -5614,7 +5655,7 @@ class LibraryStore:
         with self.lock:
             path,manifest,files,library=self._read_checkpoint(body.get('id'))
             missing=[]
-            for item in library['media']+library.get('rapid_queue',[]):
+            for item in library['media']+library.get('rapid_queue',[])+self._discard_media(library):
                 rel=item.get('stored_rel','');target=(self.root/rel).resolve()
                 if not target.is_relative_to(self.media_dir.resolve()):missing.append(rel);continue
                 if not target.is_file() and rel not in manifest['files']:missing.append(rel)
@@ -5657,6 +5698,7 @@ class LibraryStore:
                 library.setdefault('_set_recency_restore_event',restored_events[-1]['id'] if restored_events else '')
                 library['_tracking_store']=self.data['_tracking_store']
                 self.data=library
+                self._recover_set_discards()
                 self._refresh_set_metadata()
                 library['_tracking_pending']=self._tracking_changes()
                 library['_tracking_batch']=uuid.uuid4().hex
@@ -6167,7 +6209,7 @@ class LibraryStore:
         private = {'sets', 'undo_history', 'duplicate_replacements', 'duplicate_cleanups', 'rapid_queue',
                    'rapid_states', 'review_sets', 'organizer_review_links', '_tracking_store',
                    '_tracking_pending', '_tracking_batch', '_set_recency_restore_event',
-                   '_wardrobe', '_wardrobe_initialized'}
+                   '_wardrobe', '_wardrobe_initialized', 'workbench_discards'}
         return {**{k:v for k,v in self.data.items() if k not in private},
                 'sets':[self._public_set(g) for g in self.data.get('sets', [])], 'revision':self.revision}
 
@@ -6216,7 +6258,14 @@ class LibraryStore:
                          for g in self.data.get('sets',[]) if character_id and g.get('character_id') == character_id}
             return {"library_id": library_id, "stable_library_id":self.data["_tracking_store"], "root": str(self.root.resolve()), "revision": self.revision,
                     "characters": [{"id": c["id"], "name": c["name"]} for c in self.data["characters"]],
-                    "coverage_version": 2, "library_cleanup": True, "files": files, "set_dates": set_dates}
+                    "coverage_version": 2, "library_cleanup": True, "files": files, "set_dates": set_dates,
+                    "workbench_discards": self._discard_catalog(character_id)}
+
+    def _discard_catalog(self, owner):
+        # Do not expose these as duplicate candidates. A later import takes precedence.
+        live = {m.get('sha256') for m in self.data['media'] + self.data.get('rapid_queue', [])}
+        return {ident:dict(group, photos=[m.copy() for m in group['photos'] if m['sha256'] not in live])
+                for ident,group in self.data.get('workbench_discards', {}).items() if group['owner']==owner}
 
     def duplicate_cleanup_status(self, operation: str, library_id: str) -> dict[str, Any]:
         with self.lock:

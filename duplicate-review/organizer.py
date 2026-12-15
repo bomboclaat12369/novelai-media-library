@@ -13,6 +13,7 @@ import tracking
 import video_matches
 import video_outfits
 import download_posts
+import library_discards
 import organizer_auto_sets
 from likely_shoots import appearance_scores
 import organizer_finish_shoot
@@ -96,6 +97,7 @@ class Organizer:
                 CREATE TABLE IF NOT EXISTS parked(scope TEXT,post TEXT,hash TEXT,PRIMARY KEY(scope,post,hash));''')
             db.execute('CREATE TABLE IF NOT EXISTS video_references(scope TEXT,sha TEXT,data TEXT,PRIMARY KEY(scope,sha))')
             db.execute('CREATE TABLE IF NOT EXISTS individual_imports(scope TEXT,sha TEXT,data TEXT,PRIMARY KEY(scope,sha))')
+            library_discards.ensure_schema(db)
             tracking.journal().install(db,tracking.ORGANIZER)
             # Upgrade every saved collection's tags without touching membership,
             # timestamps, inventory, matching results, selections or progress.
@@ -131,6 +133,7 @@ class Organizer:
         self.likely_reviews.clear()
         self.download_review_index = None
         self.bound=key;self.catalog=dict(cat);self.posts={};self.order_cache={}
+        self.discard_fallbacks={};self.retired_discards=set()
         self.recovered_refs=set()
         self.library_relinks=library_relinks
         download_posts.current_library_paths(self.catalog,self.engine,intake.parent,library_relinks)
@@ -302,6 +305,12 @@ class Organizer:
                 members=(aliases.get(i,i) for i in result.get(sid,{}).get('members',[])+g['members'])
                 g['members']=list(dict.fromkeys(i for i in members if i not in removed))
                 g['saved']=True;result[sid]=g
+        # Hide only retired snapshots. Keep any later or partial draft edits accessible.
+        for key,g in list(result.items()):
+            if g.get('library_id') in getattr(self,'retired_discards',()) and (
+                    not g.get('saved') or (g.get('applied_at') and not g.get('applied_partial')
+                    and not g.get('purgatory_edited') and (g.get('updated') or 0)<=g['applied_at'])):
+                del result[key]
         for g in result.values():g['colors']=set_name_colors(g['name'],g.get('colors',[]))
         if not include_discarded:
             for g in result.values():
@@ -738,6 +747,8 @@ class Organizer:
                     self.bind(library_relinks=links)
                     self.library_placement=result
                 self.recover_library_jpegs(owner,catalog)
+            if recover and (expected or self.category_catalog().get('character_id')==owner):
+                library_discards.sync(self,owner,catalog)
             name_version=(owner,catalog.get('library_id'),catalog.get('revision'))
             if prior.get('reserved_name_version')==name_version and name_version[2] is not None:
                 result.update(reserved_set_names=prior['reserved_set_names'],reserved_name_version=name_version)

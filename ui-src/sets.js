@@ -1265,10 +1265,12 @@
           line('p','The Set leaves the Library and the Set leaderboard. Main photos, videos and photos held elsewhere stay where they are.',summary);
           if(data.cards.length)line('p','This also removes the saved card definitions: '+data.cards.join(', ')+'.',summary);
           choice.hidden=!data.eligible.length;
+          del.disabled=!data.workbench_discard;
           const quantity=data.eligible.length+' Set-only photo'+(data.eligible.length===1?'':'s');
-          delLabel.textContent='Also delete '+quantity+' from the Library';
+          delLabel.textContent=data.workbench_discard?'Move '+quantity+' to Workbench Discard':'Update the Library companion to use Workbench Discard';
+          if(del.checked&&!data.workbench_discard)throw Error('Reopen this preview with the updated Library companion.');
           if(del.checked){
-            line('p','These photos will be removed. Undo retains the originals for the last 20 supported actions.',details);
+            line('p','These photos leave the Library. Open or refresh the linked collection in Workbench to see them in Discarded. Restore them there even after Library Undo expires.',details);
             const list=line('div','',details);list.className='naiRemovalPreview';
             const observer=new IntersectionObserver(entries=>{
               for(const entry of entries)if(entry.isIntersecting){
@@ -1281,7 +1283,7 @@
               img.alt='';img.loading='lazy';img.dataset.mid=id;
               line('span',photo?.original_name||id,card);observer.observe(img);
             }
-            d.save.textContent='Delete Set and '+quantity;
+            d.save.textContent='Delete Set and discard '+quantity;
           }else{
             line('p','Keep all files. Unassigned photos stay outside Main and can be found in their categories or Unfiled.',details);
             d.save.textContent='Delete Set only';
@@ -1295,7 +1297,17 @@
     d.save.onclick=()=>d.run(async()=>{
       if(!confirmed)throw Error('Review this action first.');
       const body=confirmed;confirmed=null;
+      const started=Date.now(),activity=document.createElement('div');
+      let timer;
+      if(body.delete_photos){
+        const meter=line('progress','',activity),label=line('span','',activity);
+        meter.setAttribute('aria-label','Verifying photos for Workbench Discard');
+        area.prepend(activity);
+        const elapsed=()=>label.textContent=' Verifying and saving photos · '+Math.floor((Date.now()-started)/1000)+'s';
+        elapsed();timer=setInterval(elapsed,1000);
+      }
       try{await postSet('/api/sets/operation',body)}catch(e){confirmed=body;throw e}
+      finally{clearInterval(timer);activity.remove()}
       selectingSets=false;chosenSets.clear();openSetId=null;setsView=true;arranging=false;
       defaultSetSearch();restoreSetSearch();await root.naiReloadLibrary();await applySetChanges();
     });
