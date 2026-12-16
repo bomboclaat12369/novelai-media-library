@@ -47,4 +47,6 @@ Keep private evidence under ignored storage. Only the user approves artwork.
 
 ## Fixed character models
 
+For every character, follow the [photo grading procedure](tools/suite-review/grading.md) before choosing references. Record S primary, A supplementary, B verification only or C excluded by feature and angle. For a new default, rebuild or new reference angle, stop if a required feature lacks an S primary and ask for the specific missing view. Show the exact shortlist and wait for the user's decision before rendering. Reuse approved models for routine styling. Keep grades and photos private.
+
 Use the [character fitting workflow](tools/suite-review/OUTFIT.md) for every styling trial. For a clothing change with the same hairstyle and pose, keep the original upper image intact and fit one integrated clothing edit below the chin using the reviewed neck transition. Compare skin tone, eyes, visible proportions and clothing contact against the original. Stop if a collar, hair or poor registration prevents a clean transition. Review new hairstyles independently. Never trace a face-shaped hole, fit a warped garment or chain outfit drafts. Only the user approves artwork.

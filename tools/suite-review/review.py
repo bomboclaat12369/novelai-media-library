@@ -39,7 +39,80 @@ def ratio_values(points):
             out[name]=round(length(m)/length(n),3)
     return out
 
-def routing(plan, root, *, history=False):
+def grade_summary(book):
+    """Validate the human assessment. Do not infer a grade from filenames or pose."""
+    axes = book.get('axes', [])
+    rows = book.get('rows', [])
+    require(book.get('version') == 1 and book.get('subject') and axes and rows,
+            'Missing grade book, subject, features or sources')
+    require(len(set(axes)) == len(axes) and all('.' in a for a in axes),
+            'Use unique feature.angle keys')
+    seen, hashes = set(), set()
+    result = {a: {g: [] for g in 'SABC'} for a in axes}
+    for row in rows:
+        key, h = row['id'], row['sha256']
+        require(key and key not in seen and h not in hashes, 'Group duplicate sources first')
+        require(len(h) == 64 and all(c in '0123456789abcdef' for c in h), 'Invalid source hash')
+        seen.add(key)
+        hashes.add(h)
+        require(row.get('family') and row.get('why','').strip() and set(row['grades']) == set(axes),
+                'Missing family, assessment or grade for '+key)
+        for axis, g in row['grades'].items():
+            require(g in result[axis], 'Unknown grade for '+key)
+            result[axis][g].append(key)
+    return {a:dict(primary=g['S'], counts={k:len(v) for k,v in g.items()}) for a,g in result.items()}
+
+def shortlist(plan, root, evidence):
+    spec = plan.get('grading') or {}
+    require(spec.get('file') and spec.get('targets'), 'Grade the requested features before selection')
+    book = read(inside(root, spec['file']))
+    require(book['subject'] == plan['subject'], 'Grade book is for a different subject')
+    summary = grade_summary(book)
+    targets = set(spec['targets'])
+    require(targets <= summary.keys(), 'Unknown grading target')
+    require(all(a.split('.',1)[1] == plan.get('view') for a in targets),
+            'Use grades for the requested view')
+    missing = sorted(a for a in targets if not summary[a]['primary'])
+    require(not missing, 'Request a primary photo for '+', '.join(missing))
+    rows = {r['sha256']: r for r in book['rows']}
+    omitted = {r['sha256'] for r in book.get('excluded', [])}
+    omitted.update(a['sha256'] for row in rows.values() for a in row.get('aliases', [])
+                   if a['sha256'] not in rows)
+    items = {r['id']:r for r in plan['items']}
+    checked = {rows[r['sha256']]['family'] for r in items.values()
+               if r['use'] == 'check' and r['sha256'] in rows}
+    primary = set()
+    for entry, source in zip(plan['send'], evidence):
+        ref = items[entry['ref']]
+        require(not {source['source'], source['supplied']} & omitted,
+                'Excluded source or duplicate. Check the grade book.')
+        row = rows.get(ref['sha256'])
+        if ref.get('kind') == 'artwork':
+            require(not row and source['supplied'] not in rows, 'Known photograph marked as artwork')
+            continue
+        require(row and row['id'] == ref['id'], 'Use a graded original for '+ref['id'])
+        require(source['supplied'] not in rows or source['supplied'] == ref['sha256'],
+                'A different original cannot stand in for a crop')
+        require(row['family'] not in checked, 'Photo family reserved for verification')
+        mapped = entry.get('axes', {})
+        require(set(mapped) == set(entry['for']), 'Grade each proposed role for '+ref['id'])
+        source['grades'] = {}
+        for role, axis in mapped.items():
+            require(axis in targets, 'Unexpected grading target for '+role)
+            feature = {'identity':'face', 'jaw':'face', 'marks':'marks',
+                       'garment':'garment', 'style':'style'}.get(role, 'body')
+            require(axis.split('.',1)[0] == feature, 'Wrong feature for '+role)
+            grade = row['grades'][axis]
+            require(grade in ('S','A'), f"{ref['id']} is {grade} for {axis}")
+            source['grades'][role] = [axis,grade]
+            if grade == 'S':
+                primary.add(axis)
+    require(primary == targets, 'Shortlist lacks S for '+', '.join(sorted(targets-primary)))
+    # The reviewed selection binds order, actual crops, role assignments and source hashes.
+    payload = [plan['subject'], plan.get('view'), sorted(targets), evidence]
+    return hashlib.sha256(json.dumps(payload,sort_keys=True).encode()).hexdigest()
+
+def routing(plan, root, *, history=False, preview=False):
     """Validate planned photo use separately from historical records."""
     byid = {r['id']:r for r in plan['items']}
     require(len(byid)==len(plan['items']), 'Duplicate ID')
@@ -112,6 +185,14 @@ def routing(plan, root, *, history=False):
                     require(set(entry['guide'])<={'style','garment'},'Only the registered default can guide identity, scale or anatomy')
     if 'sent' in plan:
         require(plan['sent']==[r['supplied'] for r in evidence], 'Recorded input order or bytes differ')
+    if not history and (preview or 'grading' in plan or
+                        plan.get('purpose') in ('default','portrait','turnaround')):
+        key = shortlist(plan, root, evidence)
+        if preview:
+            return dict(proposed=evidence, shortlist=key, status='Awaiting user review')
+        review = plan['grading'].get('review') or {}
+        require(review.get('shortlist') == key and review.get('decision','').strip(),
+                'Show the exact shortlist and record the user decision first')
     return evidence
 
 def sheet(plan, root):
@@ -233,6 +314,8 @@ if __name__=='__main__':
     p.add_argument('plan')
     p.add_argument('out',type=Path)
     sub.add_parser('route').add_argument('plan')
+    sub.add_parser('grades').add_argument('book')
+    sub.add_parser('shortlist').add_argument('plan')
     sub.add_parser('history').add_argument('plan')
     sub.add_parser('metrics').add_argument('events')
     p=sub.add_parser('cases')
@@ -247,8 +330,11 @@ if __name__=='__main__':
         with a.out.open('x',encoding='utf-8') as f:
             f.write(result)
         print(a.out)
-    elif a.job in ('route','history'):
-        print(json.dumps(routing(read(a.plan),Path.cwd().resolve(),history=a.job=='history'),indent=2))
+    elif a.job=='grades':
+        print(json.dumps(grade_summary(read(a.book)),indent=2))
+    elif a.job in ('route','history','shortlist'):
+        print(json.dumps(routing(read(a.plan),Path.cwd().resolve(),history=a.job=='history',
+                                 preview=a.job=='shortlist'),indent=2))
     elif a.job=='metrics':
         print(json.dumps(decisions(read(a.events)),indent=2))
     elif a.job=='cases':

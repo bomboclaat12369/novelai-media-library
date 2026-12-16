@@ -5,6 +5,63 @@ import unittest
 import review
 
 class ReviewTests(unittest.TestCase):
+    def test_grading_and_selection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            rows, items, send = [], [], []
+            for name,grade in zip('abcd','SABC'):
+                (root/name).write_text(name)
+                h=review.digest(root/name)
+                rows.append(dict(id=name,family=name,sha256=h,why='Visible contour',
+                    grades={'face.side':grade,'body.side':'B','face.front':'A'}))
+                items.append(dict(subject='demo',id=name,file=name,sha256=h,use='input',
+                    role='Profile',avoid='Hair',allows=['identity'],risks=[]))
+                send.append({'ref':name,'for':['identity'],'axes':{'identity':'face.side'}})
+            book=dict(subject='demo',version=1,axes=list(rows[0]['grades']),rows=rows)
+            (root/'book.json').write_text(review.json.dumps(book))
+            p=dict(subject='demo',view='side',purpose='turnaround',items=items,send=send[:2])
+            with self.assertRaisesRegex(ValueError,'Grade the requested'):
+                review.routing(p,root)
+            p['grading']=dict(file='book.json',targets=['face.side'])
+            def preview(**changes):
+                return review.routing(dict(p,**changes),root,preview=True)
+            key=preview()['shortlist']
+            with self.assertRaisesRegex(ValueError,'decision'):
+                review.routing(p,root)
+            p['grading']['review']=dict(shortlist=key,decision='Fixture accepts a and b')
+            self.assertEqual(len(review.routing(p,root)),2)
+            for i in (2,3):
+                with self.assertRaisesRegex(ValueError,'is [BC] for'):
+                    preview(send=[send[0],send[i]])
+            with self.assertRaisesRegex(ValueError,'lacks S'):
+                preview(send=[send[1]])
+            with self.assertRaisesRegex(ValueError,'primary photo'):
+                preview(grading=dict(file='book.json',targets=['body.side']))
+            with self.assertRaisesRegex(ValueError,'requested view'):
+                preview(view='front')
+            with self.assertRaisesRegex(ValueError,'Wrong feature'):
+                preview(send=[{'ref':'a','for':['hips'],'axes':{'hips':'face.side'}}],
+                        items=[dict(items[0],allows=['hips'])])
+            with self.assertRaisesRegex(ValueError,'decision'):
+                review.routing(dict(p,send=send[1::-1]),root)
+            crop=dict(file='c',sha256=rows[2]['sha256'],source=rows[0]['sha256'],box=[0,0,1,1])
+            with self.assertRaisesRegex(ValueError,'different original'):
+                preview(send=[dict(send[0],frame=crop),send[1]])
+            (root/'crop').write_text('crop')
+            crop.update(file='crop',sha256=review.digest(root/'crop'))
+            with self.assertRaisesRegex(ValueError,'decision'):
+                review.routing(dict(p,send=[dict(send[0],frame=crop),send[1]]),root)
+            with self.assertRaisesRegex(ValueError,'duplicate'):
+                review.grade_summary(dict(book,rows=rows+rows))
+            omitted = dict(book,excluded=[{'sha256':crop['sha256']}])
+            (root/'book.json').write_text(review.json.dumps(omitted))
+            with self.assertRaisesRegex(ValueError,'Excluded source'):
+                preview(send=[dict(send[0],frame=crop),send[1]])
+            rows[3]['family']='a'
+            (root/'book.json').write_text(review.json.dumps(book))
+            with self.assertRaisesRegex(ValueError,'reserved'):
+                preview(items=items[:3]+[dict(items[3],use='check')])
+
     def test_routing(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)

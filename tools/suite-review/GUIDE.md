@@ -4,6 +4,8 @@ Run from the Suite root with Python 3.11+ or Node with sharp. Keep plans, local 
 
 ## Sources
 
+Before a new default, portrait from photos or reference angle, follow [reference grading](grading.md). Run `grades` and `shortlist` before `route`. Preserve the user's actual selection separately from approval of the finished drawing. Use `history` for earlier studies.
+
 For clothing and hair changes follow the [fitting workflow](OUTFIT.md) and route the registered view with purpose `outfit` or `hairstyle`. Clothing references guide style and garment only. For clothing alone verify the saved head against the original and inspect the neck before sharing.
 
 `python tools/suite-review/review.py route plan.json` checks an ordered proposal before an edit. Compare the resulting file list with the actual tool inputs. Run again with the recorded `sent` hashes after the request. A pass verifies the record, not which features a model actually used. Independently check approval, identity, orientation and crop contents. Always record roles from the visible original. The script does not infer posture or permissions from pixels.
