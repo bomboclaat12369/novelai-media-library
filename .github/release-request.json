@@ -1,6 +1,7 @@
 {
   "schema": 1,
-  "id": "library-viewer-zoom-2.9.72",
-  "components": ["standalone"],
+  "id": "reference-old-2.9.73",
+  "components": ["standalone", "runtime", "workbench"],
+  "workbench_notes": "Exclude Old photos from character references. Flag individual imports, whole incoming Sets or just selected photos within a Set.",
   "publish": true
 }

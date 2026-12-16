@@ -68,8 +68,8 @@
     "ui-src/library-wardrobe.js",
     "payload/userscript-2.8.3.transport-end.txt"
   ],
-  "release_build": 226,
-  "version": "2.9.72",
+  "release_build": 227,
+  "version": "2.9.73",
   "title_artwork": {
     "team_captain": "assets/cards/captain-royal-ink.webp",
     "former_number_one": "assets/cards/former-number-one-legacy-gold.webp"

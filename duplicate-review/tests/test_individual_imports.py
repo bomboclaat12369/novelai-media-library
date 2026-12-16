@@ -63,6 +63,30 @@ class IndividualQueueTests(unittest.TestCase):
         self.assertFalse(self.org.summary()['individuals']);self.queue();self.assertEqual(len(self.org.summary()['individuals']),1)
 
 class IndividualHTTPTests(unittest.TestCase):
+    def test_reference_old_transfer_subset_and_individual(self):
+        state=self.request('state')
+        job=state['job']
+        owner=self.owner['id']
+        a,b,c,d=self.ids[2:6]
+        state=self.request('save',dict(job=job,revision=state['state']['revision'],name='Mixed',ids=[a,b]))
+        self.request('queue_individuals',dict(job=job,revision=state['state']['revision'],
+            ids=[c],options={'destination':'main','reference_old':True},character_id=owner))
+        plan=self.request('transfer-preview',dict(job=job))
+        self.assertEqual(plan['reference_flags'],1)
+        self.assertEqual(set(plan['sets'][0]['reference_photos']),{a,b})
+        self.assertTrue(plan['individuals'][0]['options']['reference_old'])
+        scope=dict(job=job,token=plan['token'])
+        for row in plan['imports']:
+            self.request('transfer-import',dict(scope,id=row['id']))
+        with self.assertRaises(HTTPError):
+            self.request('transfer-apply',dict(scope,old_photos=[d]))
+        self.assertFalse(any(m.get('reference_old') for m in self.store.data['media']))
+        receipt=self.request('transfer-apply',dict(scope,old_photos=[b]))
+        self.assertEqual(receipt['marked_old'],2)
+        self.assertEqual(receipt,self.request('transfer-apply',dict(scope,old_photos=[b])))
+        self.assertEqual({m['sha256'] for m in self.store.data['media'] if m.get('reference_old')},
+                         {self.server.organizer.catalog[i]['sha'] for i in (b,c)})
+
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory();self.engine,bulk,org,self.ids=fixture(self.temp.name)
         runtime=runtime_helpers();self.store=runtime['LibraryStore'](Path(self.temp.name)/'library');self.owner=self.store.add_character('Nikki')

@@ -39,6 +39,59 @@ def ratio_values(points):
             out[name]=round(length(m)/length(n),3)
     return out
 
+def reference_catalog(root, required=False):
+    """Read the current atomic Library snapshot. Never reuse a cached eligibility decision."""
+    config = root / '.suite-private/art/reference-library.json'
+    if not config.exists():
+        require(not required, 'Connect the private reference Library before selecting photos')
+        return {}, set(), {}
+    link = read(config)
+    data = read(Path(link['file']))
+    require(link.get('store') and link['store'] == data.get('_tracking_store'),
+            'Reference Library changed. Verify the connection.')
+    images = {m['id']:m for m in data['media'] if m.get('media_type') == 'image'}
+    old, changes = set(), defaultdict(list)
+    for m in [*images.values(), *data.get('rapid_queue',[])]:
+        if m.get('reference_old'):
+            old.add(m['sha256'])
+        if m.get('reference_change'):
+            changes[m['sha256']].append(m['reference_change'])
+    return images, old, changes
+
+def candidate(m, old):
+    return (m.get('sha256') and m['sha256'] not in old and not m.get('source',{}).get('organizer_pending')
+            and not any(m.get(k) for k in ('in_purgatory','in_review','flagged_for_removal','needs_replacement')))
+
+def reference_pool(root, character_id):
+    """Metadata only. The detector must still verify availability, bytes, owner, holds and angle."""
+    images, old, _ = reference_catalog(root, required=True)
+    return [m for m in images.values() if m['character_id']==character_id and candidate(m,old)]
+
+def reference_check(plan, root, book=None):
+    items = [r for r in plan['items'] if r['use'] not in ('history','hold')]
+    images, old, changes = reference_catalog(root, any('library_media_id' in r for r in items))
+    related = defaultdict(set)
+    for row in (book or {}).get('rows',[]):
+        family = {row['sha256'], *(a['sha256'] for a in row.get('aliases',[]))}
+        for sha in family:
+            related[sha].update(family)
+    stamp = []
+    for r in items:
+        h = r['sha256']
+        hashes = related[h] | {h}
+        if isinstance(r.get('source'),str):
+            hashes.add(r['source'])
+        require(not old.intersection(hashes), 'Old photo excluded from character references: '+r['id'])
+        if 'library_media_id' in r:
+            m = images.get(r['library_media_id'])
+            require(m and m['sha256']==h and m['character_id']==plan.get('library_character_id')
+                    and candidate(m, old), 'Library photo changed or no longer eligible: '+r['id'])
+            stamp.append([m['character_id'],m['id'],h])
+        for sha in sorted(hashes):
+            if changes.get(sha):
+                stamp.append([sha,sorted(changes[sha])])
+    return old, stamp
+
 def grade_summary(book):
     """Validate the human assessment. Do not infer a grade from filenames or pose."""
     axes = book.get('axes', [])
@@ -67,6 +120,7 @@ def shortlist(plan, root, evidence):
     require(spec.get('file') and spec.get('targets'), 'Grade the requested features before selection')
     book = read(inside(root, spec['file']))
     require(book['subject'] == plan['subject'], 'Grade book is for a different subject')
+    _, stamp = reference_check(plan, root, book)
     summary = grade_summary(book)
     targets = set(spec['targets'])
     require(targets <= summary.keys(), 'Unknown grading target')
@@ -110,6 +164,8 @@ def shortlist(plan, root, evidence):
     require(primary == targets, 'Shortlist lacks S for '+', '.join(sorted(targets-primary)))
     # The reviewed selection binds order, actual crops, role assignments and source hashes.
     payload = [plan['subject'], plan.get('view'), sorted(targets), evidence]
+    if stamp:
+        payload.append(stamp)
     return hashlib.sha256(json.dumps(payload,sort_keys=True).encode()).hexdigest()
 
 def routing(plan, root, *, history=False, preview=False):
@@ -132,6 +188,7 @@ def routing(plan, root, *, history=False, preview=False):
     blocked=set(plan.get('exclude',[]))
     if not history:
         blocked.update(known)
+        blocked.update(reference_check(plan, root)[0])
     else:
         require(plan.get('sent'), 'History requires recorded supplied hashes')
     reserved=set()
@@ -197,6 +254,8 @@ def routing(plan, root, *, history=False, preview=False):
 
 def sheet(plan, root):
     require(plan['mode'] in ('figure','card'), 'Unknown review type')
+    if plan['mode']=='figure':
+        reference_check(plan,root)
     holds = root / '.agents/skills/media-suite-character-likeness/references/revision-holds.json'
     known = read(holds) if holds.is_file() else {}
     exclusions = set(plan.get('exclude',[]))

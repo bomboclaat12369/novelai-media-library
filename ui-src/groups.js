@@ -96,6 +96,7 @@
     return result;
   };
   root.naiPaintGroupBadge=(tile,m,lib)=>{
+    if(m.media_type==='image'&&tile.classList.contains('tile'))root.naiOldChip?.(tile,[m]);
     const groups=memberships(m.id,lib);
     if(!groups.length)return;
     const card = cardFor(m.id, lib);

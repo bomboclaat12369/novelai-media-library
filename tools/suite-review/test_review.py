@@ -5,6 +5,42 @@ import unittest
 import review
 
 class ReviewTests(unittest.TestCase):
+    def test_old_live_reference_decisions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            config=root/'.suite-private/art/reference-library.json'
+            config.parent.mkdir(parents=True)
+            path=root/'library.json'
+            config.write_text(review.json.dumps(dict(file=str(path),store='one')))
+            m=dict(id='photo',media_type='image',character_id='a',sha256='a'*64,in_all=False)
+            alias=dict(m,id='alias',sha256='b'*64)
+            data=dict(_tracking_store='one',media=[m,alias,dict(m,id='copy'),dict(m,id='other',character_id='b',sha256='c'*64)])
+            def save():
+                path.write_text(review.json.dumps(data))
+            save()
+            plan=dict(library_character_id='a',items=[dict(id='r',use='check',sha256=m['sha256'],library_media_id=m['id'])])
+            stamp=review.reference_check(plan,root)[1]
+            self.assertEqual(len(review.reference_pool(root,'a')),3)
+            m.update(reference_old=True,reference_change='1')
+            save()
+            self.assertEqual(review.reference_pool(root,'a'),[alias])
+            with self.assertRaisesRegex(ValueError,'Old photo'):
+                review.reference_check(plan,root)
+            m.update(reference_old=False,reference_change='2')
+            alias.update(reference_old=True)
+            save()
+            self.assertNotEqual(stamp,review.reference_check(plan,root)[1])
+            with self.assertRaisesRegex(ValueError,'Old photo'):
+                review.reference_check(plan,root,dict(rows=[dict(sha256=m['sha256'],aliases=[alias])]))
+            m['sha256']='d'*64
+            save()
+            with self.assertRaisesRegex(ValueError,'changed'):
+                review.reference_check(plan,root)
+            data['_tracking_store']='another'
+            save()
+            with self.assertRaisesRegex(ValueError,'Library changed'):
+                review.reference_pool(root,'a')
+
     def test_grading_and_selection(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)

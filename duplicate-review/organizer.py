@@ -2015,6 +2015,8 @@ class Organizer:
                 hashes={r['sha'] for r in draft['source_catalog'].values()}
                 draft['state']={'duplicate_choices':{h:v for h,v in self.state().get('duplicate_choices',{}).items() if h in hashes}}
                 result=self.engine.library.request('/api/organizer/preview',{'character_id':owner,'draft':draft})
+                if any(r['options'].get('reference_old') for r in draft['individuals']) and result.get('reference_flags') != 1:
+                    raise ValueError('Update and restart the Library companion to import Old photos.')
                 review_transfer=reconcile_only or any(g.get('under_review') or g.get('library_review_id') for g in draft['sets'])
                 if review_transfer and result.get('review_set_transfer')!=1:
                     raise ValueError('Update and restart the Media Library companion to transfer Sets under review. Nothing has been imported.')
@@ -2032,6 +2034,7 @@ class Organizer:
                                     'review_transfer':review_transfer,'reconcile_only':reconcile_only,
                                     'ready_to_reconcile':any(g['action']=='reconcile' for g in result['sets'])}
                 self.transfer_plan['sets'] = {g['id']: g for g in result['sets']}
+                self.transfer_plan['reference_flags'] = result.get('reference_flags')
                 self.transfer_plan['set_members'] = {g['id']: set(g['members']) | set(g.get('removed_members', [])) for g in draft['sets']}
                 if result.get('review_mapping'):
                     # The Library can confirm Apply committed even if Workbench lost its HTTP response.
@@ -2054,7 +2057,12 @@ class Organizer:
                 db.execute('BEGIN IMMEDIATE')
                 if plan['revision']!=self.state(db)['revision']:raise ValueError('Drafts changed. Preview again to resume safely.')
                 if action=='import':return self.engine.library.request('/api/organizer/import',{'token':body['token'],'id':body.get('id')})
-                result=self.engine.library.request('/api/organizer/apply',{'token':body['token'],'conflicts':body.get('conflicts','move')})
+                request={'token':body['token'],'conflicts':body.get('conflicts','move')}
+                if body.get('old_photos'):
+                    if plan.get('reference_flags') != 1:
+                        raise ValueError('Update the Library companion before marking Old photos.')
+                    request['old_photos'] = body['old_photos']
+                result=self.engine.library.request('/api/organizer/apply',request)
                 if plan['review_transfer'] and result.get('review_set_transfer')!=1:
                     raise ValueError('A review transfer receipt was unavailable. Preview again with the updated Media Library companion.')
                 for row in plan.get('individuals',[]):

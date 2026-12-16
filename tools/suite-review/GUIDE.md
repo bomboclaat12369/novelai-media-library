@@ -4,6 +4,10 @@ Run from the Suite root with Python 3.11+ or Node with sharp. Keep plans, local 
 
 ## Sources
 
+Keep the local connection in the ignored `.suite-private/art/reference-library.json`. Its `file` is the absolute path to the active library.json and `store` is its verified `_tracking_store`. Never publish either. Use `review.reference_pool(root, character_id)` for Library discovery across Set and Main photos. Re-read it at recommendation time. Verify original bytes, availability, owner, holds, family and angle before use. Each Library plan must include `library_character_id` and each Library original must carry `library_media_id` and `sha256`. For crops retain the original item and its frame provenance. Record known aliases in the grade book. Keep uncertain matches separate for inspection.
+
+Run `shortlist` again before confirmation and `route` immediately before handoff. Old applies across roles including verification. Removing Old permits a fresh evaluation. Never treat a saved sheet, a cached score or an earlier approval as live eligibility. Keep historical grades as evidence.
+
 Before a new default, portrait from photos or reference angle, follow [reference grading](grading.md). Run `grades` and `shortlist` before `route`. Preserve the user's actual selection separately from approval of the finished drawing. Use `history` for earlier studies.
 
 For clothing and hair changes follow the [fitting workflow](OUTFIT.md) and route the registered view with purpose `outfit` or `hairstyle`. Clothing references guide style and garment only. For clothing alone verify the saved head against the original and inspect the neck before sharing.

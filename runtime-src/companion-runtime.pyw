@@ -4342,7 +4342,7 @@ class LibraryStore:
             owner = body.get('character_id')
             if (not isinstance(ids, list) or not ids or len(ids)>10000
                     or not all(isinstance(i,str) and i for i in ids)
-                    or field not in ('main','favorite','needs_replacement','category') or type(value) is not bool):
+                    or field not in ('main','favorite','needs_replacement','category','reference_old') or type(value) is not bool):
                 raise ValueError('Choose images and an action.')
             previews = set()
             revision = body.get('revision')
@@ -4359,10 +4359,15 @@ class LibraryStore:
             plan = []
             for mid in dict.fromkeys(ids):
                 m = self.media_item(mid)
-                if not m or m['character_id']!=owner or m.get('media_type')!='image' or m.get('in_purgatory') or m.get('in_review'):
+                if (not m or m['character_id']!=owner or m.get('media_type')!='image'
+                        or (field!='reference_old' and (m.get('in_purgatory') or m.get('in_review')))):
                     raise ValueError('Select saved images from one character outside Review and Purgatory.')
                 if field == 'main':
                     delta = dict(in_all=value, main_explicit=value)
+                elif field == 'reference_old':
+                    if bool(m.get(field)) == value:
+                        continue
+                    delta = dict(reference_old=value, reference_change=uuid.uuid4().hex)
                 elif field == 'needs_replacement':
                     delta = dict(needs_replacement=value, replacement_auto=False, replacement_override_sha=m.get('sha256'))
                 elif field == 'favorite':
@@ -4379,7 +4384,7 @@ class LibraryStore:
                 for change in plan:
                     self.media_item(change['id']).update(copy.deepcopy(change['after']))
                 self._save_undo(dict(kind='bulk_images', media_id=plan[0]['id'], changes=plan,
-                                     label='Edit '+str(len(plan))+' images · '+field.replace('_',' ')))
+                                     label='Edit '+str(len(plan))+' images · '+('Old' if field=='reference_old' else field.replace('_',' '))))
             result = {'changed':len(plan)}
             if body.get('partial'):
                 changed = previews | {change['id'] for change in plan}
@@ -4898,6 +4903,10 @@ class LibraryStore:
             flag=value.get(key,False)
             if type(flag) is not bool:raise ValueError('Invalid import flag.')
             result[key]=flag
+        if type(value.get('reference_old', False)) is not bool:
+            raise ValueError('Invalid Old flag.')
+        if value.get('reference_old'):
+            result['reference_old'] = True
         return result
 
     @staticmethod
@@ -5260,6 +5269,13 @@ class LibraryStore:
             result = {'token':token,'duplicates':resolutions,'character_id':owner,'sets':[{'id':g['id'],'name':g['name'],'count':len(g['members']),'action':'unchanged' if g['already_applied'] else 'update' if g['destination_id'] else 'create'} for g in plan],
                     'imports':[{'id':i['id'],'name':i['name']} for i in imports],'existing_count':len(mapping),'conflicts':conflicts,'issues':list(dict.fromkeys(issues)),
                     'individuals':[{'id':i,'name':Path(catalog[i]['path']).name,'options':v,'status':'already_in_review' if i in reused_pending else 'existing' if i in mapping else 'new'} for i,v in solo.items()]}
+            # Only the images in this transfer, never removed members, existing
+            # destination extras, status-only reconciliations or videos.
+            result['reference_flags'] = 1
+            for row, group in zip(result['sets'], plan):
+                if not group['already_applied'] and group.get('review_mode') != 'reconcile':
+                    row['reference_photos'] = [i for i in group['source_members']
+                        if i in catalog and catalog[i].get('media_type','image') == 'image']
             if review_transfer:
                 result['review_set_transfer'] = 1
                 result['review_warnings'] = list(dict.fromkeys(review_warnings))
@@ -5423,6 +5439,11 @@ class LibraryStore:
             pending_groups=[g for g in groups if not g['already_applied']]
             set_members={i for g in pending_groups for i in g['source_members']}
             solo=session.get('individuals',{});pending_by_id={m['id']:m for m in self.data.get('rapid_queue',[])}
+            requested = body.get('old_photos', [])
+            allowed = {i for g in pending_groups if g.get('review_mode') != 'reconcile'
+                       for i in g['source_members'] if catalog[i].get('media_type','image') == 'image'}
+            if not isinstance(requested, list) or any(not isinstance(i,str) or i not in allowed for i in requested):
+                raise ValueError('Choose Old photos from the current Set import preview.')
             for ident in set_members|set(solo):
                 media=self.media_item(mapping.get(ident,'')) or pending_by_id.get(mapping.get(ident,''))
                 if not media or media['character_id']!=owner or media['sha256']!=session.get('resolutions',{}).get(ident,{}).get('expected_sha',catalog[ident]['sha']):raise ValueError('Imports are incomplete or changed. Preview again to resume.')
@@ -5524,6 +5545,18 @@ class LibraryStore:
                 if order_groups:
                     incoming = {mid:catalog[ident] for ident,mid in mapping.items() if ident in catalog}
                     self.original_posts.order_sets(order_groups, incoming)
+                # Add-only. Clearing a Workbench checkbox must never erase an
+                # earlier Library decision. Apply to reused and queued photos too.
+                old_ids = (set(requested) - skipped) | {i for i,v in solo.items() if v.get('reference_old')}
+                marked = 0
+                for ident in old_ids:
+                    mid = mapping[ident]
+                    item = self.media_item(mid) or pending_by_id.get(mid)
+                    if not item or item.get('media_type') != 'image':
+                        raise ValueError('Old requires a photo in this transfer.')
+                    if not item.get('reference_old'):
+                        item.update(reference_old=True, reference_change=uuid.uuid4().hex)
+                        marked += 1
                 individual_results={};review_moves=[]
                 for ident,options in solo.items():
                     mid=mapping[ident];item=self.media_item(mid) or pending_by_id.get(mid)
@@ -5565,7 +5598,7 @@ class LibraryStore:
                 self._tracking_queue=before_tracking
                 self._media_lookup=None
                 raise
-            result={'sets':regular_count,'unchanged_sets':len(groups)-regular_count-review_count,
+            result={'sets':regular_count,'unchanged_sets':len(groups)-regular_count-review_count,'marked_old':marked,
                     'mapping':{draft_id: sid for draft_id, sid in links.items() if draft_id not in review_mappings},
                     'individuals':individual_results,'skipped':sorted(skipped),'checkpoint':checkpoint['id']}
             if session['review_transfer']:

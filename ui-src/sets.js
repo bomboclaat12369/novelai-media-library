@@ -70,8 +70,9 @@
   }
   function counts(s) {
     const {images,videos,main}=collectionStats(s);
+    const old=s.id===openSetId&&root.naiOldPhotos?root.naiOldPhotos([s]).filter(m=>m.reference_old).length:0;
     return [images && images+' image'+(images===1?'':'s'),images && main+' Main',
-      videos && videos+' video'+(videos===1?'':'s')].filter(Boolean).join(' · ') || 'Empty';
+      videos && videos+' video'+(videos===1?'':'s'),old&&old+' Old'].filter(Boolean).join(' · ') || 'Empty';
   }
 
   const ALICE_CHARACTER_ID = '744a53a2ad5b4aa59696ea97e7c645f4';
@@ -915,6 +916,7 @@
     tile.appendChild(caption);
     root.naiStyleCover?.(tile,set,caption,count);
     tile.append(reminderBadges(set,true));
+    if(!selectingSets&&root.naiOldChip)root.naiOldChip(tile,root.naiOldPhotos([set]));
     if(selectingSets){const check=document.createElement('input');check.type='checkbox';check.className='naiSetSelect';check.checked=chosenSets.has(set.id);check.setAttribute('aria-label',`Select Set ${set.name}`);check.onclick=e=>e.stopPropagation();check.onchange=()=>{check.checked?chosenSets.add(set.id):chosenSets.delete(set.id);renderSetsView();};tile.append(check);}
 
 
@@ -1144,11 +1146,11 @@
   },true);
   root.naiFinishShortlists = () => Promise.all([...pendingPicks.values()].map(q => q.promise));
 
-  let reviewChoice='', mainChoice='', imageCategory='', shortlistChoice='';
-  function setFilterKey(){return JSON.stringify([reviewChoice,mainChoice,imageCategory,shortlistChoice]);}
+  let reviewChoice='', mainChoice='', imageCategory='', shortlistChoice='', oldChoice='';
+  function setFilterKey(){return JSON.stringify([reviewChoice,mainChoice,imageCategory,shortlistChoice,oldChoice]);}
   function moreSetFilters(controls){
     if(!root.naiLibraryMenu)return;
-    const count=[reviewChoice,mainChoice,imageCategory,shortlistChoice].filter(Boolean).length;
+    const count=[reviewChoice,mainChoice,imageCategory,shortlistChoice,oldChoice].filter(Boolean).length;
     const {trigger,popup}=root.naiLibraryMenu(controls,'naiSetFilters',count?'Filters · '+count:'Filters','Filter Sets');
     trigger.classList.toggle('primary',!!count);
     const fields=[];
@@ -1162,7 +1164,8 @@
     field('Main images','naiMainFilter',[['','Any number'],['no','No Main images'],['yes','Has Main images'],['eligible','Has unflagged Set-only photos']],mainChoice);
     field('Contains a photo in','naiMemberCategory',[['','Any image category'],...(currentCharacter()?.categories||[]).filter(c=>c.media_type!=='video').map(c=>[c.id,c.name])],imageCategory);
     field('Main shortlist','naiShortlistFilter',[['','Any shortlist'],['yes','Has shortlisted photos'],['switched','Has switched photos']],shortlistChoice);
-    const apply=clear=>{[reviewChoice,mainChoice,imageCategory,shortlistChoice]=fields.map(f=>clear?'':f.value);renderSetsView();};
+    field('Old photos','naiOldFilter',[['','Any'],['all','All Old'],['mixed','Mixed'],['none','None Old'],['any','Has Old photos']],oldChoice);
+    const apply=clear=>{[reviewChoice,mainChoice,imageCategory,shortlistChoice,oldChoice]=fields.map(f=>clear?'':f.value);renderSetsView();};
     for(const text of ['Apply filters','Clear filters']){
       const b=document.createElement('button');b.type='button';b.textContent=text;b.onclick=()=>apply(text==='Clear filters');popup.append(b);
     }
@@ -1325,6 +1328,10 @@
       if(shortlistChoice === 'yes' && !Object.keys(picks(s)).length)return false;
       if(shortlistChoice === 'switched' && !Object.values(picks(s)).includes('switched'))return false;
       const count=collectionStats(s);stats.set(s.id,count);
+      if(oldChoice){
+        const photos=root.naiOldPhotos([s]),n=photos.filter(m=>m.reference_old).length;
+        if(!photos.length||!(oldChoice==='any'?n:oldChoice==='none'?!n:oldChoice==='all'?n===photos.length:n&&n<photos.length))return false;
+      }
       if(mainChoice==='eligible' && !count.eligible)return false;
       if(mainChoice==='yes' && !count.main || mainChoice==='no' && count.main)return false;
       if(imageCategory && !s.media_ids.some(id=>{
@@ -1387,6 +1394,20 @@
       action('naiScanSets','Scan for Sets',()=>root.naiScanForSets(charSelect.value));
     }
     action('naiSelectSets',selectingSets?'Done selecting':'Select Sets',()=>{selectingSets=!selectingSets;chosenSets.clear();renderSetsView();});
+    if(root.naiToggleOld&&!selectingSets){
+      const toggle=action('naiTagOld','Tag Old',root.naiToggleOld);
+      toggle.title='Mark current photos on Set covers or individual photos inside a Set';
+      toggle.setAttribute('aria-pressed',String(grid.classList.contains('tagOld')));
+    }
+    if(selectingSets&&root.naiSaveOld){
+      const photos=root.naiOldPhotos([...chosenSets].map(setById).filter(Boolean));
+      for(const value of [true,false]){
+        const b=action(value?'naiMarkSetsOld':'naiClearSetsOld',value?'Mark Old':'Clear Old',()=>
+          root.naiSaveOld(photos,value,()=>{chosenSets.clear();selectingSets=false}));
+        b.disabled=!photos.some(m=>!!m.reference_old!==value);
+        b.title='Apply to all '+photos.length+' current photos in the selected Sets';
+      }
+    }
     if(selectingSets){action('naiBulkSetCategories',`Categories (${chosenSets.size})`,editSelectedSetCategories).disabled=!chosenSets.size;
       action('naiBulkSetPurgatory',setPurgatory?'Restore selected Sets':'Move selected Sets to Purgatory',async()=>{try{await postSet('/api/sets/purgatory-bulk',{character_id:charSelect.value,set_ids:[...chosenSets],in_purgatory:!setPurgatory});chosenSets.clear();await applySetChanges();}catch(e){alert(e.message);}}).disabled=!chosenSets.size;}
     if(setPurgatory)head.append(Object.assign(document.createElement('span'),{textContent:'Set Purgatory · Membership, categories and ratings are kept. Restore a Set whenever you want.'}));
@@ -1494,6 +1515,17 @@
       head.querySelector('.naiSetTitle').after(favoriteButton(set));
       const {popup}=root.naiLibraryMenu(head,'naiSetMore','⋯','More Set actions');
       popup.append(head.querySelector('#naiFindMissingMembers'));
+      if(root.naiOldPhotos){
+        const photos=root.naiOldPhotos([set]);
+        for(const value of [true,false]){
+          if(!photos.some(m=>!!m.reference_old!==value))continue;
+          const b=document.createElement('button');
+          b.textContent=(value?'Mark Set Old':'Clear Old from Set')+' · '+photos.length+' photos';
+          b.onclick=()=>root.naiSaveOld(photos,value);popup.append(b);
+        }
+        const tag=document.createElement('button');tag.textContent='Tag Old photos';
+        tag.onclick=()=>{if(!grid.classList.contains('tagOld'))root.naiToggleOld()};popup.append(tag);
+      }
       const remove=document.createElement('button');remove.type='button';remove.id='naiDeleteOpenSet';
       remove.textContent='Delete Set…';remove.onclick=()=>planSetAction(set);popup.append(remove);
       subnav=document.createElement('div');subnav.className='naiSetSubnav';
@@ -2310,7 +2342,7 @@
 
   // Run before the base character-change renderer can reuse the Set query.
   charSelect.addEventListener('change',()=>{
-    reviewChoice=mainChoice=imageCategory=shortlistChoice='';
+    reviewChoice=mainChoice=imageCategory=shortlistChoice=oldChoice='';
     selectingSets=false;chosenSets.clear();
     if(setsView || openSetId || searchScope==='files'){setsView=false;openSetId=null;clearSetSearchFromMedia();}
   },true);
