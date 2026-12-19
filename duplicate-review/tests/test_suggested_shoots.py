@@ -1,0 +1,100 @@
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from test_organizer import fixture
+from organizer_finish_shoot import SourceIndex
+from organizer_likely_sets import load_page
+from set_matching import WEIGHTS
+from suggested_shoots import suggestions
+
+
+class ShootTests(unittest.TestCase):
+    def setUp(self):
+        self.items = {}
+        self.vectors = {}
+        self.posts = {}
+        for i in range(36):
+            key = str(i)
+            post = 'forum:mix' if i < 12 else 'folder'
+            info = dict(key=post, kind='forum' if i < 12 else 'folder', path=key+'.jpg', position=[i+1])
+            self.posts.setdefault(post, {'ids': [], 'kind': info['kind']})['ids'].append(key)
+            self.items[key] = dict(path=info['path'], sha=key, origins=[info], sources={post:info})
+            x = np.zeros((3, 768), np.float32)
+            x[:, i//6] = np.sqrt(WEIGHTS)
+            self.vectors[key] = x.ravel()
+
+    def groups(self, mixed=(), dismissed=(), excluded=()):
+        return suggestions(self.items, self.vectors, set(self.items)-set(excluded),
+                           set(mixed), set(dismissed), SourceIndex(self.items, self.posts))
+
+    def test_mixed_upload_and_missing_sources(self):
+        rows = self.groups()
+        self.assertEqual(len(rows), 6)
+        for row in rows:
+            self.assertEqual(len({int(i)//6 for i in row['members']}), 1)
+        self.assertEqual(len(self.groups(mixed=['forum:mix'])), 4)
+        self.assertEqual(len(self.groups(dismissed=[rows[0]['key']])), 5)
+        self.assertEqual(self.groups(), rows)
+
+    def test_holds_and_aliases(self):
+        self.items['0']['existing_sets'] = ['saved']
+        self.items['1']['quarantine_only'] = True
+        self.items['2']['media_type'] = 'video'
+        self.items['7']['copies'] = [dict(sha='6')]
+        self.vectors['13'][0] = np.nan
+        rows = self.groups(excluded=['8'])
+        ids = [i for row in rows for i in row['members']]
+        self.assertFalse(set(ids) & {'0','1','2','8','13'})
+        self.assertEqual(len(set(ids)&{'6','7'}), 1)
+        self.assertEqual(len(set(ids)),len(ids))
+
+    def test_disposable_organizer(self):
+        with tempfile.TemporaryDirectory() as directory:
+            engine,bulk,org,ids = fixture(directory)
+            job = bulk.current['id']
+            def load():
+                return load_page(org,dict(job=job,breadth='shoots',include_queue=True))
+            def act(action, **options):
+                return org.mutate(action,dict(job=job,revision=org.state().get('revision',0),**options))
+            before = org.sets()
+            page = load()
+            self.assertGreater(page['total'],0)
+            self.assertEqual(before,org.sets())
+            members=[i['id'] for i in page['photos']]
+            self.assertFalse(set(members)&set(ids[:2]))
+            params=dict(session=page['session'],key=page['key'])
+            result=act('approve_likely',**params,ids=members[:2],name='Selected photos',
+                       target='',separate=True,keep_remaining=True)
+            self.assertEqual(org.sets()[result['state']['undo']['id']]['members'],members[:2])
+            self.assertEqual({i['id'] for i in load()['photos']},set(members[2:]))
+            with self.assertRaises(ValueError):
+                act('approve_likely',**params,ids=members,target='',name='Replayed')
+            act('undo')
+            self.assertEqual(org.sets(),before)
+            page=load()
+            act('dismiss_likely',session=page['session'],key=page['key'])
+            self.assertNotIn(page['key'],[r['key'] for r in load()['queue']])
+            self.assertEqual(org.sets(),before)
+
+    def test_folders_without_source_posts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            engine,bulk,org,ids=fixture(directory)
+            for row in bulk.current['source_catalog'].values():
+                for origin in row['sources'].values():
+                    origin['kind']='folder'
+            bulk.persist()
+            org.bound=None
+            job=bulk.current['id']
+            page=load_page(org,dict(job=job,breadth='shoots',include_queue=True))
+            self.assertTrue(page['total'])
+            self.assertEqual(page['source_posts'],[])
+            self.assertIn('Visual match only',page['source_reason'])
+            members=[i['id'] for i in page['photos']]
+            result=org.mutate('approve_likely',dict(job=job,revision=org.state().get('revision',0),
+                session=page['session'],key=page['key'],ids=members,target='',name='Offline review'))
+            self.assertEqual(org.sets()[result['state']['undo']['id']]['members'],members)

@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "id": "reference-old-2.9.73",
-  "components": ["standalone", "runtime", "workbench"],
-  "workbench_notes": "Exclude Old photos from character references. Flag individual imports, whole incoming Sets or just selected photos within a Set.",
+  "id": "suggested-shoots-2.0.143",
+  "components": ["workbench"],
+  "workbench_notes": "Open Auto-match Sets and select Suggested shoots to review groups from a shared post or strong visual matches when post information is missing. Approve a group, adjust individual photos, split or dismiss. Automatic placement rules stay unchanged.",
   "publish": true
 }

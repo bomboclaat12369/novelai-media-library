@@ -4,6 +4,7 @@ from concurrent.futures import CancelledError
 from urllib.parse import urlencode
 
 import tracking
+import suggested_shoots
 from likely_sets import RULE, proposal_key, review_queue
 from likely_shoots import RULE as COMPLETION_RULE, ShootFinder, eligible_additions
 from organizer_auto_sets import REVIEWED_ADDITIONS, live_memberships, matching_inputs, remaining
@@ -110,7 +111,7 @@ def load_page(organizer, body):
             return page(organizer, review, body, state)
         organizer.refresh_library_placement(force=True, include_set_names=True)
         breadth = body.get('breadth','closest')
-        if breadth not in ('closest','broader','partial','started'):
+        if breadth not in ('closest','broader','partial','started','shoots'):
             raise ValueError('Choose a group review list.')
         review = Review(organizer, state, breadth)
         with organizer.db() as db:
@@ -135,7 +136,7 @@ def load_page(organizer, body):
         sources = organizer.finish_shoots.source
         matrix, vector_ids = organizer.matrix, organizer.vector_ids
     # All expensive comparisons run on a read-only snapshot outside the writer lock.
-    if breadth != 'started':
+    if breadth not in ('started','shoots'):
         review.rows, review.training = review_queue(review.items, review.vectors, groups, excluded, mixed,
                                                    dismissed, review.breadth)
     try:
@@ -143,6 +144,8 @@ def load_page(organizer, body):
     except CancelledError:
         raise ValueError('The collection changed while finding groups. Refresh to use the current photos.') from None
     review.finder = ShootFinder(review.items, review.vectors, matrix, vector_ids, source_index, mixed, free)
+    if breadth == 'shoots':
+        review.rows = suggested_shoots.suggestions(review.items, review.vectors, free, mixed, dismissed, source_index)
     if breadth == 'started':
         review.rows = review.finder.started_sets(groups, excluded, dismissed, holds,
                                                  outfit=body.get('suggestion_mode') == 'outfit')
@@ -590,7 +593,7 @@ def validate(organizer, action, body, state, db):
         retained = checked_photos(organizer, row, {'ids': body.get('retain_ids', [])}, mixed, available, visual)
         return review, row, {'ids': ids, 'retained': retained}
     ids = checked_photos(organizer, row, body, mixed, available, visual)
-    completion = set(ids) if row.get('run_reason') or review.breadth == 'started' else set(ids).intersection(row.get('addition_evidence', {}))
+    completion = set(ids) if row.get('run_reason') or review.breadth in ('started','shoots') else set(ids).intersection(row.get('addition_evidence', {}))
     completion.update(set(ids) - set(row['members']))
     if completion and eligible_additions(organizer, state, completion, groups) != completion:
         raise ValueError('A suggested photo is already queued or assigned. Refresh the group to check the available photos.')
