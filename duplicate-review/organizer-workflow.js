@@ -203,6 +203,7 @@ async function showTransfer(plan){
  stop.hidden=true;retry.hidden=true;
  transferDialog.oncancel=event=>{if(applying){event.preventDefault();stopping=true;stop.disabled=true;}};let applying=false;
  async function apply(mode){
+  let result;
   applying=true;stopping=false;for(const control of transferDialog.querySelectorAll('button,input'))control.disabled=true;
   stop.hidden=false;stop.disabled=false;copyMeter.hidden=false;copyMeter.removeAttribute('value');
   try{
@@ -215,8 +216,13 @@ async function showTransfer(plan){
    if(stopping){status.textContent='Stopped. Your queue and copied originals are saved.';cancel.disabled=false;retry.hidden=false;retry.disabled=false;return;}
    stop.disabled=true;copyMeter.removeAttribute('value');status.textContent='Checking and applying imports…';
    const old_photos=[...oldPicks].filter(id=>availableOld.has(id)&&!queuedOld.has(id));
-   const result=await api('transfer-apply',{job:data.job,revision:data.state.revision,token:plan.token,conflicts:mode,...(old_photos.length?{old_photos}:{})});
-   await refresh();if(view)await open(currentKind,currentId,offset,false);
+   result=await api('transfer-apply',{job:data.job,revision:data.state.revision,token:plan.token,conflicts:mode,...(old_photos.length?{old_photos}:{})});
+   if(!Number.isInteger(result?.sets))throw Error('The Library did not confirm the import.');
+  }catch(e){status.textContent=e.message+' Preview again to resume safely.';cancel.disabled=false;retry.hidden=false;retry.disabled=false;return;}
+  finally{applying=false;stop.disabled=true;copyMeter.hidden=true;}
+  await showReceipt(result);
+ }
+ async function showReceipt(result){
    const outcomes=Object.values(result.individuals||{}),review=outcomes.filter(i=>i.destination==='review').length;
    const moved=result.reconciled_sets||0,sent=(result.review_sets||0)-moved;
    const messages=[];
@@ -226,13 +232,35 @@ async function showTransfer(plan){
    if(moved)messages.push(setCount(moved)+' moved to Sets under review.');
    if(outcomes.length)messages.push(imageCount(outcomes.length)+' processed.');
    if(result.unchanged_sets)messages.push(setCount(result.unchanged_sets)+' already up to date.');
+   if(result.skipped?.length)messages.push(result.skipped.length+' conflicting '+(result.skipped.length===1?'photo':'photos')+' skipped.');
    if(!messages.length)messages.push('No import changes were needed.');
    transferDialog.replaceChildren(el('h2','Import complete'),...messages.map(message=>el('p',message)));
    if(review)transferDialog.append(el('p',review+(review===1?' image is':' images are')+' in the library’s persistent Rapid Review queue. Select this girl in the library and choose Resume Rapid Review for crops, categories, favorites, flags and individual or bulk decisions.'));
    if(result.library_url){const link=el('a','Open Media Library');link.href=result.library_url;link.target='_blank';link.rel='noopener';transferDialog.append(link);}
-   transferDialog.append(el('p','Original source files remain in place. A checkpoint was created before applying changes.','muted'),button('Close',()=>transferDialog.close()));
-  }catch(e){status.textContent=e.message+' Preview again to resume safely.';cancel.disabled=false;retry.hidden=false;retry.disabled=false;}
-  finally{applying=false;stop.disabled=true;copyMeter.hidden=true;}
+   const retryRefresh=button('Retry refresh',()=>task(refreshView),'primary');
+   status.setAttribute('role','status');
+   copyMeter.dataset.job='refresh';
+   copyMeter.setAttribute('aria-label','Refreshing Workbench');
+   transferDialog.append(el('p','Original source files remain in place. A checkpoint was created before applying changes.','muted'),status,copyMeter,retryRefresh,button('Close',()=>transferDialog.close()));
+   transferDialog.scrollTop=0;
+   await refreshView();
+
+   async function refreshView(){
+    retryRefresh.hidden=true;copyMeter.hidden=false;
+    const start=performance.now(),elapsed=el('span');
+    elapsed.setAttribute('aria-hidden','true');
+    status.replaceChildren('Refreshing Workbench…',elapsed);
+    const timer=setInterval(()=>{elapsed.textContent=' · '+duration(Math.floor((performance.now()-start)/1000))+' elapsed'},1000);
+    try{
+     await refresh();if(view)await open(currentKind,currentId,offset,false);
+     status.remove();
+    }catch(error){
+     status.textContent='Your import is saved. Workbench could not refresh. '+error.message;
+     retryRefresh.hidden=false;
+     if(!transferDialog.open)transferDialog.showModal();
+     retryRefresh.focus();
+    }finally{clearInterval(timer);copyMeter.hidden=true;}
+   }
  }
  if(plan.protected_auto_conflicts)transferDialog.append(el('p','Some automatically matched photos already belong to another Library Set. Skip conflicting images to keep their existing memberships.'));
  const confirm=button(transferReconcileOnly?'Apply review status changes':plan.conflicts.length?'Apply and move memberships':'Apply changes',()=>task(()=>apply('move')),'primary');
@@ -282,7 +310,16 @@ async function reviewUnmatched(){
  await open('unmatched','unmatched');
 }
 
-async function openAutoSets(start='started'){
+const postStripButton=button('Review post filmstrip',()=>task(()=>openAutoSets('filmstrip',currentId)));
+$('postEvidence').prepend(postStripButton);
+const postControls=evidenceControls;
+evidenceControls=function(){
+ postControls();
+ const mixed=$('ignorePostEvidence').checked;
+ postStripButton.disabled=busy||mixed;
+ postStripButton.title=mixed?'This post is excluded from grouping.':'Review adjacent shoots in original order';
+};
+async function openAutoSets(start='started',focusPost){
  if(!data?.job){toast('Choose a collection first.');return}
  matchWorkspace.enter();
  const sourceJob=data.job;
@@ -376,7 +413,7 @@ async function openAutoSets(start='started'){
  if(data.sets.some(g=>g.under_review))actions.append(heldSets);
  actions.append(button('Review unmatched photos',()=>task(reviewUnmatched)),close);
  matchWorkspace.tools.open=!data.match_analyzed;workflowControls();
- await openLikelyGroups(start);
+ await openLikelyGroups(start,undefined,focusPost);
 }
 
 const allImagesButton=button('All images',()=>task(()=>open('all_images','all_images')));

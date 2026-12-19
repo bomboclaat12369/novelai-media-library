@@ -560,6 +560,18 @@
   function issueLabel(row,batch){
     return batch.rows.filter(r=>r.kind===row.kind).length>1?row.kind+' · '+row.url.split('/').filter(Boolean).pop():row.kind;
   }
+  function pendingChecks(state){
+    const batch=state.auto?.batch;
+    return state.running||batch?.running||batch?.paused?0:(state.auto?.counts?.checking||0);
+  }
+  function checkHint(state){
+    const count=pendingChecks(state);
+    if(!count)return '';
+    const error=state.auto?.batch?.screen_error||'';
+    const companion=/no companion is accepting connections|open or restart the media library companion/i.test(error);
+    return count.toLocaleString()+(count===1?' photo needs':' photos need')+' duplicate checks before Set matching. '+
+      (companion?'Open Media Library, then choose Check duplicates.':'Choose Check duplicates in Downloads.');
+  }
   function updateBadge(state){
     const batch=state.auto?.batch,dupes=state.auto?.pairs||0;
     const active=batch?.rows.find(r=>r.phase==='Checking');
@@ -570,7 +582,7 @@
       if(!sessionStorage.getItem(key)){sessionStorage.setItem(key,'1');toast(verification.detail)}
     }
     const summary=issues.map(r=>issueLabel(r,batch)+' · '+(r.issue||r.detail||r.phase)).join('\n');
-    open.title=summary||batch?.error||batch?.screen_error||'Open Downloads';
+    open.title=summary||batch?.error||checkHint(state)||batch?.screen_error||'Open Downloads';
     for(const row of issues){
       const key='workbench-source-warning:'+batch.token+':'+row.url;
       if(!sessionStorage.getItem(key)){
@@ -579,6 +591,7 @@
       }
     }
     open.textContent=verification?'Downloads · Verification required':issues.length?'Downloads · '+issues.length+(issues.length===1?' source needs attention':' sources need attention'):
+      !batch?.error&&pendingChecks(state)?'Downloads · '+pendingChecks(state).toLocaleString()+' awaiting checks':
       batch?.error||batch?.screen_error?'Downloads · Needs attention':
       batch?.running&&batch.screen?'Checking duplicates · '+batch.screen:
       batch?.running?'↓ '+(active?.kind||'Starting')+' · '+(active?.checked||0)+' checked':
@@ -720,9 +733,10 @@
       }
       if(batch.error)autoSummary.append(el('p',batch.error,'dl-note'));
     }else autoSummary.append(el('p','First run checks all posts. Repeat runs overlap the last check. Possible duplicates are held for comparison.','dl-caption'));
+    if(!screenAgain.hidden&&checkHint(state))autoSummary.prepend(el('p',checkHint(state),'dl-note'));
     if(batch?.screen||checking)autoSummary.append(el('p',[
       batch?.screen?'Duplicate check · '+batch.screen:'',
-      checking?checking+' photos waiting for comparison':'',batch?.screen_error
+      checking&&(screenAgain.hidden||!pendingChecks(state))?checking+' photos waiting for comparison':'',batch?.screen_error
     ].filter(Boolean).join(' · '),'dl-note'));
     updateBadge(state);
   }

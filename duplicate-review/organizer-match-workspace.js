@@ -35,7 +35,10 @@ const matchWorkspace = (() => {
  }
  function setQueue(rows,at,go,range){
   if(rows)queueRows=rows;
- queue.replaceChildren(range,el('div',queueRows.length+(range.querySelector('select')?.value==='started'?' Sets with suggestions':' likely groups'),'nav-label'));
+  const list=range.querySelector('select')?.value,one=queueRows.length===1;
+  const unit=list==='filmstrip'?(one?'post with runs':'posts with runs'):list==='batch'?(one?'batch':'batches'):
+   list==='started'?(one?'Set with suggestions':'Sets with suggestions'):(one?'likely group':'likely groups');
+  queue.replaceChildren(range,el('div',queueRows.length+' '+unit,'nav-label'));
   for(const [i,g] of queueRows.entries()){
    const item=button('',()=>{closeDrawer();if(!center.querySelector('#likelyGroups')){task(()=>openLikelyGroups(range.querySelector('select').value,i));return}
     if(i!==at)task(()=>go(i))},'post match-queue-row');

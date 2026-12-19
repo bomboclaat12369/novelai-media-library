@@ -7,6 +7,7 @@ import video_outfits
 
 from likely_sets import identities, proposal_key
 from organizer_finish_shoot import MAX_UPLOAD_HINT, explicit_duplicate, independent
+from source_navigation import photo_hashes
 from set_matching import WEIGHTS, channel_agreement, independent_photos, post_ids
 
 
@@ -17,28 +18,41 @@ def appearance_scores(matrix, references, outfit):
     return matrix @ references.T
 
 
-RULE = 'likely-shoot-completion-v2'
+RULE = 'likely-shoot-completion-v3'
+
+
+def without_post(item):
+    # A Library-only origin identifies the record, but supplies no post order.
+    return all(source.get('kind') == 'library' for source in item.get('sources', {}).values())
 
 
 def eligible_additions(organizer, state, available, groups):
+    return set(eligible_families(organizer, state, available, groups))
+
+
+def eligible_families(organizer, state, available, groups, excluded=()):
     """Existing assignments, duplicate decisions and individual queues take precedence."""
     placement = organizer.library_placement or {}
-    queued = {r['id'] for r in organizer.individual_imports()}
+    queued = {r['id'] for r in organizer.individual_imports()} | set(excluded) | set(state.get('selection', ()))
     reserved = set(placement.get('held_hashes') or ())
     reserved.update(sha for sha, owners in (placement.get('set_ids_by_sha') or {}).items() if owners)
-    for ident in queued & organizer.catalog.keys():
-        reserved.update(identities(organizer.catalog[ident]))
     for group in groups.values():
-        for ident in group['members']:
-            if ident in organizer.catalog:
-                reserved.update(identities(organizer.catalog[ident]))
+        queued.update(group['members'])
     choices = state.get('duplicate_choices', {})
-    free = set()
-    for ident in available - queued:
+    def resolve(ident):
         item = organizer.catalog[ident]
         target, error = explicit_duplicate(item, choices, placement)
-        if not error and target not in reserved and not identities(item) & reserved:
-            free.add(ident)
+        hashes = photo_hashes(item) | identities(item)
+        if target:
+            hashes.add(target)
+        return hashes, error
+    for ident in queued & organizer.catalog.keys():
+        reserved.update(resolve(ident)[0])
+    free = {}
+    for ident in available - queued:
+        hashes, error = resolve(ident)
+        if not error and hashes and not hashes & reserved:
+            free[ident] = hashes
     return free
 
 
@@ -172,7 +186,7 @@ class ShootFinder:
                              seeded_hits=hits, suggestion_mode='outfit' if outfit else 'photoshoot', rule_version='started-set-additions-v3'))
         return rows
 
-    def additions(self, row, references=(), *, skip_hashes=(), started=False, outfit=False):
+    def additions(self, row, references=(), *, skip_hashes=(), started=False, outfit=False, include_unsourced=False):
         """Find optional photos from an upload, shared post positions, or two visual matches."""
         src = self.sources
         seeds = list(dict.fromkeys([*row['members'], *references]))
@@ -239,6 +253,7 @@ class ShootFinder:
         analyzed = [i for i in seeds if i in self.vectors]
         sample = [analyzed[n] for n in np.linspace(0,len(analyzed)-1,min(16,len(analyzed)),dtype=int)]
         refs = independent(self.items, sample, 8)
+        unsourced = {}
         if len(refs) >= (1 if started else 2) and len(self.matrix):
             scores = appearance_scores(self.matrix, np.stack([self.vectors[i] for i in refs]), outfit)
             best = scores.max(axis=1)
@@ -256,13 +271,27 @@ class ShootFinder:
                     continue
                 # A post locates a visual hit. It is not required evidence of a match.
                 posts = (self.items[ident].get('sources', {}).keys() & src.orders.keys()) - self.mixed
-                if (posts or started) and not identities(self.items[ident]) & known:
+                # Never turn an ignored post into a source-free suggestion. Keep these
+                # optional hits separate so they cannot displace a post-supported hit.
+                if (include_unsourced and not started and not outfit and without_post(self.items[ident])
+                        and not identities(self.items[ident]) & known):
+                    top = np.argsort(-scores[ix], kind='stable')[:2]
+                    unsourced[ident] = dict(post=None, position=None, visual=True, rank=float(rank[ix]),
+                                            references=[refs[n] for n in top], scores=[float(scores[ix,n]) for n in top],
+                                            reason='Resembles two group photos')
+                elif visual_hits < 24 and (posts or started) and not identities(self.items[ident]) & known:
                     post = min(posts, key=lambda p: (len(src.orders[p]), p), default='')
                     top = np.argsort(-scores[ix], kind='stable')[:1 if outfit else 2]
                     reason = 'Similar outfit' if outfit else ('Resembles two group photos' if len(top) == 2 else 'Similar to Set photo')
                     offer(ident, post, float(rank[ix]) if started else 0, reason, [refs[n] for n in top], visual=True)
                     visual_hits += 1
-                    if visual_hits == 24:
-                        break
+                if visual_hits == 24 and (not include_unsourced or len(unsourced) >= 3):
+                    break
         ranked = sorted(hits, key=lambda i: (-hits[i]['rank'], hits[i]['post'], hits[i]['position'], i))
-        return {i: hits[i] for i in independent(self.items, ranked, MAX_UPLOAD_HINT)}
+        chosen = independent(self.items, ranked, MAX_UPLOAD_HINT)
+        results = {i: hits[i] for i in chosen}
+        if unsourced:
+            for i in independent(self.items, [*chosen, *unsourced], len(chosen)+3):
+                if i in unsourced:
+                    results[i] = unsourced[i]
+        return results

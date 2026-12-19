@@ -5,8 +5,9 @@ from urllib.parse import urlencode
 
 import tracking
 import suggested_shoots
+import post_filmstrip
 from likely_sets import RULE, proposal_key, review_queue
-from likely_shoots import RULE as COMPLETION_RULE, ShootFinder, eligible_additions
+from likely_shoots import RULE as COMPLETION_RULE, ShootFinder, eligible_additions, eligible_families, without_post
 from organizer_auto_sets import REVIEWED_ADDITIONS, live_memberships, matching_inputs, remaining
 from organizer_finish_shoot import blocked_hashes, dispositions
 from organizer_splits import pair_key, pending
@@ -104,14 +105,16 @@ def load_page(organizer, body):
         state = organizer.state()
         if body.get('session'):
             review = session(organizer, body, state)
+            if review.breadth in ('filmstrip','batch'):
+                return post_filmstrip.page(organizer, review, body)
             if 'source_post' in body:
                 return source_page(organizer, review, body, state)
             if body.get('related'):
                 return related_page(organizer, review, body, state)
             return page(organizer, review, body, state)
-        organizer.refresh_library_placement(force=True, include_set_names=True)
         breadth = body.get('breadth','closest')
-        if breadth not in ('closest','broader','partial','started','shoots'):
+        organizer.refresh_library_placement(force=True, include_set_names=True, include_rapid=breadth in ('filmstrip','batch','shoots'))
+        if breadth not in ('closest','broader','partial','started','shoots','filmstrip','batch'):
             raise ValueError('Choose a group review list.')
         review = Review(organizer, state, breadth)
         with organizer.db() as db:
@@ -126,7 +129,8 @@ def load_page(organizer, body):
                 excluded.update(members)
                 if saved['breadth'] == breadth:
                     unfinished.append(remainder(organizer, saved, members, breadth))
-            free = eligible_additions(organizer, state, available - excluded, groups)
+            families = eligible_families(organizer, state, available - excluded, groups, excluded)
+            free = set(families)
             decisions = dispositions(db, organizer.scope)
             holds = {gid: blocked_hashes(g, decisions) for gid, g in groups.items()} if decisions else {}
             if breadth == 'started':
@@ -136,7 +140,7 @@ def load_page(organizer, body):
         sources = organizer.finish_shoots.source
         matrix, vector_ids = organizer.matrix, organizer.vector_ids
     # All expensive comparisons run on a read-only snapshot outside the writer lock.
-    if breadth not in ('started','shoots'):
+    if breadth not in ('started','shoots','filmstrip','batch'):
         review.rows, review.training = review_queue(review.items, review.vectors, groups, excluded, mixed,
                                                    dismissed, review.breadth)
     try:
@@ -144,8 +148,14 @@ def load_page(organizer, body):
     except CancelledError:
         raise ValueError('The collection changed while finding groups. Refresh to use the current photos.') from None
     review.finder = ShootFinder(review.items, review.vectors, matrix, vector_ids, source_index, mixed, free)
-    if breadth == 'shoots':
-        review.rows = suggested_shoots.suggestions(review.items, review.vectors, free, mixed, dismissed, source_index)
+    if breadth == 'filmstrip':
+        review.strips = post_filmstrip.propose(review.items, review.vectors, free, mixed, dismissed, source_index, families)
+    if breadth in ('shoots','batch'):
+        suggestions = suggested_shoots.suggestions(review.items, review.vectors, free, mixed, dismissed, source_index, families)
+        if breadth == 'batch':
+            review.strips = post_filmstrip.batches(suggestions)
+        else:
+            review.rows = suggestions
     if breadth == 'started':
         review.rows = review.finder.started_sets(groups, excluded, dismissed, holds,
                                                  outfit=body.get('suggestion_mode') == 'outfit')
@@ -160,6 +170,8 @@ def load_page(organizer, body):
         if len(organizer.likely_reviews) >= 4:
             del organizer.likely_reviews[next(iter(organizer.likely_reviews))]
         organizer.likely_reviews[review.token] = review
+        if breadth in ('filmstrip','batch'):
+            return post_filmstrip.page(organizer, review, body)
         return page(organizer, review, body, state)
 
 
@@ -468,6 +480,8 @@ def destination_group(organizer, groups, target):
 def page(organizer, review, body, state):
     rows = review.rows
     offset = max(0, min(int(body.get('offset',0)), len(rows)-1))
+    if review.breadth == 'shoots' and body.get('focus_group'):
+        offset = next((i for i, row in enumerate(rows) if row['key'] == body['focus_group']), offset)
     answer = {'session': review.token, 'total': len(rows), 'offset': offset,
               'photos_left': sum(len(r['members']) for r in rows), 'training': review.training}
     if review.breadth == 'started':
@@ -489,7 +503,8 @@ def page(organizer, review, body, state):
         raise ValueError('Choose valid checked photos.')
     refs = row['references'] if chosen == row['target'] else destination.get('members', ())[:4]
     confirmed = [i for i in row['references'] if destination and chosen == row['target'] and i in destination['members']]
-    hits = {} if row.get('parent_group') or review.breadth == 'started' else review.finder.additions(row, confirmed)
+    hits = {} if row.get('parent_group') or review.breadth == 'started' else review.finder.additions(
+        row, confirmed, include_unsourced=review.breadth == 'shoots')
     seen = review.seen_additions.setdefault(row['key'], {})
     for ident in checked:
         if ident in seen and ident not in hits:
@@ -500,6 +515,15 @@ def page(organizer, review, body, state):
         if hits:
             live, _, _, free = reviewable_photos(organizer, state, db)
             available = eligible_additions(organizer, state, hits.keys() & free, live) - blocked
+            extra = [i for i in hits if hits[i]['post'] is None and i in available]
+            if extra:
+                families = eligible_families(organizer, state, available | set(row['members']), live)
+                used = {sha for i in families.keys()-set(extra) for sha in families[i]}
+                for i in extra:
+                    if i not in families or used.intersection(families[i]):
+                        available.discard(i)
+                    else:
+                        used.update(families[i])
     row['addition_evidence'] = {i: hit for i, hit in hits.items() if i in available}
     seen.update(row['addition_evidence'])
     additions = {}
@@ -540,8 +564,8 @@ def page(organizer, review, body, state):
                   remaining_group=bool(row.get('parent_group')), separate_name=separate_name,
                   blocked_checked=sorted(blocked),
                   destination_set=destination if chosen and chosen not in groups else None,
-                  additions=[{'post':p, 'label':organizer.posts[p]['label'],
-                              'photos':sorted(photos, key=lambda item:item['source_position'])}
+                  additions=[{'post':p, 'label':organizer.posts[p]['label'] if p else 'Visual matches without a post',
+                              'photos':sorted(photos, key=lambda item:item['source_position']) if p else photos}
                              for p, photos in additions.items()],
                   alternatives=row['alternatives'], source_reason=reason,
                   source_posts=[{'id': key, 'label': organizer.posts[key].get('label') or key}
@@ -569,12 +593,17 @@ def current_offer(organizer, body, state, db):
     return review, row, groups, mixed, available
 
 
+def unposted_offers(organizer, row):
+    return {i for i, hit in row.get('addition_evidence', {}).items()
+            if hit['post'] is None and hit.get('visual') and without_post(organizer.catalog[i])}
+
+
 def checked_photos(organizer, row, body, mixed, available, visual=()):
     ids = organizer.valid_ids(body.get('ids',[]))
     extras = set(ids) - set(row['members'])
     if extras:
         visible = {i for post in matching_posts(organizer, row) if post not in mixed for i in organizer.post_ids(post)}
-        if not extras <= (visible | set(visual)) & available:
+        if not extras <= (visible | set(visual) | unposted_offers(organizer, row)) & available:
             raise ValueError('Select available photos from this group or its matching posts.')
     return ids
 
@@ -587,6 +616,10 @@ def validate(organizer, action, body, state, db):
     if action == 'discard_likely':
         ids = organizer.valid_ids(body.get('ids', []))
         visible = set(row['members'])
+        offered = unposted_offers(organizer, row) & set(ids)
+        if offered and eligible_additions(organizer, state, offered & available, groups) != offered:
+            raise ValueError('A suggested photo is unavailable. Refresh the group.')
+        visible.update(offered)
         visible.update(i for i in visual if organizer.catalog[i].get('media_type', 'image') == 'image')
         for post in matching_posts(organizer, row):
             if post not in mixed:
@@ -600,6 +633,11 @@ def validate(organizer, action, body, state, db):
     completion.update(set(ids) - set(row['members']))
     if completion and eligible_additions(organizer, state, completion, groups) != completion:
         raise ValueError('A suggested photo is already queued or assigned. Refresh the group to check the available photos.')
+    if unposted_offers(organizer, row).intersection(ids):
+        families = eligible_families(organizer, state, set(ids), groups)
+        all_hashes = [sha for hashes in families.values() for sha in hashes]
+        if len(families) != len(ids) or len(all_hashes) != len(set(all_hashes)):
+            raise ValueError('Two photos refer to the same original or are unavailable. Refresh the group.')
     target = str(body.get('target') or '')
     if not ids:
         raise ValueError('Select photos from this group.')

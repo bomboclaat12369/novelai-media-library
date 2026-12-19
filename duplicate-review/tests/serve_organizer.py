@@ -4,12 +4,20 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from test_organizer import fixture,add_instagram
 from app import make_server
 with tempfile.TemporaryDirectory() as temp:
-    engine,bulk,org,ids=fixture(temp)
-    if any(flag in sys.argv for flag in ('--auto-sets','--likely-sets','--split-sets','--source-post','--selection-review')):
+    if '--unsourced' in sys.argv:
+        from test_unsourced_additions import sample
+        engine,bulk,org,ids=sample(temp)
+    else:
+        engine,bulk,org,ids=fixture(temp)
+    if any(flag in sys.argv for flag in ('--auto-sets','--likely-sets','--split-sets','--source-post','--selection-review','--filmstrip')):
         def offline(*args,**kwargs):raise ValueError('Offline test library.')
         engine.library.request=offline
-    add_instagram(bulk,ids)
+    if '--unsourced' not in sys.argv:
+        add_instagram(bulk,ids)
     selection_info={}
+    if '--filmstrip' in sys.argv:
+        from test_post_filmstrip import add_filmstrip
+        selection_info['filmstrip']=add_filmstrip(bulk,org)
     if '--selection-review' in sys.argv:
         from shutil import copy2
         from engine import sha256,stat_key

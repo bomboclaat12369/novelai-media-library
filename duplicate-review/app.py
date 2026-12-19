@@ -179,7 +179,7 @@ def make_server(engine, port=0, token=None):
     organizer_html = organizer_html.replace('__UPDATER__',update_js)
     organizer_html = organizer_html.replace('__ORGANIZER_WORKFLOW__',(Path(__file__).parent/'missing-files.js').read_text(encoding='utf-8')+'\n'+(Path(__file__).parent/'organizer-match-workspace.js').read_text(encoding='utf-8')+'\n'+(Path(__file__).parent/'video-matches.js').read_text(encoding='utf-8')+'\n'+(Path(__file__).parent/'organizer-workflow.js').read_text(encoding='utf-8')+'\n'+(Path(__file__).parent/'organizer-search.js').read_text(encoding='utf-8'))
     review_scripts = ('organizer-session.js', 'organizer-commit.js', 'organizer-selection.js', 'archive-post-review.js','download-video-review.js','organizer-downloads.js',
-                      'organizer-match-review.js', 'organizer-likely.js', 'organizer-splits.js',
+                      'organizer-match-review.js', 'organizer-filmstrip.js', 'organizer-likely.js', 'organizer-splits.js',
                       'organizer-set-decisions.js', 'organizer-finish-shoot.js',
                       'organizer-photo-actions.js', 'organizer-videos.js')
     review_js = '\n'.join((Path(__file__).parent/name).read_text(encoding='utf-8') for name in review_scripts)

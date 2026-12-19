@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "id": "suggested-shoots-2.0.144",
+  "id": "post-filmstrip-2.0.145",
   "components": ["workbench"],
-  "workbench_notes": "In Auto-match Sets, choose Suggested shoots. Review stronger groups first and approve them in one click. Possible mixed shoots from split posts appear last with a warning and start unchecked. Automatic placement rules stay unchanged.",
+  "workbench_notes": "In Auto-match Sets, use Post filmstrip to compare adjacent photos, split and join shoots, or leave out individual photos. Batch review saves several checked groups as draft Sets with one Undo. Suggested shoots can also offer visual matches without a post. Downloads shows pending duplicate checks. Confirmed imports now show a receipt before refreshing.",
   "publish": true
 }

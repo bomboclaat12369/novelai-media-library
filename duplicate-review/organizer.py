@@ -18,6 +18,7 @@ import organizer_auto_sets
 from likely_shoots import appearance_scores
 import organizer_finish_shoot
 import organizer_likely_sets
+import post_filmstrip
 import organizer_post_merge
 import organizer_splits
 import source_navigation
@@ -1200,8 +1201,9 @@ class Organizer:
             if body.get('job')!=self.bound[0]:raise ValueError('Inventory changed. Reopen the organizer.')
             state=self.state()
             finish_action=action=='finish-shoot-action'
-            request_id=body.get('request_id') if action=='save' or finish_action else None
-            if finish_action and request_id is None:
+            strip_action=action=='save_filmstrip'
+            request_id=body.get('request_id') if action=='save' or finish_action or strip_action else None
+            if (finish_action or strip_action) and request_id is None:
                 raise ValueError('Use a request ID for the shoot decision.')
             if request_id is not None:
                 if not isinstance(request_id,str) or not re.fullmatch(r'[a-f0-9]{32}',request_id):
@@ -1252,10 +1254,10 @@ class Organizer:
                     raise ValueError('Wait until the inventory is ready before saving this shoot.')
                 self.refresh_library_placement(force=True,include_rapid=True)
             viewer_change=body.get('viewer_photo') and action in ('save','queue_individuals','discard')
-            if viewer_change or likely_action or split_action or action=='merge_likely_post' or (action=='undo' and (state.get('undo') or {}).get('split_review')):
+            if viewer_change or likely_action or strip_action or split_action or action=='merge_likely_post' or (action=='undo' and (state.get('undo') or {}).get('split_review')):
                 self.check_collection_idle(body)
-                self.refresh_library_placement(force=True,include_rapid=bool(viewer_change),
-                    include_set_names=action in ('approve_likely','merge_likely_post'))
+                self.refresh_library_placement(force=True,include_rapid=bool(viewer_change) or strip_action or likely_action,
+                    include_set_names=strip_action or action in ('approve_likely','merge_likely_post'))
             if action=='auto_sets':
                 self.check_collection_idle(body)
                 self.refresh_library_placement(force=True)
@@ -1335,6 +1337,8 @@ class Organizer:
                     if not match_result['matched'] and not match_result.get('held_fragments'):
                         db.commit()
                         return dict(self.summary(), auto_result=match_result)
+                elif strip_action:
+                    result=post_filmstrip.save(self,state,db,body)
                 elif action=='approve-video':
                     video_matches.approve(self,db,state,body,video_record)
                 elif split_action:
@@ -1614,7 +1618,7 @@ class Organizer:
                     if not undo:raise ValueError('No organizer action to undo.')
                     if undo['action']=='finish_shoot_decision':
                         organizer_finish_shoot.undo(db,self,undo)
-                    elif undo['action']=='auto_sets':
+                    elif undo['action'] in ('auto_sets','filmstrip'):
                         organizer_auto_sets.undo_matches(self,db,undo)
                     elif undo['action']=='set':
                         current=db.execute('SELECT data FROM sets WHERE scope=? AND id=?',(self.scope,undo['id'])).fetchone()
@@ -1739,7 +1743,10 @@ class Organizer:
                             remaining_key=viewer_row['key']
                 state['revision']=state.get('revision',0)+1
                 if request_id is not None:
-                    result={'id':ident,'name':name,'saved':len(ids),'revision':state['revision']}
+                    if strip_action:
+                        result['revision']=state['revision']
+                    else:
+                        result={'id':ident,'name':name,'saved':len(ids),'revision':state['revision']}
                     if finish_action:result['action']=finish_decision
                     saved=state.get('save_receipts',{})
                     saved[request_id]={'fingerprint':fingerprint,'result':result}

@@ -135,13 +135,13 @@ def needs_review(members, positions, vectors):
     return bool((settings @ settings.T).min() < SETTING_FLOOR * WEIGHTS[2])
 
 
-def suggestions(items, vectors, free, mixed, dismissed, index):
+def suggestions(items, vectors, free, mixed, dismissed, index, families=None):
     valid = evidence_vectors({i: items[i] for i in free}, vectors)
     ids, sources, known = [], [], set()
     for ident in sorted(valid):
         item = items[ident]
         keys = post_ids(item)
-        hashes = identities(item)
+        hashes = families[ident] if families is not None else identities(item)
         if (not item.get('sha') or item.get('existing_sets') or hashes & known
                 or (keys and not keys - mixed)):
             continue

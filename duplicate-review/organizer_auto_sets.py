@@ -208,6 +208,8 @@ def undo_matches(organizer, db, undo):
     for ident, previous in undo['previous'].items():
         row = db.execute('SELECT data FROM sets WHERE scope=? AND id=?',(organizer.scope,ident)).fetchone()
         current = json.loads(row[0]) if row else {}
+        if undo.get('action') == 'filmstrip' and not current:
+            raise ValueError('A saved draft changed. Refresh before undoing this batch.')
         old = json.loads(previous) if previous is not None else {}
         if set_transfer_receipts(current) != set_transfer_receipts(old):
             raise ValueError('This batch reached the Library. Restore its import checkpoint to undo that transfer.')
@@ -216,7 +218,8 @@ def undo_matches(organizer, db, undo):
             db.execute('DELETE FROM sets WHERE scope=? AND id=?',(organizer.scope,ident))
         else:
             db.execute('INSERT OR REPLACE INTO sets VALUES (?,?,?)',(organizer.scope,ident,previous))
-    tracking.journal().event(db,'decision.undo_automatic_set_match',organizer.scope,{'sets':list(undo['previous'])})
+    event = 'decision.undo_filmstrip' if undo.get('action') == 'filmstrip' else 'decision.undo_automatic_set_match'
+    tracking.journal().event(db,event,organizer.scope,{'sets':list(undo['previous'])})
 
 
 def live_memberships(organizer,ident):

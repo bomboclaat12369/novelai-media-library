@@ -25,10 +25,13 @@ async function review(browser, width) {
     if(width<600)await page.getByRole('button',{name:'Browse posts & Sets',exact:true}).click();
     await page.getByRole('button',{name:'Auto-match Sets',exact:true}).click();
     await page.getByRole('heading',{name:'Additions for my Sets',exact:true}).waitFor();
+    await idle();
     if(width<600)await page.getByRole('button',{name:'Groups',exact:true}).click();
     const range=page.getByRole('combobox',{name:'Suggestion range'});
     assert.equal(await range.inputValue(),'started');
     await range.selectOption('closest');
+    // The previous list stays mounted while the new suggestions are loading.
+    await idle();
     const dialog = page.locator('#likelyGroups'), nav = dialog.getByRole('navigation');
     const side = dialog.getByRole('region',{name:'Possible additions',includeHidden:true});
     const core = dialog.locator('.likely-suggestions input[type=checkbox]');

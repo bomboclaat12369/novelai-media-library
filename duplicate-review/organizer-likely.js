@@ -182,13 +182,13 @@ function confirmMatchingPostMerge(plan){
  });
 }
 
-async function openLikelyGroups(breadth='started',at){
+async function openLikelyGroups(breadth='started',at,focusPost){
  const job=data.job, scope=data.scope;
  let closed=false, saving=false, dirty=false, serial=0, queueChanged=true, invalidateSide=()=>{}, sideControls=null;
  let mode=suggestionMode();
  const viewKey=()=>breadth==='started'?breadth+'-'+mode:breadth;
  function remember(){
-  if(page)recentLikelyViews.set(viewKey(),{job,scope,revision:pageRevision,session,index,choices});
+  if(page&&!page.unavailablePost)recentLikelyViews.set(viewKey(),{job,scope,revision:pageRevision,session,index,choices});
  }
  function recalled(){
   const saved=recentLikelyViews.get(viewKey());
@@ -214,6 +214,8 @@ async function openLikelyGroups(breadth='started',at){
  const tier=el('select');tier.setAttribute('aria-label','Suggestion range');
  tier.add(new Option('Additions for my Sets','started'));
  tier.add(new Option('Suggested shoots','shoots'));
+ tier.add(new Option('Batch review','batch'));
+ tier.add(new Option('Post filmstrip','filmstrip'));
  tier.add(new Option('Closest matches','closest'));tier.add(new Option('More from post order','broader'));
  tier.add(new Option('Finish partial Sets','partial'));
  tier.value=breadth;range.firstChild.append(tier);
@@ -223,16 +225,17 @@ async function openLikelyGroups(breadth='started',at){
  modePicker.title='Photoshoot uses outfit, scene and post clues. Outfit compares clothing across sources. Automatic matching stays strict.';
  modeLabel.append(modePicker);range.append(modeLabel);
  modePicker.onchange=()=>task(()=>switchList(breadth,modePicker.value));
- async function switchList(value,nextMode=mode){
+ async function switchList(value,nextMode=mode,post,focusGroup){
   remember();tier.value=breadth=value;
   if(mode!==nextMode){mode=nextMode;setSuggestionMode(mode)}
   const saved=recalled();
   choices=saved?.choices||new Map();session=saved?.session||'';queueChanged=true;page=null;
-  matchWorkspace.closeDrawer();await load(saved?.index||0);
+  matchWorkspace.closeDrawer();await load(saved?.index||0,undefined,post,focusGroup);
  }
  tier.onchange=()=>task(()=>switchList(tier.value));
  const heading=el('h2','Likely groups across posts');
- header.append(browse,heading,prev,next,find);
+ const batch=button('Review several',()=>task(()=>switchList('batch')));
+ header.append(browse,heading,batch,prev,next,find);
  prev.disabled=next.disabled=true;
  likelyPanel.replaceChildren(header,body,footer);
  matchWorkspace.setQueue([],0,()=>{},range);
@@ -270,16 +273,25 @@ async function openLikelyGroups(breadth='started',at){
   im.loading='lazy';im.decoding='async';im.src=imageURL(photo.id,1000);im.alt=photo.name;
   b.append(im);figure.append(b);return figure;
  }
- async function load(at=0, destination){
+ async function load(at=0, destination,post,focusGroup,afterSave=false){
   const request=++serial;
   invalidateSide();sideControls=null;likelyViewerActions=null;
   matchWorkspace.right.replaceChildren();body.inert=true;tier.disabled=modePicker.disabled=true;
   modeLabel.style.display=breadth==='started'?'block':'none';
-  heading.textContent=breadth==='shoots'?'Suggested shoots':breadth==='started'?'Additions for my Sets':breadth==='partial'?'Finish partial Sets':'Likely groups across posts';
+  const strip=breadth==='filmstrip'||breadth==='batch';
+  const unit=breadth==='batch'?'batch':strip?'post':'group';
+  heading.textContent=breadth==='batch'?'Batch review':strip?'Post filmstrip':breadth==='shoots'?'Suggested shoots':breadth==='started'?'Additions for my Sets':breadth==='partial'?'Finish partial Sets':'Likely groups across posts';
+  prev.textContent='Previous '+unit;
+  next.textContent='Next '+unit;
+  browse.textContent=breadth==='batch'?'Batches':strip?'Posts':'Groups';
+  batch.hidden=breadth!=='shoots';
+  find.textContent=strip?'Selected':'Find the rest';
+  likelyPanel.classList.toggle('filmstrip-mode',strip);
+  matchWorkspace.side(false);
   likelyPanel.setAttribute('aria-label',heading.textContent);
   status.textContent=breadth==='started'?'Checking Library Sets and Workbench drafts…':breadth==='partial'?'Looking for photos from the same post…':'Finding cross-post groups…';
   let timer;
-  if(breadth==='shoots'&&!session){
+  if((breadth==='shoots'||strip)&&!session){
    const start=performance.now(),meter=el('progress'),label=el('span');
    meter.setAttribute('aria-label','Comparing unassigned photos');
    const tick=()=>{label.textContent=' Comparing unassigned photos · '+Math.floor((performance.now()-start)/1000)+'s'};
@@ -288,10 +300,15 @@ async function openLikelyGroups(breadth='started',at){
   }
   try{
    const checked=destination===undefined?undefined:choices.get(page?.key)?.selected;
-   const result=await api('likely-groups',{job,session,breadth,suggestion_mode:mode,offset:at,include_queue:queueChanged,...(destination===undefined?{}:{destination,checked_ids:[...(checked||[])]})});
+   const result=await api('likely-groups',{job,session,breadth,filmstrip_post:post,focus_group:focusGroup,suggestion_mode:mode,offset:at,include_queue:queueChanged,...(destination===undefined?{}:{destination,checked_ids:[...(checked||[])]})});
    if(closed||request!==serial)return;
    session=result.session;index=result.offset;page=result;pageRevision=data.state.revision;queueChanged=false;
+   if(breadth==='filmstrip'&&post&&page.post!==post&&page.total){
+    if(afterSave)toast('No eligible runs left in that post. Showing the next available post.');
+    else{index=-1;page.unavailablePost=true}
+   }
    matchWorkspace.setQueue(result.queue,index,load,range);
+   if(focusGroup&&page.key!==focusGroup)toast('That group is no longer available. Review the refreshed suggestions.');
    if(page.destination_set?.id&&!data.sets.some(g=>g.id===page.destination_set.id))data.sets.push(page.destination_set);
    const saved=choices.get(page.key);
    if(destination===undefined&&saved&&saved.target!==page.destination){await load(index,saved.target);return}
@@ -307,6 +324,13 @@ async function openLikelyGroups(breadth='started',at){
   await refresh();
   if(data.job!==job){matchWorkspace.leave();return}
   session='';queueChanged=true;choices.clear();await load();
+ }
+ async function returnToStrip(post,resume){
+  dirty=true;
+  session='';queueChanged=true;
+  if(resume)choices.set(post,{resume});else choices.delete(post);
+  await refresh();
+  if(!closed)await load(index,undefined,post,undefined,true);
  }
  async function analyze(){
   try{
@@ -327,8 +351,15 @@ async function openLikelyGroups(breadth='started',at){
   invalidateSide();sideControls=null;likelyViewerActions=null;
   body.replaceChildren();body.scrollTop=0;footer.replaceChildren(status);
   status.classList.remove('likely-error');
-  prev.disabled=!index;next.disabled=index+1>=page.total;
+  prev.disabled=index<=0;next.disabled=index+1>=page.total;
   const missing=data.match_stills-data.match_analyzed;
+  if(breadth==='filmstrip'||breadth==='batch'){
+   renderPostFilmstrip({body,footer,status,page,index,choices,job,scope,missing,analyze,
+    leave:key=>switchList('shoots',mode,undefined,key),reload:returnToStrip,
+    lock(value){saving=value;body.inert=header.inert=tier.disabled=modePicker.disabled=value},
+    current:()=>!closed&&(breadth==='filmstrip'||breadth==='batch')&&page?.session===session});
+   return;
+  }
   if(missing>0){
    footer.append(button('Analyze remaining photos ('+missing+')',()=>task(analyze)));
   }
@@ -341,7 +372,7 @@ async function openLikelyGroups(breadth='started',at){
    const actions=el('div',undefined,'likely-tools');
    if(breadth!=='partial')actions.append(button('Check approved Sets for missing photos',()=>task(()=>switchList('partial')),'primary'));
    if(breadth==='closest')actions.append(button('Review more from post order',()=>task(()=>switchList('broader'))));
-   if(breadth==='shoots')actions.append(button('Review cross-post matches',()=>task(()=>switchList('closest'))));
+   if(breadth==='shoots')actions.append(button('Review post filmstrips',()=>task(()=>switchList('filmstrip'))),button('Review cross-post matches',()=>task(()=>switchList('closest'))));
    actions.append(button('Review unmatched photos',()=>task(async()=>{
     if(dirty){await refresh();dirty=false}
     await reviewUnmatched();
@@ -473,6 +504,9 @@ async function openLikelyGroups(breadth='started',at){
   comparison.append(suggestions);body.append(comparison);
   const suggestionTools=el('div',undefined,'likely-tools');
   suggestionTools.append(el('h3',page.remaining_group?'Remaining photos':'Suggested photos'));
+  if(breadth==='shoots'&&page.source_posts?.length){
+   suggestionTools.append(button('Post filmstrip',()=>task(()=>switchList('filmstrip',mode,page.source_posts[0].id))));
+  }
   if(!discarding){
    const split=button('Split group',()=>task(async()=>{
     state.selected.clear();state.splitting=true;await chooseTarget('');
@@ -568,12 +602,13 @@ async function openLikelyGroups(breadth='started',at){
    additions.append(el('h3','Possible additions'),el('small',discarding?'Check photos to discard.':'Check any photos to include when you approve.','muted'));
    for(const post of page.additions){
     const postHeading=el('div',undefined,'likely-tools');
-    postHeading.append(el('h4',post.label),button('View post',()=>openPost(post.post,post.photos[0].id),'small'));
+    postHeading.append(el('h4',post.label));
+    if(post.post)postHeading.append(button('View post',()=>openPost(post.post,post.photos[0].id),'small'));
     additions.append(postHeading);
     const start=batches.length;
     let batch;
     for(const p of post.photos){
-     if(!batch||batch.photos.length===12||batch.last+1!==p.source_position||batch.reason!==p.reason){
+     if(!batch||batch.photos.length===12||(post.post&&batch.last+1!==p.source_position)||batch.reason!==p.reason){
       const strip=el('div',undefined,'likely-strip'),bar=el('div',undefined,'likely-tools'),grid=el('div',undefined,'likely-photos');
       batch={photos:[],reason:p.reason,grid};batches.push(batch);
       const current=batch;
@@ -867,12 +902,12 @@ async function openLikelyGroups(breadth='started',at){
    viewButtons.get('checked').textContent='Checked ('+(discarding?state.discards.size:count)+')';drawChecked();sideControls?.schedule();
    for(const batch of batches){
     const first=batch.photos[0].source_position;
-    batch.note.textContent='#'+first+(first===batch.last?'':'–'+batch.last)+' · '+batch.reason;
+    batch.note.textContent=first==null?batch.reason:'#'+first+(first===batch.last?'':'–'+batch.last)+' · '+batch.reason;
    }
    for(const {control,photos,label,wholePost} of selectButtons){
     const all=photos.every(p=>state.selected.has(p.id));
     control.textContent=(all?'Uncheck ':'Select ')+(wholePost?'all ':'')+photos.length+(wholePost?' additions':'');
-    const range=wholePost?'':' from #'+photos[0].source_position+'–'+photos[photos.length-1].source_position;
+    const range=wholePost||photos[0].source_position==null?'':' from #'+photos[0].source_position+'–'+photos[photos.length-1].source_position;
     control.setAttribute('aria-label',control.textContent+range+' in '+label);
    }
    const entireGroup=count===page.photos.length&&page.photos.every(photo=>state.selected.has(photo.id));
@@ -994,5 +1029,5 @@ async function openLikelyGroups(breadth='started',at){
    }finally{saving=false;body.inert=header.inert=false;for(const b of buttons)b.disabled=false}
   }
  }
- await load(index);
+ await load(index,undefined,focusPost);
 }
