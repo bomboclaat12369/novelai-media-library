@@ -353,8 +353,9 @@ async function openLikelyGroups(breadth='started',at){
   const suggestionsInGroup=new Set(page.photos.map(photo=>photo.id));
   for(const post of page.additions||[])for(const photo of post.photos)suggestionsInGroup.add(photo.id);
   const eligible=page.photos.filter(p=>!p.unavailable_reason).map(p=>p.id);
-  const state=choices.get(page.key)||{selected:new Set(breadth==='started'?[]:eligible),target:page.destination,details:new Map()};
-  if(!state.selected)state.selected=new Set(breadth==='started'||state.splitting&&page.photos.length>2?[]:eligible);
+  const state=choices.get(page.key)||{target:page.destination,details:new Map()};
+  const startEmpty=breadth==='started'||page.check_individually||state.splitting&&page.photos.length>2;
+  if(!state.selected)state.selected=new Set(startEmpty?[]:eligible);
   for(const id of page.blocked_checked||[])state.selected.delete(id);
   state.known??=new Map();
   const discarding=!!state.discards;
@@ -463,6 +464,9 @@ async function openLikelyGroups(breadth='started',at){
    state.splitting||page.remaining_group?'Check one shoot at a time. After saving, the remaining photos stay here.':
    'Check the photos that belong to this shoot. Your selection is saved when you approve.';
   if(discarding||state.splitting||page.remaining_group)body.append(el('p',hint,'muted'));
+  if(page.check_individually&&!discarding){
+   body.append(el('p','Possible mixed shoots. The setting varies or the post has gaps. Check the photos that belong together.'));
+  }
 
   const nav=el('div',undefined,'likely-review-nav');nav.setAttribute('role','navigation');nav.setAttribute('aria-label','Group review views');body.append(nav);
   const comparison=el('div',undefined,'likely-comparison'), suggestions=el('section',undefined,'likely-suggestions');
@@ -811,7 +815,7 @@ async function openLikelyGroups(breadth='started',at){
    for(const [value,control] of viewButtons)control.setAttribute('aria-pressed',String(value===key));
    browser.open=key==='posts';drawChecked();
   }
-  setPane(state.pane||(posts.length&&!page.visual_only?'posts':'group'));
+  setPane(state.pane||(posts.length&&!page.visual_only&&!page.check_individually?'posts':'group'));
   function runDecision(action,hold=false){
    if(busy){if(!saving)status.textContent='Workbench is finishing the previous action. Try again in a moment.';return}
    return task(()=>decide(action,hold));

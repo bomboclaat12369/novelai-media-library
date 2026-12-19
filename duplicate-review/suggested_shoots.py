@@ -6,7 +6,8 @@ import numpy as np
 from likely_sets import identities, proposal_key
 from set_matching import WEIGHTS, evidence_vectors, post_ids
 
-RULE = 'shoot-neighbors-v1'
+RULE = 'shoot-neighbors-v2'
+SETTING_FLOOR = .4
 MAX_SHOOT = 80
 
 
@@ -52,7 +53,7 @@ def connections(ids, vectors, sources):
             if not shared and sources[i] and sources[j]:
                 continue
             a, b, c = np.sum(channels[i] * channels[j], axis=1) / WEIGHTS
-            if a < .45 or b < .25 or c < .4:
+            if a < .45 or b < .25 or c < SETTING_FLOOR:
                 continue
             close, far = sorted((ranks[i].get(j, 21), ranks[j].get(i, 21)))
             strength = float(matrix[i] @ matrix[j])
@@ -103,7 +104,7 @@ def shoot_candidates(sources, links):
                 continue
             score = (.5*mean + .2*min(best) + .15*dense + .1*(component == members)
                      + .05*min(1, len(component)/10))
-            candidates.append((score, post, sorted(component)))
+            candidates.append((score, post, sorted(component), component != members))
     return sorted(candidates, key=lambda row: (-row[0], row[1], row[2]))
 
 
@@ -121,7 +122,17 @@ def visual_candidates(sources, links, taken):
                 group.append(other)
             if len(group) == 12:
                 break
-        yield score, None, group
+        yield score, None, group, False
+
+
+def needs_review(members, positions, vectors):
+    # On split posts, a chain of strong links can bridge two different settings.
+    # Also check interleaved runs. Allow a single missing shot in the span.
+    order = positions.values()
+    if max(order) - min(order) + 1 - len(members) > 1:
+        return True
+    settings = np.stack([vectors[i].reshape(3, -1)[2] for i in members])
+    return bool((settings @ settings.T).min() < SETTING_FLOOR * WEIGHTS[2])
 
 
 def suggestions(items, vectors, free, mixed, dismissed, index):
@@ -142,7 +153,7 @@ def suggestions(items, vectors, free, mixed, dismissed, index):
     links = connections(ids, valid, sources)
     rows, taken = [], set()
     for candidates in (shoot_candidates(sources, links), visual_candidates(sources, links, taken)):
-        for score, post, group in candidates:
+        for score, post, group, partial in candidates:
             if taken.intersection(group):
                 continue
             members = [ids[i] for i in group]
@@ -158,7 +169,8 @@ def suggestions(items, vectors, free, mixed, dismissed, index):
             reason = ('Shared post and similar clothing or setting. Check for changes of shoot.'
                       if post else 'Visual match only. Some photos have no source post to check.')
             rows.append(dict(key=key, members=members, posts=origins, positions=positions,
+                             check_individually=partial and needs_review(members, positions, valid),
                              target=None, alternatives=[], references=[], source_links=[],
                              reference_evidence={}, rule_version=RULE, run_reason=reason,
                              strength=round(float(score), 5)))
-    return rows
+    return sorted(rows, key=lambda row: row['check_individually'])

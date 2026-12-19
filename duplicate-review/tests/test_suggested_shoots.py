@@ -10,7 +10,7 @@ from test_organizer import fixture
 from organizer_finish_shoot import SourceIndex
 from organizer_likely_sets import load_page
 from set_matching import WEIGHTS
-from suggested_shoots import suggestions
+from suggested_shoots import needs_review, suggestions
 
 
 class ShootTests(unittest.TestCase):
@@ -53,6 +53,21 @@ class ShootTests(unittest.TestCase):
         self.assertEqual(len(set(ids)&{'6','7'}), 1)
         self.assertEqual(len(set(ids)),len(ids))
 
+    def test_split_post_review(self):
+        ids = ['0', '1', '2']
+        self.assertFalse(needs_review(ids, dict(zip(ids, (1, 2, 4))), self.vectors))
+        self.assertTrue(needs_review(ids, dict(zip(ids, (1, 2, 5))), self.vectors))
+        # A setting switch can hide behind intermediate photos with similar backgrounds.
+        for i in range(6):
+            angle = i * np.pi / 10
+            self.vectors[str(i)].reshape(3, -1)[2, :2] = np.sqrt(WEIGHTS[2]) * np.array(
+                [np.cos(angle), np.sin(angle)])
+        rows = self.groups()
+        flagged = [row for row in rows if row['check_individually']]
+        self.assertEqual(flagged, [rows[-1]])
+        self.assertEqual(set(flagged[0]['members']), set(map(str, range(6))))
+        self.assertFalse(any(row['check_individually'] for row in self.groups(excluded=map(str, range(6, 12)))))
+
     def test_disposable_organizer(self):
         with tempfile.TemporaryDirectory() as directory:
             engine,bulk,org,ids = fixture(directory)
@@ -63,6 +78,7 @@ class ShootTests(unittest.TestCase):
                 return org.mutate(action,dict(job=job,revision=org.state().get('revision',0),**options))
             before = org.sets()
             page = load()
+            self.assertFalse(page['check_individually'])
             self.assertGreater(page['total'],0)
             self.assertEqual(before,org.sets())
             members=[i['id'] for i in page['photos']]

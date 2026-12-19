@@ -180,6 +180,7 @@ def remainder(organizer, row, members, breadth, placed=()):
              for i in members}
     return {'key': 'remaining:' + proposal_key(organizer.catalog, members, None),
             'parent_group': row.get('parent_group') or row['key'], 'members': members,
+            'check_individually': bool(row.get('check_individually')),
             'posts': posts, 'positions': {i: row['positions'][i] for i in members if i in row['positions']},
             'matching_sources': sources, 'breadth': breadth, 'placed_sets': list(dict.fromkeys(placed or row.get('placed_sets', ()))),
             'target': None, 'alternatives': [], 'references': [], 'reference_evidence': {}, 'source_links': [],
@@ -533,6 +534,8 @@ def page(organizer, review, body, state):
         answer['destination_members'] = destination_photos(organizer, destination)
     if review.breadth == 'started':
         answer['visual_only'] = all(hit.get('visual') for hit in row.get('seeded_hits', {}).values())
+    if review.breadth == 'shoots':
+        answer['check_individually'] = bool(row.get('check_individually'))
     answer.update(key=row['key'], proposed_target=row['target'], destination=chosen, new_name=new_name(used),
                   remaining_group=bool(row.get('parent_group')), separate_name=separate_name,
                   blocked_checked=sorted(blocked),

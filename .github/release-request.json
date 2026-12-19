@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "id": "suggested-shoots-2.0.143",
+  "id": "suggested-shoots-2.0.144",
   "components": ["workbench"],
-  "workbench_notes": "Open Auto-match Sets and select Suggested shoots to review groups from a shared post or strong visual matches when post information is missing. Approve a group, adjust individual photos, split or dismiss. Automatic placement rules stay unchanged.",
+  "workbench_notes": "In Auto-match Sets, choose Suggested shoots. Review stronger groups first and approve them in one click. Possible mixed shoots from split posts appear last with a warning and start unchecked. Automatic placement rules stay unchanged.",
   "publish": true
 }
