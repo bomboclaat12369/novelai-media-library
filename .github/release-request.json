@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "id": "workbench-outfit-boundaries-2.0.150",
+  "id": "workbench-outfit-discovery-2.0.151",
   "components": ["workbench"],
-  "workbench_notes": "Photoshoot ranks suggestions using outfit, setting and original upload order. Possible outfit changes in Suggested shoots need individual checks. Check a whole matching group together before saving or use Show all for weaker candidates. More isolated cross-post pairs are available for review. Strict automatic assignment and duplicate sensitivity are unchanged.",
+  "workbench_notes": "Suggested shoots now looks for additional groups across posts and inside large uploads. Photoshoot suggestions use garment, color, pattern and accessory clues from the existing scan. Review before saving and use Show all for weaker matches. Automatic assignment and duplicate checks are unchanged.",
   "publish": true
 }

@@ -5,9 +5,10 @@ import numpy as np
 from bulk import clothing
 
 from likely_sets import identities, proposal_key
-from set_matching import WEIGHTS, evidence_vectors, post_ids
+from set_matching import WEIGHTS, channel_agreement, evidence_vectors, post_ids
 
 RULE = 'shoot-neighbors-v3'
+RECOVERY = 'outfit-neighbors-v1'
 SETTING_FLOOR = .4
 MAX_SHOOT = 80
 
@@ -144,6 +145,109 @@ def outfit_warning(members, vectors):
     # Don't use absent or ambiguous clothing to split a shoot.
     dressed = outfits[[r['state']=='present' for r in clothing.classify(outfits)]]
     return bool(len(dressed)>=3 and (dressed @ dressed.T).min()<.70)
+
+
+def outfit_links(ids, matrix, sources, index):
+    """Compare nearby views and small upload runs, including inside large compilations."""
+    top = neighborhoods(matrix)
+    row_by_id = {ident:i for i,ident in enumerate(ids)}
+    floor = [float(matrix[i] @ matrix[row[-1]]) for i,row in enumerate(top)]
+    details = matrix[:,:768] @ clothing.detail_axes().T / np.sqrt(WEIGHTS[0])
+    edges = defaultdict(dict)
+    seeds = []
+    for i, ident in enumerate(ids):
+        candidates = set(top[i])
+        for post in sources[i]:
+            upload = index.uploads.get((post,ident))
+            if upload:
+                series = index.series[post,upload]
+                if len(series) <= 32:
+                    candidates.update(row_by_id[k] for k in series if row_by_id.get(k,-1) > i)
+            if len(index.orders[post]) <= 20:
+                candidates.update(row_by_id[k] for k in index.orders[post] if row_by_id.get(k,-1) > i)
+        for j in candidates:
+            if j < i and (i in top[j] or j in edges[i]):
+                continue
+            visual = float(matrix[i] @ matrix[j])
+            if visual < .56:
+                continue
+            garment, scene, outer = channel_agreement(matrix[i],matrix[j])
+            if garment < .59 or scene < .31 or outer < .40:
+                continue
+            other = ids[j]
+            shared = sources[i] & sources[j]
+            same_upload = any(index.uploads.get((p,ident)) and
+                              index.uploads[p,ident] == index.uploads.get((p,other)) for p in shared)
+            compact = any(len(index.orders[p]) <= 20 for p in shared)
+            close = any(abs(index.positions[p][ident]-index.positions[p][other]) <= 3 for p in shared)
+            # Without a source clue, demand agreement on the setting as well.
+            if not (same_upload or compact or close) and outer < .80:
+                continue
+            delta = float(np.linalg.norm(details[i]-details[j]))
+            margin = min(.10, visual - max(floor[i],floor[j]))
+            score = (.60*garment + .40*outer + .60*margin + .70*(.085-delta)
+                     + (.14 if same_upload else .055 if compact else 0) + (.045 if close else 0))
+            if score < .80:
+                continue
+            edges[i][j] = edges[j][i] = float(score)
+            if score >= .94 and (same_upload or compact or (j in top[i][:10] and i in top[j][:10])):
+                seeds.append((-float(score),min(i,j),max(i,j)))
+    return sorted(seeds), edges
+
+
+def recover(items, vectors, index, families, mixed, dismissed, reserved):
+    """Offer groups of three or more after existing shoots and pairs have first choice."""
+    known = {h for i in reserved for h in families[i]}
+    ids, sources = [], []
+    valid = evidence_vectors({i:items[i] for i in families if i not in reserved}, vectors)
+    for ident in sorted(valid):
+        item = items[ident]
+        if (not item.get('sha') or item.get('existing_sets') or families[ident] & known
+                or mixed.intersection(item.get('sources', {}))):
+            continue
+        known.update(families[ident])
+        ids.append(ident)
+        sources.append({p for p in post_ids(item) if ident in index.positions.get(p, {})})
+    if len(ids) < 3:
+        return []
+    def origin(posts):
+        return min(posts, key=lambda p:(len(index.orders[p]),p), default=None)
+
+    seeds, edges = outfit_links(ids, np.stack([valid[i] for i in ids]), sources, index)
+    taken, rows = set(), []
+    for _, i, j in seeds:
+        if i in taken or j in taken:
+            continue
+        group = [i,j]
+        common = (edges[i].keys() & edges[j].keys()) - taken
+        for k in sorted(common, key=lambda k:(-min(edges[i][k],edges[j][k]),k)):
+            # Require a direct link to every member. A single bridge can't join outfits.
+            scores = [edges[k].get(n,0) for n in group]
+            if min(scores) >= .80 and sum(scores) >= .88*len(group) and max(scores) >= .915:
+                group.append(k)
+            if len(group) == 32:
+                break
+        if len(group) < 3:
+            continue
+        taken.update(group)
+        members = [ids[n] for n in group]
+        key = proposal_key(items,members,None)
+        if key in dismissed or (dismissed and any(
+                proposal_key(items,[a,b],None) in dismissed
+                for n,a in enumerate(members) for b in members[:n])):
+            continue
+        shared = set.intersection(*(sources[n] for n in group))
+        posts = {ids[n]:origin(shared or sources[n]) for n in group}
+        positions = {k:index.positions[p][k]+1 for k,p in posts.items() if p}
+        members.sort(key=lambda k:(posts[k] or '',positions.get(k,0),k))
+        conflict = outfit_warning(members, valid)
+        rows.append(dict(key=key, members=members, posts=posts, positions=positions,
+                         outfit_warning=conflict, check_individually=conflict,
+                         target=None, alternatives=[], references=[], source_links=[],
+                         reference_evidence={}, rule_version=RECOVERY,
+                         run_reason='Similar outfit details and surroundings. Check that these photos belong together.',
+                         strength=round(min(edges[a][b] for n,a in enumerate(group) for b in group[:n]),5)))
+    return rows
 
 
 def suggestions(items, vectors, free, mixed, dismissed, index, families=None, reserved=None):

@@ -103,8 +103,9 @@ def batches(suggestions):
         if row['check_individually']:
             continue
         pair = row.get('rule_version') in post_pairs.PAIR_RULES
-        if not rows or len(rows) == 20 or size + len(row['members']) > 96 or (pair and
-                row['rule_version'] != rows[0]['evidence'].get('rule_version')):
+        prior = rows[0]['evidence'].get('rule_version') if rows else None
+        split = (pair or prior in post_pairs.PAIR_RULES) and row.get('rule_version') != prior
+        if not rows or len(rows) == 20 or size + len(row['members']) > 96 or split:
             rows = []
             result[f'batch-{len(result)+1}'] = rows
             size = 0

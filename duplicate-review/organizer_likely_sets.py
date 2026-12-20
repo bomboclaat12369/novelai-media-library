@@ -216,8 +216,11 @@ def load_snapshot(organizer, body):
         suggestions = suggested_shoots.suggestions(review.items, review.vectors, free, mixed, dismissed, source_index, families, reserved)
         receipts = post_pairs.complete_receipts(intake, review.items, source_index.orders) - held_posts
         _,pairs = post_pairs.find(review.items,review.vectors,source_index,families,mixed,dismissed,receipts,reserved)
-        # Keep existing group numbers stable and put pairs on their own batch pages.
+        # Reserve all original proposals before looking for additional outfit groups.
         suggestions.extend(pairs)
+        reserved.update(i for row in pairs for i in row['members'])
+        suggestions.extend(suggested_shoots.recover(review.items, review.vectors, source_index,
+                                                    families, mixed, dismissed, reserved))
         review.shoot_counts = dict(shoots=len(suggestions), pairs=len(pairs),
                                    batch=sum(not r['check_individually'] for r in suggestions))
         if breadth == 'batch':

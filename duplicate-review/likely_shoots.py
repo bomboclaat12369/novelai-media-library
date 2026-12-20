@@ -20,7 +20,7 @@ def appearance_scores(matrix, references, outfit):
     return matrix @ references.T
 
 
-PHOTO_REVIEW_RULE = 'shoot-review-outfit-series-v2'
+PHOTO_REVIEW_RULE = 'shoot-review-outfit-details-v3'
 FOCUSED_SCORE = .80
 FRAGMENT_SCORE = .84
 
@@ -71,6 +71,13 @@ def review_similarities(matrix, ids, vectors, seeds):
     # Only compare clearly clothed views. A removed layer or missing view
     # is not evidence for a different outfit. Reuse cached visual features.
     scale = np.sqrt(WEIGHTS[0])
+    # A bounded adjustment against that same reference, never a veto. Similar
+    # colors or patterns alone can't override the outfit and context checks.
+    axes = clothing.detail_axes().T / scale
+    details = matrix[:,:768] @ axes
+    reference = (chosen[:,:768] @ axes)[best]
+    delta = np.linalg.norm(details-reference, axis=1)
+    rank += np.clip(25*(.075-delta), -1.5, 1.)
     dressed = [r['state']=='present' for r in clothing.classify(chosen[:,:768]/scale)]
     conflict = np.zeros(len(ids), dtype=bool)
     if sum(dressed) >= 2:

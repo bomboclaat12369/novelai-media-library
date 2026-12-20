@@ -44,7 +44,20 @@ PROMPTS = {
 }
 
 
-def build(root, output):
+DETAILS = {
+    'garment': ['a dress', 'a jacket', 'a sweater', 'a t-shirt', 'a tank top', 'a skirt',
+                'denim jeans', 'shorts', 'leggings', 'a one-piece swimsuit', 'a bikini',
+                'a lingerie set', 'a bodysuit', 'a sports bra', 'a blouse', 'a hoodie'],
+    'color': ['black', 'white', 'gray', 'red', 'pink', 'orange', 'yellow', 'green', 'blue',
+              'turquoise', 'purple', 'brown', 'beige'],
+    'pattern': ['striped', 'floral print', 'plain solid color', 'plaid', 'polka dot',
+                'animal print', 'camouflage', 'lace', 'metallic', 'denim', 'leather'],
+    'accessory': ['sunglasses', 'a baseball cap', 'a hat', 'a scarf', 'a headband',
+                  'a choker necklace', 'knee-high boots', 'a pair of stockings'],
+}
+
+
+def build(root, output, *, details=False):
     for name, digest in [('text_model.onnx', TEXT_SHA), ('tokenizer.json', TOKEN_SHA)]:
         if hashlib.sha256((root/name).read_bytes()).hexdigest() != digest:
             raise ValueError('Checksum mismatch: '+name)
@@ -54,14 +67,20 @@ def build(root, output):
     options = ort.SessionOptions();options.intra_op_num_threads=4;options.inter_op_num_threads=1
     session = ort.InferenceSession(str(root/'text_model.onnx'), sess_options=options, providers=['CPUExecutionProvider'])
     rows = []
-    for kind, prompts in PROMPTS.items():
-        for prompt in prompts:
+    for kind, prompts in (DETAILS if details else PROMPTS).items():
+        for term in prompts:
+            prompt = term
+            if details:
+                subject = term+' clothing' if kind in ('color','pattern') else term
+                prompt = 'a photograph of a woman wearing '+subject
             ids = np.array([tokenizer.encode(prompt).ids], dtype=np.int64)
             vector = session.run(None, {'input_ids':ids})[0].reshape(-1)
             vector = vector / np.linalg.norm(vector)
             if vector.size != 768 or not np.isfinite(vector).all():raise ValueError('Invalid text vector')
-            rows.append({'kind':kind, 'text':prompt, 'vector':[round(float(value),8) for value in vector]})
-    data = {'recipe':'garment-cues-1','model':MODEL,'revision':REVISION,
+            values = (np.rint(32767*vector).astype(int).tolist() if details else
+                      [round(float(value),8) for value in vector])
+            rows.append({'kind':kind, 'text':prompt, 'vector':values})
+    data = {'recipe':'outfit-details-1' if details else 'garment-cues-1','model':MODEL,'revision':REVISION,
             'image_model_sha':IMAGE_SHA,'text_model_sha':TEXT_SHA,'tokenizer_sha':TOKEN_SHA,
             'license':'Apache-2.0','sequence_length':64,'rows':rows}
     output.write_text(json.dumps(data,separators=(',',':'))+'\n',encoding='utf-8')
@@ -70,5 +89,9 @@ def build(root, output):
 
 if __name__ == '__main__':
     parser=argparse.ArgumentParser();parser.add_argument('model_dir',type=Path)
-    parser.add_argument('--output',type=Path,default=Path(__file__).resolve().parents[1]/'duplicate-review/bulk/clothing-anchors.json')
-    args=parser.parse_args();build(args.model_dir,args.output)
+    parser.add_argument('--output',type=Path)
+    parser.add_argument('--details',action='store_true',help='Build garment, color, pattern and accessory comparisons')
+    args=parser.parse_args()
+    filename='outfit-details.json' if args.details else 'clothing-anchors.json'
+    build(args.model_dir,args.output or Path(__file__).resolve().parents[1]/'duplicate-review/bulk'/filename,
+          details=args.details)

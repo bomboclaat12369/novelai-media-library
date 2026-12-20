@@ -34,6 +34,20 @@ def inventory(axes, sources):
 
 
 class MatcherTests(unittest.TestCase):
+    def test_detail_similarity_breaks_equal_visual_scores_without_hiding_results(self):
+        from likely_shoots import review_similarities
+        from bulk import clothing
+        axes = clothing.detail_axes()
+        self.assertEqual(axes.shape,(48,768))
+        self.assertTrue(np.isfinite(axes).all())
+        refs = {i:descriptor(0) for i in 'ab'}
+        vectors = dict(refs,c=descriptor({0:4,1:1},0,0),d=descriptor({0:4,2:1},0,0))
+        with patch('likely_shoots.clothing.detail_axes',return_value=np.eye(768,dtype=np.float32)[[2]]):
+            visual,rank = review_similarities(np.stack(list(vectors.values())),list(vectors),vectors,'ab')
+        self.assertEqual(visual['c'],visual['d'])
+        self.assertGreater(rank['c'][0],rank['d'][0])
+        self.assertLessEqual(rank['c'][0]-rank['d'][0],2.501)
+
     def test_garment_change_and_partial_evidence_in_one_series(self):
         from types import SimpleNamespace
         from likely_shoots import FOCUSED_SCORE, review_score, review_similarities, source_anchors

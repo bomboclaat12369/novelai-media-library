@@ -21,6 +21,22 @@ def anchors():
     return matrix,[r['kind'] for r in data['rows']],data['image_model_sha']
 
 
+@lru_cache(maxsize=1)
+def detail_axes():
+    """Center each prompt family before projection so shared wording cancels out."""
+    data = json.loads(Path(__file__).with_name('outfit-details.json').read_text(encoding='utf-8'))
+    if data['recipe'] != 'outfit-details-1' or data['image_model_sha'] != anchors()[2]:
+        raise ValueError('Incompatible outfit detail features')
+    axes = []
+    # Color is most distinctive. A missing accessory should carry very little weight.
+    for kind, count, weight in [('garment',16,.5), ('color',13,1.), ('pattern',11,.6), ('accessory',8,.25)]:
+        rows = np.array([r['vector'] for r in data['rows'] if r['kind']==kind], dtype=np.float32) / 32767
+        if rows.shape != (count,768) or not np.allclose(np.linalg.norm(rows,axis=1), 1, atol=.001):
+            raise ValueError('Invalid outfit detail features')
+        axes.append(weight * (rows - rows.mean(axis=0)))
+    return np.concatenate(axes)
+
+
 def classify(vectors,model_sha=None):
     matrix,kinds,image_sha=anchors()
     if model_sha is not None and model_sha!=image_sha:raise ValueError('Clothing cues require a matching image-model version.')

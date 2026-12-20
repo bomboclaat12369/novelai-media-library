@@ -10,10 +10,69 @@ from test_organizer import fixture
 from organizer_finish_shoot import SourceIndex
 from organizer_likely_sets import load_page
 from set_matching import WEIGHTS
-from suggested_shoots import needs_review, suggestions
+from suggested_shoots import RECOVERY, needs_review, recover, suggestions
 
 
 class ShootTests(unittest.TestCase):
+    def test_cross_post_review_save_undo_and_dismiss(self):
+        with tempfile.TemporaryDirectory() as directory:
+            _,bulk,org,ids = fixture(directory)
+            for ident in ids[6:12]:
+                item = bulk.current['source_catalog'][ident]
+                source = dict(item['origins'][0],key='post:'+ident)
+                item.update(origins=[source], sources={source['key']:source})
+            bulk.persist()
+            org.bound = None
+            job = bulk.current['id']
+            def load():
+                return load_page(org,dict(job=job,breadth='shoots',include_queue=True))
+            def act(action, page, **extra):
+                return org.mutate(action,dict(job=job,revision=org.state().get('revision',0),
+                                  session=page['session'],key=page['key'],**extra))
+            before = org.sets()
+            first = load()
+            page = load_page(org,dict(job=job,session=first['session'],offset=first['total']-1))
+            self.assertIn('Similar outfit details',page['source_reason'])
+            members = [i['id'] for i in page['photos']]
+            self.assertEqual(set(members),set(ids[6:12]))
+            self.assertEqual(before,org.sets())
+            result = act('approve_likely',page,ids=members,target='',name='Combined')
+            self.assertEqual(org.sets()[result['state']['undo']['id']]['members'],members)
+            act('undo',page)
+            self.assertEqual(before,org.sets())
+            act('dismiss_likely',dict(load(),key=page['key']))
+            self.assertNotIn(page['key'],[r['key'] for r in load()['queue']])
+
+    def test_large_post_keeps_outfits_separate_and_respects_exclusions(self):
+        from test_auto_sets import descriptor
+        from likely_sets import proposal_key
+        post = 'forum:mix'
+        index = SourceIndex(self.items,self.posts)
+        index.orders[post].extend(['missing']*100)
+        ids = [str(i) for i in range(12)]
+        families = {i:{i} for i in ids}
+        families['6'].add('0')
+        self.items['7']['existing_sets'] = ['placed']
+        self.items['8']['media_type'] = 'video'
+        self.items['9']['quarantine_only'] = True
+        vectors = {i:descriptor(int(i)%2,0,0) for i in ids}
+        vectors['10'][0] = np.nan
+        def run(mixed=set(),dismissed=set()):
+            return recover(self.items,vectors,index,families,mixed,dismissed,{'11'})
+        rows = run()
+        self.assertEqual([r['members'] for r in rows],[['0','2','4'],['1','3','5']])
+        self.assertEqual(run(), rows)
+        self.assertFalse(run({post}))
+        self.assertEqual(run(dismissed={proposal_key(self.items,['0','4'],None)}),rows[1:])
+        self.assertEqual(run(dismissed={rows[0]['key']}),rows[1:])
+
+    def test_batch_does_not_mix_pairs_and_recovered_groups(self):
+        import post_pairs, post_filmstrip
+        rows = [dict(members=list(g),rule_version=rule,check_individually=False)
+                for g,rule in [('ab',post_pairs.PAIR),('cde',RECOVERY)]]
+        batches = post_filmstrip.batches(rows)
+        self.assertEqual([[r['number'] for r in b] for b in batches.values()],[[1],[2]])
+
     def test_same_setting_outfit_change_requires_review_but_removed_layer_does_not(self):
         from unittest.mock import patch
         from suggested_shoots import outfit_warning
