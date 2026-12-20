@@ -501,7 +501,8 @@ def related_page(organizer, review, body, state):
     with organizer.db() as db:
         groups, _, mixed, free = reviewable_photos(organizer, state, db)
         destination = destination_group(organizer, groups, body.get('target'))
-        result = organizer.related(body,review=True,group_window=window if compare else None)
+        result = organizer.related(body,review=True,group_window=window if compare else None,
+                                   shoots=review.breadth=='shoots')
         if window and set(row['members']) != set(body['ids']):
             window.clear()
         ids = {photo['id'] for photo in result['images']} | window.keys()

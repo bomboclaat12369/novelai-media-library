@@ -2,13 +2,14 @@
 from collections import defaultdict
 from math import exp
 import numpy as np
+from video_outfits import clothing_clash
 from bulk import clothing
 
 from likely_sets import identities, proposal_key
 from set_matching import WEIGHTS, channel_agreement, evidence_vectors, post_ids
 
-RULE = 'shoot-neighbors-v3'
-RECOVERY = 'outfit-neighbors-v1'
+RULE = 'shoot-neighbors-v4'
+RECOVERY = 'outfit-neighbors-v2'
 SETTING_FLOOR = .4
 MAX_SHOOT = 80
 
@@ -137,13 +138,22 @@ def needs_review(members, positions, vectors):
     return bool((settings @ settings.T).min() < SETTING_FLOOR * WEIGHTS[2])
 
 
+def outfit_colors(members, vectors):
+    outfits = np.stack([vectors[i][:768] for i in members]) / np.sqrt(WEIGHTS[0])
+    return clothing.clear_colors(outfits @ clothing.detail_axes().T, clothing.classify(outfits))
+
+
 def outfit_warning(members, vectors):
     """A possible outfit switch needs manual checks, even in a single post."""
-    if len(members)<3:
+    if len(members)<2:
         return False
     outfits = np.stack([vectors[i][:768] for i in members]) / np.sqrt(WEIGHTS[0])
     # Don't use absent or ambiguous clothing to split a shoot.
-    dressed = outfits[[r['state']=='present' for r in clothing.classify(outfits)]]
+    states = clothing.classify(outfits)
+    colors = set(clothing.clear_colors(outfits @ clothing.detail_axes().T, states)) - {None}
+    if any(clothing_clash(a,b) for a in colors for b in colors):
+        return True
+    dressed = outfits[[r['state']=='present' for r in states]]
     return bool(len(dressed)>=3 and (dressed @ dressed.T).min()<.70)
 
 
@@ -196,7 +206,7 @@ def outfit_links(ids, matrix, sources, index):
 
 
 def recover(items, vectors, index, families, mixed, dismissed, reserved):
-    """Offer groups of three or more after existing shoots and pairs have first choice."""
+    """Look for remaining groups after existing shoots and pairs have first choice."""
     known = {h for i in reserved for h in families[i]}
     ids, sources = [], []
     valid = evidence_vectors({i:items[i] for i in families if i not in reserved}, vectors)
@@ -229,12 +239,28 @@ def recover(items, vectors, index, families, mixed, dismissed, reserved):
                 break
         if len(group) < 3:
             continue
-        taken.update(group)
         members = [ids[n] for n in group]
         key = proposal_key(items,members,None)
         if key in dismissed or (dismissed and any(
                 proposal_key(items,[a,b],None) in dismissed
                 for n,a in enumerate(members) for b in members[:n])):
+            taken.update(group)
+            continue
+        # A repeated, unambiguous color can isolate a conflicting view even
+        # when framing and upload order made the whole group look similar.
+        colors = outfit_colors(members, valid)
+        repeated = {c for c in colors if c and colors.count(c)>=2}
+        if len(repeated)==1:
+            anchor = repeated.pop()
+            keep = [n for n,c in zip(group,colors) if not clothing_clash(anchor,c)]
+            if len(keep)!=len(group):
+                # Retain a two-photo remainder only on an original seed link.
+                if len(keep)>=3 or keep==[i,j]:
+                    group = keep
+                    members = [ids[n] for n in group]
+                    key = proposal_key(items,members,None)
+        taken.update(group)
+        if key in dismissed:
             continue
         shared = set.intersection(*(sources[n] for n in group))
         posts = {ids[n]:origin(shared or sources[n]) for n in group}

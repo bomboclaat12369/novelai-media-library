@@ -37,6 +37,24 @@ def detail_axes():
     return np.concatenate(axes)
 
 
+# Matches the 13 color prompts after the 16 garment prompts in outfit-details-1.
+_COLORS = ('black','white','gray','red','pink','orange','yellow','green',
+           'blue','teal','purple','brown','beige')
+
+
+def clear_colors(details, states):
+    """Only a distinct winning color on a clearly clothed view is evidence."""
+    colors = []
+    for row, state in zip(details, states):
+        scores = row[16:29]
+        if state['state'] != 'present' or len(scores) != len(_COLORS):
+            colors.append(None)
+            continue
+        second, best = scores.argsort()[-2:]
+        colors.append(_COLORS[best] if scores[best] >= .05 and scores[best]-scores[second] >= .025 else None)
+    return colors
+
+
 def classify(vectors,model_sha=None):
     matrix,kinds,image_sha=anchors()
     if model_sha is not None and model_sha!=image_sha:raise ValueError('Clothing cues require a matching image-model version.')

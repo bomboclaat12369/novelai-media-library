@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "id": "workbench-deeper-group-review-2.0.153",
+  "id": "workbench-outfit-color-review-2.0.154",
   "components": ["workbench"],
-  "workbench_notes": "Suggested shoots can now compare larger and partial groups up to 90 ranked photos deep. Check strong matches together and inspect other photos individually. Only your checked photos are saved. Approve both and automatic matching stay strict.",
+  "workbench_notes": "Suggested shoots now checks for conflicting outfit colors even in the same post. Missing clothing evidence stays neutral. Find the rest shows up to 90 best matches per page without widening Check all or Approve both.",
   "publish": true
 }

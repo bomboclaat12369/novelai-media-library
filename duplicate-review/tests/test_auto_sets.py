@@ -34,6 +34,26 @@ def inventory(axes, sources):
 
 
 class MatcherTests(unittest.TestCase):
+    def test_mixed_hues_and_missing_clothing_are_not_positive_color_evidence(self):
+        from bulk import clothing
+        details=np.zeros((5,48))
+        details[:,16+5]=.08
+        details[1,16+7]=.15
+        details[2,16+7]=.07
+        states=[{'state':s} for s in ('present','present','present','limited','uncertain')]
+        self.assertEqual(clothing.clear_colors(details,states),['orange','green',None,None,None])
+
+    def test_clear_color_change_overrides_close_framing_and_post_order(self):
+        from likely_shoots import review_similarities
+        vectors={i:descriptor(0) for i in 'abcd'}
+        with patch('likely_shoots.clothing.classify',side_effect=[
+                [{'state':'present'}]*2,[{'state':'present'}]*3+[{'state':'limited'}]]), \
+             patch('likely_shoots.clothing.clear_colors',side_effect=[
+                ['orange','orange'],['orange','orange','green',None]]):
+            _,scores=review_similarities(np.stack(list(vectors.values())),list(vectors),vectors,'ab')
+        self.assertTrue(scores['c'][3])
+        self.assertFalse(scores['d'][3])
+
     def test_detail_similarity_breaks_equal_visual_scores_without_hiding_results(self):
         from likely_shoots import review_similarities
         from bulk import clothing
@@ -133,6 +153,26 @@ class OrganizerAutoSetTests(unittest.TestCase):
 
     def act(self,action,**params):
         return self.org.mutate(action,{'job':'fixture-job','revision':self.org.state()['revision'],**params})
+
+    def test_focused_shoot_page_expands_without_expanding_group_shortcuts(self):
+        org=self.org
+        org.bind()
+        keys=[str(i) for i in range(97)]
+        org.catalog={k:dict(sources={}) for k in keys}
+        org.vector_ids=keys
+        org.vector_by_id={k:descriptor(0) for k in keys}
+        org.matrix=np.stack(list(org.vector_by_id.values()))
+        body=dict(ids=keys[:2],focused=True)
+        with patch.object(org,'bind'), patch.object(org,'sets',return_value={}), \
+             patch.object(org,'image',side_effect=lambda i:dict(id=i)):
+            first=org.related(body,review=True,shoots=True)
+            second=org.related(dict(body,offset=90),review=True,shoots=True)
+            normal=org.related(body,review=True)
+            self.assertEqual(len(first['images']),90)
+            self.assertEqual(len(second['images']),5)
+            self.assertEqual(len(normal['images']),30)
+            self.assertEqual(first['fragment_candidates'],normal['fragment_candidates'])
+            self.assertEqual({p['id'] for p in first['images']+second['images']},set(keys[2:]))
 
     def test_focus_prefers_shoot_support_but_retains_the_broad_list(self):
         # Same source, different outfit. A different post has the same shoot.

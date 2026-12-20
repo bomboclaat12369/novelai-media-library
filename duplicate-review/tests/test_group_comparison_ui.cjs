@@ -59,6 +59,25 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/play
     assert(await page.evaluate(()=>data.sets.some(s=>s.members.length===11)));
     await dialog.getByRole('button',{name:'Undo last review'}).click();
     await page.waitForFunction(n=>data.sets.length===n&&!busy,original);
+    // Exercise the same sidebar renderer beyond a full focused page.
+    const offsets=await page.evaluate(()=>{
+      const area=document.createElement('div'),seen=[];
+      document.body.append(area);
+      function draw(offset){
+        const count=Math.min(90,93-offset);
+        paintRelatedResults(area,{sets:[],posts:[],total:93,offset,page_size:90,images:Array.from({length:count},(_,i)=>({id:offset+i}))},
+          {inline:true,focused:true,tile:p=>document.createTextNode(String(p.id)),goPage:draw});
+        seen.push(offset);
+      }
+      draw(0);
+      for(const action of ['Next','Previous']){
+        const control=[...area.querySelectorAll('button')].find(b=>b.textContent===action);
+        control.click();
+      }
+      area.remove();
+      return seen;
+    });
+    assert.deepEqual(offsets,[0,90,0]);
     assert.deepEqual(errors,[]);
     console.log('Verified partial group comparison, individual checks, narrow view, Back, approval and Undo.');
   }finally{if(browser)await browser.close();server.kill()}

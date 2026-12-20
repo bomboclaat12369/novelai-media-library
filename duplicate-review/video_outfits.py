@@ -98,6 +98,11 @@ def clash(hue, other):
     return bool(hue and other and frozenset((hue,other)) in OPPOSITES)
 
 
+def clothing_clash(a, b):
+    # Only the clothing prompts distinguish orange fabric from warm skin.
+    return clash(a, b) or {a,b} == {'orange','green'}
+
+
 def color_adjustment(group, colors):
     """A repeated clothing hue boosts matching tags. Never remove a candidate."""
     tags = tagged_hues(group)

@@ -208,9 +208,10 @@ function paintRelatedResults(area,r,actions){
  const remaining=r.images.filter(p=>!grouped.has(p.id));
  if(grouped.size&&remaining.length)additions.append(el('div','Other matches','section-title'));
  if(remaining.length)grid(remaining);
- if(r.total>30){
+ const pageSize=r.page_size||30;
+ if(r.total>pageSize){
   const row=el('div',undefined,'row');
-  for(const [label,delta] of [['Previous',-30],['Next',30]]){
+  for(const [label,delta] of [['Previous',-pageSize],['Next',pageSize]]){
    const to=(r.offset||0)+delta, b=button(label,()=>actions.goPage(to));b.disabled=to<0||to>=r.total;row.append(b);
   }
   additions.append(row);

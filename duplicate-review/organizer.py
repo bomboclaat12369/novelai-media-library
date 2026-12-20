@@ -1018,7 +1018,7 @@ class Organizer:
             with self.db() as db:self.put_state(db,state)
             return {'choice':choice}
 
-    def related(self,body,*,review=False,group_window=None):
+    def related(self,body,*,review=False,group_window=None,shoots=False):
         with self.lock,self.bulk.lock:
             self.bind()
             if 'scope' in body:self.check_selection_scope(body.get('job'),body['scope'])
@@ -1087,7 +1087,10 @@ class Organizer:
                         group_window.update((i,score>=FRAGMENT_SCORE) for score,i,_ in ranked[:90])
                 if body.get('focused'):
                     ranked=ranked[:strong]
-            offset=min(max(0,int(body.get('offset',0))),max(0,(len(ranked)-1)//30*30));sets=[];labels={}
+            # Keep strong individual matches together without expanding the
+            # 30-photo threshold for Check all and two-way approval.
+            page_size=90 if shoots and group_review and body.get('focused') else 30
+            offset=min(max(0,int(body.get('offset',0))),max(0,(len(ranked)-1)//page_size*page_size));sets=[];labels={}
             for g in allsets.values():
                 members=set(g['members']);overlap=len(selected & members)
                 for i in members:labels.setdefault(i,[]).append(g['name'])
@@ -1100,7 +1103,7 @@ class Organizer:
             sets.sort(key=lambda g:(-g['score'],g['name']))
             posts=[{'id':s,'label':self.posts[s]['label'],'count':len(self.posts[s]['ids']),'shared':sum(s in self.catalog[i]['sources'] for i in evidence_ids),'anchor_id':next(i for i in reversed(evidence_ids) if s in self.catalog[i]['sources'])} for s in sources]
             posts.sort(key=lambda p:(-p['shared'],p['count'],p['label']))
-            return {'reference':self.image(reference)|{'analyzed':reference in self.vector_by_id} if reference else None,'context':context,'images':[self.image(i)|{'reason':reason,'sets':labels.get(i,[])} for _,i,reason in ranked[offset:offset+30]],'total':len(ranked),'offset':offset,'sets':sets[:12],'posts':posts,**counts}
+            return {'reference':self.image(reference)|{'analyzed':reference in self.vector_by_id} if reference else None,'context':context,'images':[self.image(i)|{'reason':reason,'sets':labels.get(i,[])} for _,i,reason in ranked[offset:offset+page_size]],'total':len(ranked),'offset':offset,'page_size':page_size,'sets':sets[:12],'posts':posts,**counts}
 
     def valid_ids(self,ids):
         if not isinstance(ids,list) or len(ids)>15000:raise ValueError('Invalid selection.')

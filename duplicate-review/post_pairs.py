@@ -6,7 +6,7 @@ import numpy as np
 import download_posts
 from likely_sets import proposal_key
 from set_matching import channel_agreement, evidence_vectors, independent_photos, post_ids
-from suggested_shoots import MAX_SHOOT, neighborhoods
+from suggested_shoots import MAX_SHOOT, neighborhoods, outfit_warning
 
 PAIR = 'two-photo-post-v1'
 SCATTERED = 'scattered-post-v1'
@@ -180,4 +180,7 @@ def find(items, vectors, index, families, mixed, dismissed, receipts, reserved, 
             if not hashes & used:
                 result.append(row)
                 used.update(hashes)
+    for row in result:
+        if outfit_warning(row['members'], valid):
+            row.update(outfit_warning=True, check_individually=True)
     return warnings,result

@@ -20,7 +20,7 @@ def appearance_scores(matrix, references, outfit):
     return matrix @ references.T
 
 
-PHOTO_REVIEW_RULE = 'shoot-review-outfit-details-v3'
+PHOTO_REVIEW_RULE = 'shoot-review-outfit-details-v4'
 FOCUSED_SCORE = .80
 FRAGMENT_SCORE = .84
 
@@ -75,16 +75,26 @@ def review_similarities(matrix, ids, vectors, seeds):
     # colors or patterns alone can't override the outfit and context checks.
     axes = clothing.detail_axes().T / scale
     details = matrix[:,:768] @ axes
-    reference = (chosen[:,:768] @ axes)[best]
+    chosen_details = chosen[:,:768] @ axes
+    reference = chosen_details[best]
     delta = np.linalg.norm(details-reference, axis=1)
     rank += np.clip(25*(.075-delta), -1.5, 1.)
-    dressed = [r['state']=='present' for r in clothing.classify(chosen[:,:768]/scale)]
+    cues = clothing.classify(chosen[:,:768]/scale)
+    dressed = [r['state']=='present' for r in cues]
     conflict = np.zeros(len(ids), dtype=bool)
     if sum(dressed) >= 2:
-        check = np.flatnonzero((peak>=.60) & (clothes[:,dressed].max(axis=1)<.75))
+        colors = clothing.clear_colors(chosen_details,cues)
+        known = set(colors)-{None}
+        anchor = next(iter(known)) if len(known)==1 else None
+        if colors.count(anchor)<2:
+            anchor = None
+        different = clothes[:,dressed].max(axis=1)<.75
+        check = np.flatnonzero((peak>=.60) & (different | (anchor is not None)))
         if len(check):
             states = clothing.classify(matrix[check,:768]/scale)
-            conflict[check] = [r['state']=='present' for r in states]
+            candidates = clothing.clear_colors(details[check],states)
+            conflict[check] = [r['state']=='present' and (different[i] or video_outfits.clothing_clash(anchor,color))
+                               for i,r,color in zip(check,states,candidates)]
     features = zip(rank.tolist(), garment.tolist(), outer.tolist(), conflict.tolist())
     return dict(zip(ids,peak.tolist())),dict(zip(ids,features))
 

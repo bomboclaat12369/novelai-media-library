@@ -28,6 +28,28 @@ def partial_outfit(bulk,org,ids):
 
 
 class ShootTests(unittest.TestCase):
+    def test_contrasting_color_in_a_shared_post_preserves_the_seed_and_removed_layers(self):
+        from unittest.mock import patch
+        from test_auto_sets import descriptor
+        from likely_sets import proposal_key
+        from suggested_shoots import outfit_warning
+        index = SourceIndex(self.items,self.posts)
+        ids = ['0','1','2']
+        families = {i:{i} for i in ids}
+        vectors = {i:descriptor(0) for i in ids}
+        def run(dismissed=set()):
+            return recover(self.items,vectors,index,families,set(),dismissed,set())
+        def colors(members,valid):
+            return ['green' if i=='2' else 'orange' for i in members]
+        with patch('suggested_shoots.outfit_colors',side_effect=colors):
+            self.assertEqual([r['members'] for r in run()],[ids[:2]])
+            self.assertFalse(run({proposal_key(self.items,ids,None)}))
+            self.assertFalse(run({proposal_key(self.items,ids[:2],None)}))
+        with patch('suggested_shoots.outfit_colors',return_value=['orange','orange',None]):
+            self.assertEqual(run()[0]['members'],ids)
+        with patch('suggested_shoots.clothing.clear_colors',return_value=['orange','green']):
+            self.assertTrue(outfit_warning(ids[:2],vectors))
+
     def test_deeper_groups_require_bidirectional_support_and_every_photo_available(self):
         from unittest.mock import Mock
         from organizer_likely_sets import comparison_groups
