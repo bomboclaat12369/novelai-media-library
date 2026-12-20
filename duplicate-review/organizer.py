@@ -1035,8 +1035,10 @@ class Organizer:
             outfit=body.get('suggestion_mode')=='outfit'
             focus=review and not outfit
             group_review=focus and len(evidence_ids)>1
+            checks=set()
             if group_review:
-                visual,strength=review_similarities(self.matrix,self.vector_ids,self.vector_by_id,evidence_ids)
+                visual,strength=review_similarities(self.matrix,self.vector_ids,self.vector_by_id,evidence_ids,
+                                                    checks=checks if body.get('focused') else None)
                 index=self.finish_shoots.source.result()
                 anchors=source_anchors(index,self.catalog,evidence_ids)
             else:
@@ -1081,16 +1083,18 @@ class Organizer:
                 strong=next((n for n,(score,_,_) in enumerate(ranked) if score<cutoff),len(ranked))
                 counts=dict(strong=strong,available_total=len(ranked))
                 if group_review and body.get('focused') and not body.get('offset'):
-                    counts['fragment_candidates']=[i for score,i,_ in ranked[:min(strong,30)] if score>=FRAGMENT_SCORE]
+                    counts['fragment_candidates']=[i for score,i,_ in ranked[:min(strong,30)] if score>=FRAGMENT_SCORE and i not in checks]
                     # Internal comparison evidence only. Leave pagination and the first page untouched.
                     if group_window is not None:
-                        group_window.update((i,score>=FRAGMENT_SCORE) for score,i,_ in ranked[:90])
+                        group_window.update((i,score>=FRAGMENT_SCORE) for score,i,_ in ranked[:90] if i not in checks)
                 if body.get('focused'):
                     ranked=ranked[:strong]
             # Keep strong individual matches together without expanding the
             # 30-photo threshold for Check all and two-way approval.
             page_size=90 if shoots and group_review and body.get('focused') else 30
             offset=min(max(0,int(body.get('offset',0))),max(0,(len(ranked)-1)//page_size*page_size));sets=[];labels={}
+            if checks:
+                counts['outfit_checks']=[i for _,i,_ in ranked[offset:offset+page_size] if i in checks]
             for g in allsets.values():
                 members=set(g['members']);overlap=len(selected & members)
                 for i in members:labels.setdefault(i,[]).append(g['name'])

@@ -59,6 +59,28 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/play
     assert(await page.evaluate(()=>data.sets.some(s=>s.members.length===11)));
     await dialog.getByRole('button',{name:'Undo last review'}).click();
     await page.waitForFunction(n=>data.sets.length===n&&!busy,original);
+    // A conflict is still individually selectable, outside the main grid.
+    await page.route('**/likely-groups',async route=>{
+      const request=route.request().postDataJSON();
+      if(request.related?!request.focused:request.breadth!=='shoots')return route.continue();
+      const response=await route.fetch(),json=await response.json();
+      if(!request.related&&json.additions?.[0]?.photos.length>=3){
+        json.additions[0].photos[1].check_outfit=true;
+      }else if(request.related&&json.images?.length){
+        json.images[0].check_outfit=true;
+        json.fragments=[];json.comparisons=[];
+      }
+      await route.fulfill({response,json});
+    });
+    await page.locator('#matchQueue .match-queue-row').nth(1).click();
+    const warning=related.getByText('Check outfit · 1',{exact:true});
+    await warning.waitFor();
+    const cautious=related.locator('.related-photo-grid').last();
+    assert.equal(await cautious.locator('.match-photo').count(),1);
+    assert.equal(await cautious.locator('input:checked').count(),0);
+    await cautious.getByRole('checkbox').check();
+    await dialog.getByRole('button',{name:'Checked (7)',exact:true}).waitFor();
+    assert.equal(await page.evaluate(()=>data.sets.length),original);
     // Exercise the same sidebar renderer beyond a full focused page.
     const offsets=await page.evaluate(()=>{
       const area=document.createElement('div'),seen=[];
@@ -78,6 +100,19 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/play
       return seen;
     });
     assert.deepEqual(offsets,[0,90,0]);
+    await page.locator('#matchQueue .match-queue-row').first().click();
+    await dialog.getByRole('button',{name:/^Possible additions/}).click();
+    const extras=dialog.locator('.likely-additions');
+    const flagged=extras.locator('.likely-strip').filter({hasText:'Check outfit ·'});
+    await flagged.waitFor();
+    assert.equal(await flagged.getByRole('button',{name:/^Select /}).count(),0);
+    assert.equal(await extras.getByRole('button',{name:/^Select all /}).count(),0);
+    const choices=extras.getByRole('checkbox');
+    await choices.nth(0).check();
+    await choices.nth(2).click({modifiers:['Shift']});
+    assert.equal(await flagged.getByRole('checkbox').isChecked(),false);
+    await flagged.getByRole('checkbox').check();
+    assert.equal(await flagged.getByRole('checkbox').isChecked(),true);
     assert.deepEqual(errors,[]);
     console.log('Verified partial group comparison, individual checks, narrow view, Back, approval and Undo.');
   }finally{if(browser)await browser.close();server.kill()}

@@ -169,7 +169,7 @@ function paintRelatedResults(area,r,actions){
  if(actions.inline){area.append(additions,matches)}else{additions.id='additionArea';area.append(matches,additions)}
  if(actions.preview)return actions.preview();
  const heading=el('div',undefined,'row');
- const label=actions.focused&&r.available_total?'Best matches':'Suggested additions';
+ const label=actions.focused&&r.available_total&&!r.images.some(p=>p.check_outfit)?'Best matches':'Suggested additions';
  heading.append(el('div',label+' · '+r.total+(actions.only?' · unassigned only':''),'section-title'));
  if(actions.expand&&r.available_total>r.strong){
   heading.append(button(actions.focused?'Show all ('+r.available_total+')':'Show best',actions.expand,'small'));
@@ -205,9 +205,15 @@ function paintRelatedResults(area,r,actions){
   compare.title='Review this group separately before adding any photos';
   additions.append(compare);
  }
- const remaining=r.images.filter(p=>!grouped.has(p.id));
+ const remaining=r.images.filter(p=>!grouped.has(p.id)&&!p.check_outfit);
+ const checks=r.images.filter(p=>p.check_outfit);
  if(grouped.size&&remaining.length)additions.append(el('div','Other matches','section-title'));
  if(remaining.length)grid(remaining);
+ if(checks.length){
+  additions.append(el('div','Check outfit · '+checks.length,'section-title'),
+   el('small','Clothing may differ. Check these photos individually.','muted'));
+  grid(checks);
+ }
  const pageSize=r.page_size||30;
  if(r.total>pageSize){
   const row=el('div',undefined,'row');

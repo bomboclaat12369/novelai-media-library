@@ -34,6 +34,22 @@ def inventory(axes, sources):
 
 
 class MatcherTests(unittest.TestCase):
+    def test_type_supports_a_color_change_only_with_repeated_evidence(self):
+        from bulk import clothing
+        from video_outfits import NEIGHBORS
+        refs = np.zeros((2,48))
+        refs[:,16+3] = .038
+        refs[:,10] = .03
+        views = np.zeros((4,48))
+        views[:,16+8] = .038
+        views[0,0] = .03
+        views[1,10] = .03
+        views[2,16+8] = .1
+        views[3,16+4] = .1
+        self.assertEqual(clothing.check_outfit(refs,views,NEIGHBORS).tolist(),[True,False,False,False])
+        refs[1] = views[0]
+        self.assertFalse(clothing.check_outfit(refs,views,NEIGHBORS).any())
+
     def test_mixed_hues_and_missing_clothing_are_not_positive_color_evidence(self):
         from bulk import clothing
         details=np.zeros((5,48))

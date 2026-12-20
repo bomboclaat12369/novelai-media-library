@@ -419,6 +419,7 @@ def related_fragments(rows, current, candidates):
     for number,other in enumerate(rows,1):
         members=other['members']
         if (other is current or other.get('check_individually') or other.get('parent_group')
+                or (current.get('outfit_parent') and current['outfit_parent']==other.get('outfit_parent'))
                 or other.get('target') or not 2<=len(members)<=12 or not set(members)<=positions.keys()):
             continue
         fragments.append(dict(number=number,ids=members))
@@ -458,6 +459,7 @@ def comparison_groups(organizer, rows, current, window, existing, available, mix
     for number,other in enumerate(rows,1):
         ids = other['members']
         if (other is current or number in existing or other.get('parent_group')
+                or (current.get('outfit_parent') and current['outfit_parent']==other.get('outfit_parent'))
                 or other.get('target') or other.get('check_individually') or not 2 <= len(ids) <= 32
                 or not set(ids) <= window.keys() or not set(ids) <= available):
             continue
@@ -540,6 +542,7 @@ def related_page(organizer, review, body, state):
             if i not in photos:
                 photos[i] = dict(organizer.image(i),reason='Group comparison',sets=[])
     memberships = photo_memberships(organizer, groups, set(photos))
+    checks = set(result.pop('outfit_checks',()))
     for photo in photos.values():
         ident = photo['id']
         photo.update(memberships[ident])
@@ -552,6 +555,9 @@ def related_page(organizer, review, body, state):
                            suggestion_mode='outfit' if body.get('suggestion_mode') == 'outfit' else 'photoshoot')
         if 'strong' in result:
             seen[ident].update(ranking_rule=PHOTO_REVIEW_RULE,focused=bool(body.get('focused')))
+        if ident in checks:
+            photo['check_outfit'] = True
+            seen[ident]['check_outfit'] = True
         if review.breadth == 'matched':
             seen[ident]['seed_hashes'] = seed_hashes
     for part in comparisons:
@@ -735,7 +741,8 @@ def page(organizer, review, body, state):
     for ident, hit in row['addition_evidence'].items():
         source = hit['post']
         additions.setdefault(source, []).append(dict(organizer.image(ident, refresh_placement=False),
-                source_position=hit['position'], display_name=organizer.original_name(ident, source), reason=hit['reason']))
+                source_position=hit['position'], display_name=organizer.original_name(ident, source),
+                check_outfit=bool(hit.get('check_outfit')), reason=hit['reason']))
     used = occupied_names(organizer, groups)
     separate_name = numbered_name(destination['name'], used) if destination else ''
     def photo(ident):

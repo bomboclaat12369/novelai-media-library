@@ -28,6 +28,45 @@ def partial_outfit(bulk,org,ids):
 
 
 class ShootTests(unittest.TestCase):
+    def test_repeated_outfit_profiles_preserve_order_and_dismissals(self):
+        from unittest.mock import patch
+        from suggested_shoots import separate_outfits
+        from organizer_likely_sets import related_fragments
+        from likely_sets import proposal_key
+        ids = list('012345')
+        source = dict(key='parent',members=ids,rule_version='test',check_individually=False,
+                      posts=dict.fromkeys(ids,'post'),positions=dict(zip(ids,range(6))))
+        # Interleaved posts with two repeated colors. No single view passes
+        # the positive clothing gate, but their types and colors agree in runs.
+        vectors = {}
+        axes = np.zeros((48,768),np.float32)
+        axes[16+3,0] = axes[16+2,1] = .10
+        axes[8,0] = axes[13,1] = .04
+        for i in ids:
+            vectors[i] = np.eye(1,768,int(i)%2,dtype=np.float32)[0]*np.sqrt(WEIGHTS[0])
+        states = [{'state':'uncertain'} for i in ids]
+        with patch('suggested_shoots.clothing.classify',return_value=states), \
+             patch('suggested_shoots.clothing.detail_axes',return_value=axes):
+            def split(dismissed=set()):
+                return separate_outfits([source],self.items,vectors,dismissed)
+            x,y = split()
+            self.assertEqual(x['members'],list('024'))
+            self.assertEqual(y['members'],list('135'))
+            self.assertEqual(x['key'],proposal_key(self.items,x['members'],None))
+            self.assertEqual(set(x['positions']),set(x['members']))
+            self.assertEqual(set(y['posts']),set(y['members']))
+            self.assertEqual(split({x['key']}),[y])
+            self.assertFalse(related_fragments([x,y],x,y['members']))
+            states[0]['state']='limited'
+            self.assertEqual(split(),[source])
+            states[0]['state']='uncertain'
+            axes[16+2,1]=0
+            axes[16+4,1]=.1
+            self.assertEqual(split(),[source])  # red and pink
+            axes[16+4,1]=0
+            axes[16+3,1]=.1
+            self.assertEqual(split(),[source])  # type change alone
+
     def test_contrasting_color_in_a_shared_post_preserves_the_seed_and_removed_layers(self):
         from unittest.mock import patch
         from test_auto_sets import descriptor
@@ -115,6 +154,11 @@ class ShootTests(unittest.TestCase):
             self.assertNotIn('comparisons',related(focused=False))
             self.assertNotIn('comparisons',related(ids=members[:-1]))
             self.assertNotIn('comparisons',related(suggestion_reference=members[0]))
+            from unittest.mock import patch
+            with patch('likely_shoots.outfit_checks',return_value={ids[12]}):
+                cautious = related()
+                self.assertTrue(next(p for p in cautious['images'] if p['id']==ids[12])['check_outfit'])
+                self.assertNotIn('comparisons',cautious)
             result = related()
             part = result['comparisons'][0]
             self.assertEqual(len(part['photos']),6)

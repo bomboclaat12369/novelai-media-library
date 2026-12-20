@@ -585,7 +585,8 @@ async function openLikelyGroups(breadth='started',at,focusPost){
    check.onclick=event=>{rangeClick=event.shiftKey};
    check.onchange=()=>{
     const start=list.findIndex(p=>p.id===state.rangeStart),end=list.indexOf(photo);
-    const range=rangeClick&&start>=0?list.slice(Math.min(start,end),Math.max(start,end)+1):[photo];
+    const range=rangeClick&&start>=0&&!photo.check_outfit
+     ?list.slice(Math.min(start,end),Math.max(start,end)+1).filter(p=>!p.check_outfit):[photo];
     for(const item of range)if(discarding||!item.unavailable_reason){if(check.checked)selected.add(item.id);else selected.delete(item.id)}
     state.rangeStart=photo.id;rangeClick=false;
     updateSelection();
@@ -634,12 +635,13 @@ async function openLikelyGroups(breadth='started',at,focusPost){
     const start=batches.length;
     let batch;
     for(const p of post.photos){
-     if(!batch||batch.photos.length===12||(post.post&&batch.last+1!==p.source_position)||batch.reason!==p.reason){
+     const reason=p.check_outfit?'Check outfit · '+p.reason:p.reason;
+     if(!batch||batch.photos.length===12||(post.post&&batch.last+1!==p.source_position)||batch.reason!==reason){
       const strip=el('div',undefined,'likely-strip'),bar=el('div',undefined,'likely-tools'),grid=el('div',undefined,'likely-photos');
-      batch={photos:[],reason:p.reason,grid};batches.push(batch);
+      batch={photos:[],reason,grid};batches.push(batch);
       const current=batch;
       current.note=el('span');bar.append(current.note);
-      if(!discarding){
+      if(!discarding&&!p.check_outfit){
        current.toggle=selectPhotos(current.photos,post.label);
        bar.append(current.toggle);
       }
@@ -648,7 +650,7 @@ async function openLikelyGroups(breadth='started',at,focusPost){
      batch.photos.push(p);batch.last=p.source_position;
      batch.grid.append(photoChoice(p,post.photos,post.post));
     }
-    if(!discarding&&batches.length-start>1&&post.photos.length>3)
+    if(!discarding&&batches.length-start>1&&post.photos.length>3&&!post.photos.some(p=>p.check_outfit))
      postHeading.append(selectPhotos(post.photos,post.label,true));
    }
   }

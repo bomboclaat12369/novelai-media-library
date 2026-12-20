@@ -55,6 +55,68 @@ def clear_colors(details, states):
     return colors
 
 
+def adjacent_color(first, second, neighbors):
+    hues = {_COLORS[first],_COLORS[second]}
+    return any(hues==set(pair) for pair in neighbors)
+
+
+def distinct_outfits(details, states, neighbors):
+    """Two repeated outfit profiles, with every view confidently on one side."""
+    if len(details)<4 or any(s['state']=='limited' for s in states):
+        return None
+    # Restore most garment-type weight. Ignore accessories that can come off.
+    features = details[:,:40].copy()
+    features[:,:16] *= 1.6
+    distance = np.linalg.norm(features[:,None]-features[None,:],axis=2)
+    i,j = np.unravel_index(distance.argmax(),distance.shape)
+    left,right = features[i],features[j]
+    # Start at the two most different views. Never force an uncertain photo
+    # into a split or use a singleton to establish a second outfit.
+    previous = None
+    for _ in range(6):
+        a = np.linalg.norm(features-left,axis=1)
+        b = np.linalg.norm(features-right,axis=1)
+        mask = a<=b
+        if min(mask.sum(),(~mask).sum())<2:
+            return None
+        if np.array_equal(mask,previous):
+            break
+        previous = mask
+        left,right = features[mask].mean(axis=0),features[~mask].mean(axis=0)
+    else:
+        return None
+    span = np.linalg.norm(left-right)
+    if span<.11 or np.abs(a-b).min()<.30*span or np.abs(a-b).mean()<.65*span:
+        return None
+    # Shape alone cannot distinguish a new outfit from a removed layer.
+    x,y = left[16:29],right[16:29]
+    p,q = x.argmax(),y.argmax()
+    if min(x[p],y[q])<.045 or min(x[p]-y[p],y[q]-x[q])<.04 or np.linalg.norm(x-y)<.11:
+        return None
+    return None if adjacent_color(p,q,neighbors) else mask
+
+
+def check_outfit(refs, candidates, neighbors):
+    """Flag conflicting views for separate review. Never discard a photo."""
+    def contrast(start, end, scale, lead, strength):
+        a,b = refs[:,start:end]*scale,candidates[:,start:end]*scale
+        anchor = a.mean(axis=0).argmax()
+        other = b.argmax(axis=1)
+        diff = a[:,anchor,None]-a[:,other]
+        # Two independent votes and no reference that favors the alternative.
+        return ((np.partition(diff,-2,axis=0)[-2]>=lead) & (diff.min(axis=0)>=-.01)
+                & (np.partition(a[:,anchor],-2)[-2]>=strength)
+                & (b.max(axis=1)>=strength) & (b.max(axis=1)-b[:,anchor]>=lead))
+    color = contrast(16,29,1.,.04,.045)
+    kind = contrast(0,16,2.,.025,.04)
+    result = color | (kind & contrast(16,29,1.,.02,.035))
+    anchor = refs[:,16:29].mean(axis=0).argmax()
+    for i in np.flatnonzero(result):
+        if adjacent_color(anchor,candidates[i,16:29].argmax(),neighbors):
+            result[i] = False
+    return result
+
+
 def classify(vectors,model_sha=None):
     matrix,kinds,image_sha=anchors()
     if model_sha is not None and model_sha!=image_sha:raise ValueError('Clothing cues require a matching image-model version.')

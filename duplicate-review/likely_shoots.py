@@ -20,7 +20,7 @@ def appearance_scores(matrix, references, outfit):
     return matrix @ references.T
 
 
-PHOTO_REVIEW_RULE = 'shoot-review-outfit-details-v4'
+PHOTO_REVIEW_RULE = 'shoot-review-outfit-details-v5'
 FOCUSED_SCORE = .80
 FRAGMENT_SCORE = .84
 
@@ -40,7 +40,19 @@ def source_anchors(index, catalog, seeds):
     return anchors
 
 
-def review_similarities(matrix, ids, vectors, seeds):
+def outfit_checks(refs, cues, details, outfits, ids):
+    """Compare against multiple views. A limited view cannot establish a change."""
+    refs = refs[[r['state']!='limited' for r in cues]]
+    if len(refs)<2 or not len(ids):
+        return set()
+    flagged = np.flatnonzero(clothing.check_outfit(refs,details,video_outfits.NEIGHBORS))
+    if not len(flagged):
+        return set()
+    states = clothing.classify(outfits[flagged]/np.sqrt(WEIGHTS[0]))
+    return {ids[i] for i,r in zip(flagged,states) if r['state']!='limited'}
+
+
+def review_similarities(matrix, ids, vectors, seeds, *, checks=None):
     """Rank manual suggestions only. Retain the previous sample for full-list recall."""
     refs = [vectors[i] for i in seeds if i in vectors]
     if not refs or not len(matrix):
@@ -80,6 +92,11 @@ def review_similarities(matrix, ids, vectors, seeds):
     delta = np.linalg.norm(details-reference, axis=1)
     rank += np.clip(25*(.075-delta), -1.5, 1.)
     cues = clothing.classify(chosen[:,:768]/scale)
+    if checks is not None:
+        # Separate uncertain suggestions without changing the retrieval cutoff.
+        indices = np.flatnonzero(peak>=.60)
+        checks.update(outfit_checks(chosen_details,cues,details[indices],matrix[indices,:768],
+                                    [ids[i] for i in indices]))
     dressed = [r['state']=='present' for r in cues]
     conflict = np.zeros(len(ids), dtype=bool)
     if sum(dressed) >= 2:
@@ -403,4 +420,13 @@ class ShootFinder:
             for i in independent(self.items, [*chosen, *unsourced], len(chosen)+3):
                 if i in unsourced:
                     results[i] = unsourced[i]
+        if include_unsourced and len(sample)>=2 and results:
+            ids = [i for i in results if i in self.vectors]
+            if ids:
+                scale = np.sqrt(WEIGHTS[0])
+                refs = np.stack([self.vectors[i][:768] for i in sample])/scale
+                outfits = np.stack([self.vectors[i][:768] for i in ids])
+                axes = clothing.detail_axes().T
+                for i in outfit_checks(refs@axes,clothing.classify(refs),outfits@axes/scale,outfits,ids):
+                    results[i].update(check_outfit=True,outfit_rule=PHOTO_REVIEW_RULE)
         return results

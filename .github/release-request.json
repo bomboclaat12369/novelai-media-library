@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "id": "workbench-outfit-color-review-2.0.154",
+  "id": "workbench-garment-profiles-2.0.155",
   "components": ["workbench"],
-  "workbench_notes": "Suggested shoots now checks for conflicting outfit colors even in the same post. Missing clothing evidence stays neutral. Find the rest shows up to 90 best matches per page without widening Check all or Approve both.",
+  "workbench_notes": "Suggested shoots now compares garment type, color and pattern across multiple photos. Strongly conflicting outfits get separate review groups. Check outfit keeps uncertain additions individually selectable. Saved Sets and automatic placement stay unchanged.",
   "publish": true
 }

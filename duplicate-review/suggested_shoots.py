@@ -2,7 +2,7 @@
 from collections import defaultdict
 from math import exp
 import numpy as np
-from video_outfits import clothing_clash
+from video_outfits import NEIGHBORS, clothing_clash
 from bulk import clothing
 
 from likely_sets import identities, proposal_key
@@ -143,6 +143,38 @@ def outfit_colors(members, vectors):
     return clothing.clear_colors(outfits @ clothing.detail_axes().T, clothing.classify(outfits))
 
 
+def outfit_partition(members, vectors):
+    if len(members)<4:
+        return None
+    outfits = np.stack([vectors[i][:768] for i in members]) / np.sqrt(WEIGHTS[0])
+    details = outfits @ clothing.detail_axes().T
+    mask = clothing.distinct_outfits(details,clothing.classify(outfits),NEIGHBORS)
+    if mask is None:
+        return None
+    return [[i for i,keep in zip(members,side) if keep] for side in (mask,~mask)]
+
+
+def separate_outfits(rows, items, vectors, dismissed):
+    """Keep both outfits reviewable and preserve the original proposal as evidence."""
+    result = []
+    for row in rows:
+        parts = outfit_partition(row['members'],vectors)
+        if not parts:
+            result.append(row)
+            continue
+        for members in sorted(parts,key=lambda part:row['members'].index(part[0])):
+            key = proposal_key(items,members,None)
+            if key in dismissed:
+                continue
+            part = dict(row,key=key,members=members,outfit_parent=row['key'],
+                        parent_rule=row['rule_version'],rule_version='garment-split-v1',
+                        run_reason='Repeated differences in clothing and color suggest separate outfits.')
+            for field in ('positions','posts'):
+                part[field] = {k:v for k,v in row[field].items() if k in members}
+            result.append(part)
+    return result
+
+
 def outfit_warning(members, vectors):
     """A possible outfit switch needs manual checks, even in a single post."""
     if len(members)<2:
@@ -273,7 +305,7 @@ def recover(items, vectors, index, families, mixed, dismissed, reserved):
                          reference_evidence={}, rule_version=RECOVERY,
                          run_reason='Similar outfit details and surroundings. Check that these photos belong together.',
                          strength=round(min(edges[a][b] for n,a in enumerate(group) for b in group[:n]),5)))
-    return rows
+    return separate_outfits(rows,items,valid,dismissed)
 
 
 def suggestions(items, vectors, free, mixed, dismissed, index, families=None, reserved=None):
@@ -318,4 +350,4 @@ def suggestions(items, vectors, free, mixed, dismissed, index, families=None, re
                              target=None, alternatives=[], references=[], source_links=[],
                              reference_evidence={}, rule_version=RULE, run_reason=reason,
                              strength=round(float(score), 5)))
-    return sorted(rows, key=lambda row: row['check_individually'])
+    return separate_outfits(sorted(rows,key=lambda row:row['check_individually']),items,valid,dismissed)
