@@ -85,20 +85,33 @@ const assert=require('node:assert/strict');
     await l('.lightClose').click();
     assert.equal(await full.count(),0);
     console.log('PASS fullscreen and close');
-    await l('#splitBtn').evaluate(el=>el.click());
+    const editor=l('.naiEditLibrary');
+    for(const i of [1,0]){
+      await rails.nth(i).locator('[aria-label^="Edit Library"]').click();
+      await editor.waitFor();
+      for(const key of ['naiWideViewer','undoBtn','featuredBtn','naiCropBtn']){
+        assert.ok(await editor.locator('[data-viewer-command="'+key+'"]').isVisible(),key);
+      }
+      assert.equal(await editor.locator('[data-viewer-command=naiCropBtn]').innerText(),i?'Crop ✓':'Crop');
+      assert.equal(await editor.locator('#deleteCurrentImage,#assignMediaGroup,#saveMediaCats').count(),3);
+      if(i)await editor.locator('.modalFoot [data-close]').click();
+      else await editor.locator('[data-viewer-command=splitBtn]').click();
+    }
+    console.log('PASS combined editor in each viewer and switch to single');
     await page.waitForTimeout(200);
     await photo(first).click();await decoded(a);
     const one=await bounds(a);await page.mouse.move(one.x+one.width/2,one.y+one.height/2);await wheel(-120);
     assert.ok((await bounds(a)).width>one.width);
     for(let i=0;i<4;i++)await wheel(230);
     assert.ok(Math.abs((await bounds(a)).width-one.width)<.5);
-    const button=rails.nth(0).locator('[aria-label^="Zoom"]');
-    await button.click();assert.ok((await bounds(a)).width>one.width);
-    await button.click();assert.ok(Math.abs((await bounds(a)).width-one.width)<.5);
-    await button.click();await photo(second).click();
+    assert.equal(await rails.locator('[aria-label^="Zoom"],[aria-label^="Viewer options"]').count(),0);
+    await wheel(-120);await a.dblclick();
+    assert.ok(Math.abs((await bounds(a)).width-one.width)<.5);
+    await wheel(-120);assert.ok((await bounds(a)).width>one.width);
+    await photo(second).click();
     await l('#stage1 > img[data-media-id="'+second+'"]').waitFor();
-    assert.equal(await button.getAttribute('aria-pressed'),'false');
+    assert.equal(await a.getAttribute('data-zoom-percent'),null);
     assert.deepEqual(errors,[]);
-    console.log('PASS single viewer, fit, zoom button and photo reset');
+    console.log('PASS single viewer, fit, double-click and photo reset');
   }finally{await browser.close()}
 })().catch(error=>{console.error('ERROR',error.stack.slice(0,560));process.exitCode=1});

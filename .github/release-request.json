@@ -1,7 +1,6 @@
 {
   "schema": 1,
-  "id": "workbench-two-way-groups-2.0.152",
-  "components": ["workbench"],
-  "workbench_notes": "Suggested shoots highlights two-way matches when both groups strongly recommend every photo in the other. Approve both saves them as one new Set with one Undo. Check all still lets you edit the selection. No new automatic assignments or duplicate changes.",
+  "id": "library-viewer-controls-2.9.74",
+  "components": ["standalone"],
   "publish": true
 }

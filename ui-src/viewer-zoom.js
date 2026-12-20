@@ -20,7 +20,7 @@
   `;
   root.append(style);
 
-  function bind(pane,button) {
+  function bind(pane) {
     const full=pane.classList.contains('lightbox');
     const original=()=>pane.querySelector(full?':scope > img':':scope > img[data-media-id]');
     let view=null,drag=null,pending=null,timer;
@@ -41,7 +41,6 @@
       view=drag=pending=null;
       info.remove();
       clearTimeout(timer);
-      button?.setAttribute('aria-pressed','false');
     }
     function measure(img){
       const r=img.getBoundingClientRect(),p=pane.getBoundingClientRect();
@@ -101,7 +100,6 @@
       if(next<=1.0001){reset();return}
       v.factor=next;
       draw(v,x-(x-v.x)*next/old,y-(y-v.y)*next/old);
-      button?.setAttribute('aria-pressed','true');
       info.textContent=img.dataset.zoomPercent+'%';
       if(!info.isConnected)pane.append(info);
       clearTimeout(timer);
@@ -146,11 +144,6 @@
     pane.addEventListener('dblclick',e=>{if(view && e.target===view.img)reset()});
     reset();
     return {
-      toggle(){
-        if(view || pending){reset();return}
-        const r=pane.getBoundingClientRect();
-        zoom(Math.log(2),r.left+r.width/2,r.top+r.height/2);
-      },
       dispose(){reset();observer.disconnect();resize.disconnect()}
     };
   }

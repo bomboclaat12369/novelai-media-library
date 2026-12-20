@@ -279,22 +279,103 @@
   }
   watch(grid,updateSet);updateSet();
 
-  // Each rail targets its own slot first, including the inactive slot. The
-  // original viewer menu holds metadata, membership, Undo and less-used tools.
-  const viewer=q('.left .viewer'),native=id('naiCompactFooter'),top=q('.left .panel-head');
-  const rails=element('div','glRails');viewer.append(rails);
-  for(const key of ['featuredBtn','undoBtn','deleteBtn']){
-    const el=id(key);
-    if(el)el.dataset.caption={featuredBtn:'Featured',undoBtn:'Undo',deleteBtn:'Delete'}[key];
-  }
-  const overflow=element('div','glMore naiLibPopup');overflow.popover='auto';
-  overflow.setAttribute('aria-label','Viewer options');overflow.id='glViewerOptions';
-  viewer.append(overflow);
-  overflow.append(top,native);
-  overflow.addEventListener('click',e=>{if(e.target.closest('button')&&overflow.matches(':popover-open'))overflow.hidePopover()},true);
+  // Keep the original commands mounted for their keyboard shortcuts, state and listeners.
+  const viewer=q('.left .viewer'),rails=element('div','glRails'),nativeTools=element('div');
+  nativeTools.hidden=true;
+  nativeTools.append(q('.left .panel-head'),id('naiCompactFooter'));
+  viewer.append(rails,nativeTools);
   const slots=[];
   function selectSlot(i){
     if(host.dataset.activeSlot!==String(i))root.naiSetActiveSlot(i);
+  }
+  function editViewer(i){
+    selectSlot(i);
+    const mid=root.naiSlotMediaIds()[i],item=mid&&root.naiFindMedia(mid);
+    // A and B can belong to different profiles. The editor gets its categories from the picker.
+    if(item && item.character_id!==char.value){
+      choose(Array.from(char.options).find(opt=>opt.value===item.character_id));
+      if(char.value!==item.character_id)return;
+    }
+    if(!char.value){
+      // Layout and Undo are available even before the first profile is created.
+      const empty=element('div','modalWrap'),panel=element('div','modal');
+      const body=element('div','modalBody glEditTools');
+      for(const key of ['splitBtn','naiWideViewer','undoBtn']){
+        const command=proxy(id(key),key==='undoBtn'?'Undo':'');
+        command.addEventListener('click',()=>empty.remove(),true);
+        body.append(command);
+      }
+      body.append(button('Close',()=>empty.remove()));
+      panel.append(body);empty.append(panel);id('modalRoot').append(empty);
+      return;
+    }
+    root.naiOpenLibraryEditor();
+    const editor=q('.naiEditLibrary');
+    if(!editor)return;
+    const pane=editor.querySelector('[data-edit-pane=media]');
+    const initial=Array.from(pane.querySelectorAll('input[type=checkbox]'),box=>[box,box.checked]);
+    const leave=()=>!initial.some(([box,value])=>box.checked!==value) ||
+      confirm('Discard unsaved placement and category changes?');
+    function command(target,label){
+      const control=proxy(target,label);
+      control.dataset.viewerCommand=target.id||'membership';
+      control.addEventListener('click',e=>{
+        if(target.disabled || !leave()){e.stopImmediatePropagation();return}
+        editor.querySelector('[data-close]').click();
+      },true);
+      return control;
+    }
+    const tools=element('div','glEditTools');
+    tools.append(element('span','',i?'Viewer B':'Viewer A'),
+      command(id('splitBtn')),command(id('naiWideViewer')));
+    if(item?.media_type==='image'){
+      // The old toolbar can still reflect the other slot until the next stage redraw.
+      const image=id('stage'+(i+1)).querySelector('img'),crop=id('naiCropBtn');
+      crop.disabled=!image;
+      tools.append(command(crop,image?.dataset.naiCropKey?'Crop ✓':'Crop'));
+    }
+    tools.append(command(id('undoBtn'),'Undo'));
+    editor.querySelector('.naiEditTabs').append(tools);
+    if(!item)return;
+
+    const membership=pane.querySelector('#naiEditMembershipNames');
+    const links=element('div','naiEditActions glMediaLinks');
+    const actions=pane.querySelector('#assignMediaGroup').parentElement;
+    const groups=[];
+    for(const source of id('naiMemberships').querySelectorAll('button')){
+      if(source.id==='naiAddToSetMedia')continue; // Already in the editor.
+      const link=command(source);
+      if(source.dataset.groupId)groups.push(link);
+      else if(source.classList.contains('naiViewerFindMatches'))actions.append(link);
+      else links.append(link);
+    }
+    if(groups.length)membership.replaceChildren(...groups);
+    const head=pane.querySelector('.naiEditMediaHead');
+    if(links.childElementCount)(head.querySelector('.libImageActions')||head.lastElementChild).append(links);
+    const flags=pane.querySelector('#naiMoveReview270').parentElement;
+    const featured=command(id('featuredBtn'),item.featured?'Remove from Featured':'Add to Featured');
+    flags.prepend(featured);
+    const remove=pane.querySelector('#deleteCurrentImage');
+    remove.addEventListener('click',e=>{
+      if(!leave() || !confirm('Permanently delete “'+item.original_name+'” from the managed library? This deletes the managed copy and thumbnail.'))
+        e.stopImmediatePropagation();
+    },true);
+
+    // Reuse the source metadata request, including updates after rotating a photo.
+    const file=head.querySelector('.libFile p') || head.querySelector('p');
+    const context=item.media_type==='video'?file.textContent:'';
+    const quality=()=>{
+      const key=item.sha256;
+      root.naiSourceQuality(mid).then(data=>{
+        if(!file.isConnected || key!==item.sha256)return;
+        const dimensions=data.width&&data.height?data.width+' × '+data.height+' px':'';
+        const size=data.file_bytes!=null?root.naiFormatBytes(data.file_bytes):'';
+        const text=[context,dimensions,size].filter(Boolean).join(' · ');
+        if(text)file.textContent=text;
+      },()=>{});
+    };
+    quality();
+    watch(head.querySelector('strong'),quality);
   }
   for(const i of [0,1]){
     const stage=id('stage'+(i+1)),label=i?'B':'A',rail=element('div','glRail');
@@ -308,25 +389,12 @@
     const quality=element('span','glQuality'),details=element('div','glDetails');
     const memberships=element('div','glViewerSets');
     details.append(memberships,quality);
-    const edit=action('Pencil','Edit','editBtn');
+    const edit=glyph('Pencil','Edit Library · '+label,()=>editViewer(i));
     const full=action('Maximize','Fullscreen','fullBtn');
-    const zoom=glyph('ZoomIn','Zoom · '+label,()=>{
-      selectSlot(i);
-      photoZoom.toggle();
-    });
-    const more=glyph('Ellipsis','Viewer options · '+label,()=>{
-      selectSlot(i);
-      const rect=more.getBoundingClientRect();
-      overflow.style.right=Math.max(5,innerWidth-rect.right)+'px';
-      overflow.style.bottom=(innerHeight-rect.top+4)+'px';
-      overflow.showPopover();
-    });
-    more.setAttribute('aria-controls',overflow.id);
-    const photoZoom=root.naiBindPhotoZoom(stage,zoom);
-    zoom.title='Scroll to zoom · Drag to pan · Click to toggle 2× or fit';
-    rail.append(slot,action('ChevronLeft','Previous','prevBtn'),count,action('ChevronRight','Next','nextBtn'),details,fav,edit,zoom,full,more);
+    root.naiBindPhotoZoom(stage);
+    rail.append(slot,action('ChevronLeft','Previous','prevBtn'),count,action('ChevronRight','Next','nextBtn'),details,fav,edit,full);
     rails.append(rail);
-    slots.push({slot,count,quality,fav,edit,zoom,full,memberships});
+    slots.push({slot,count,quality,fav,full,memberships});
   }
   function paintMemberships(slot,item,index){
     const groups=item ? root.naiPhotoSets(item.id,library()) : [];
@@ -389,8 +457,7 @@
       paintQuality(s,(dual||i===0)?item:null);
       paintMemberships(s,(dual||i===0)?item:null,i);
       s.fav.setAttribute('aria-pressed',String(!!item?.favorite));
-      s.fav.disabled=s.edit.disabled=s.full.disabled=!item;
-      s.zoom.disabled=!item||item.media_type==='video';
+      s.fav.disabled=s.full.disabled=!item;
       if(mid&&(dual||i===0)){
         const tile=Array.from(grid.querySelectorAll('.tile[data-id]')).find(node=>node.dataset.id===mid);
         if(tile){tile.dataset.viewer='';badges.push(tile)}
@@ -463,18 +530,17 @@
     .glRail .glFavorite[aria-pressed=true] svg {fill:currentColor}
     .glIndex {font:13px var(--type);font-variant-numeric:tabular-nums;min-width:45px;white-space:nowrap;text-align:center}
     @container(max-width:360px){.app .panel .glRail button {min-width:23px;width:23px;padding:1px}}
-    .app #glViewerOptions {width:min(540px,94vw);inset:auto;max-height:84vh}
-    .app #glViewerOptions .panel-head {display:flex;gap:6px;flex-wrap:wrap;padding:6px;min-height:0;background:none;border:0}
-    .app #glViewerOptions .panel-head .grow {flex-basis:100%}
-    .app #glViewerOptions .panel-head :is(.naiStandaloneSlot,#fullBtn),.app #glViewerOptions :is(#prevBtn,#nextBtn,#counter,#editBtn,#favBtn){display:none!important}
-    .app #glViewerOptions #naiCompactFooter {height:auto;min-height:0;overflow:visible;padding:0;gap:6px}
-    .app #glViewerOptions #naiCompactFooter :is(.naiStandaloneMetadata,.viewerNav,#naiMemberships,#selectedBadges) {height:auto;flex-wrap:wrap;overflow:visible;flex-basis:auto}
-    .app #glViewerOptions #naiCompactFooter :is(#qualityInfo,#selectedName,#naiMemberships,#selectedBadges){max-width:100%;white-space:normal;flex-basis:100%;padding:3px 6px;overflow-wrap:anywhere}
-    .app #glViewerOptions #naiCompactFooter .viewerNav button[data-caption]:not(.hidden):not([hidden]) {
-      display:inline-flex!important;align-items:center;justify-content:center;gap:7px;line-height:1;white-space:nowrap;
-      height:34px!important;flex:1 1 96px!important;padding:0 10px!important}
-    .app #glViewerOptions button[data-caption]::after {content:attr(data-caption);font:13px var(--type)}
-    .app #glViewerOptions button.icon {width:auto!important;flex:auto!important;min-width:32px;height:32px}
+    .app .naiEditLibrary .naiEditTabs {flex-wrap:wrap;align-items:center}
+    .glEditTools {display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-left:auto}
+    .glEditTools span {font:600 12px var(--type);color:var(--muted);margin-right:3px}
+    .app .naiEditLibrary .glEditTools button {font-size:12px!important;padding:6px 10px!important;
+      background:var(--canvas)!important;color:var(--ink)!important;border:1px solid var(--line)!important}
+    .app .naiEditLibrary .glEditTools button:is(.active,:hover),.app .naiEditLibrary #naiEditMembershipNames button {
+      color:var(--gold)!important;border-color:var(--gold)!important}
+    .app .naiEditLibrary #naiEditMembershipNames {display:flex;gap:5px;flex-wrap:wrap}
+    .app .naiEditLibrary #naiEditMembershipNames button {white-space:normal;overflow-wrap:anywhere;max-width:100%}
+    .app .naiEditLibrary .glMediaLinks {display:flex;gap:6px;flex-wrap:wrap;margin:0}
+    @media(max-width:710px){.app .naiEditLibrary .glEditTools{flex-basis:100%;margin:6px 0 0}}
     .app .right .panel-head {padding:9px 12px 7px;background:none;border-bottom:0}
     .app .right .panel-head .row {gap:5px;flex-wrap:nowrap}
     .app .right .panel-head .row:before,.app #characterSelect,.app #naiLibView,.app #customCategories,.app #naiFlagViews {display:none!important}
