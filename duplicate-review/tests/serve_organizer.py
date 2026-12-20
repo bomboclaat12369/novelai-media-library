@@ -9,12 +9,27 @@ with tempfile.TemporaryDirectory() as temp:
         engine,bulk,org,ids=sample(temp)
     else:
         engine,bulk,org,ids=fixture(temp)
-    if any(flag in sys.argv for flag in ('--auto-sets','--likely-sets','--split-sets','--source-post','--selection-review','--filmstrip','--pair-review')):
-        def offline(*args,**kwargs):raise ValueError('Offline test library.')
-        engine.library.request=offline
+    # Keep the fixture independent of a Library running on the developer's machine.
+    def offline(*args,**kwargs):raise ValueError('Offline test library.')
+    engine.library.request=offline
     if '--unsourced' not in sys.argv:
         add_instagram(bulk,ids)
     selection_info={}
+    if '--matched-suggestions' in sys.argv:
+        from test_organizer import add_review_candidate
+        add_review_candidate(bulk,org,ids[4])
+    if '--fresh-matching' in sys.argv or '--local-draft' in sys.argv:
+        bulk.current['library_sets']={}
+        for item in bulk.current['source_catalog'].values():
+            item['existing_sets']=[]
+        bulk.persist()
+        org.bound=None
+        org.bind()
+        if '--local-draft' in sys.argv:
+            # Undated local Set for testing Workbench metadata edits without a Library server.
+            draft=dict(id='draft-existing', name='Existing Shoot', members=ids[:2], colors=[])
+            with org.db() as db:
+                db.execute('INSERT INTO sets VALUES (?,?,?)',(org.scope,draft['id'],json.dumps(draft)))
     if '--pair-review' in sys.argv:
         import outfit_evidence
         from test_post_pairs import sample,swatch
@@ -281,7 +296,6 @@ with tempfile.TemporaryDirectory() as temp:
         engine.library.request=stub_library
     if '--background-analysis' in sys.argv:
         import numpy as np
-        def offline(*args,**kwargs):raise ValueError('Offline test library.')
         engine.library.request=offline
         with bulk.db() as db:db.execute('DELETE FROM vectors')
     server=make_server(engine)

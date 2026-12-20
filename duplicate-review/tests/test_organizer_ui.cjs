@@ -1,7 +1,7 @@
 const assert=require('node:assert/strict'),{spawn}=require('node:child_process');
 const {chromium}=require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/playwright');
 (async()=>{
- const server=spawn('python3',['duplicate-review/tests/serve_organizer.py'],{env:process.env});let browser,stderr='';server.stderr.on('data',b=>stderr+=b);
+ const server=spawn('python3',['duplicate-review/tests/serve_organizer.py','--local-draft'],{env:process.env});let browser,stderr='';server.stderr.on('data',b=>stderr+=b);
  try{
  const info=await new Promise((resolve,reject)=>{let out='';server.stdout.on('data',b=>{out+=b;if(out.includes('\n'))resolve(JSON.parse(out.split('\n')[0]))});server.on('exit',c=>reject(Error(stderr+c)))});
  browser=await chromium.launch({executablePath:process.env.NAI_CHROMIUM,headless:true,args:['--no-sandbox','--disable-gpu','--disable-dev-shm-usage']});
@@ -12,7 +12,9 @@ const {chromium}=require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/playwr
  assert.equal(await page.locator('#grid .card').filter({hasText:'Unresolved'}).getByRole('button',{name:'Select',exact:true}).isEnabled(),false);
  const id=info.ids[2];await page.locator(`#grid .card[data-id="${id}"] [data-pick]`).click();
  await page.waitForFunction(()=>document.querySelectorAll('#suggestions .card').length>0);
- assert.equal(await page.locator(`#suggestions .card[data-id="${info.ids[0]}"] .membership`).textContent(),'In: Existing shoot');
+ const membership=page.locator(`#suggestions .card[data-id="${info.ids[0]}"] .membership`);
+ assert.equal(await membership.textContent(),'In 1 set');
+ assert.equal(await membership.getAttribute('title'),'Existing Shoot');
  assert.equal(await page.locator(`#suggestions .card[data-id="${info.ids[3]}"] .membership`).count(),0);
  assert.match(await page.locator('#selectionCount').textContent(),/1 selected/);
  await page.locator(`#grid .card[data-id="${id}"] img`).click();await page.waitForFunction(()=>document.querySelector('#largeImage').naturalWidth>0);
@@ -103,7 +105,7 @@ const {chromium}=require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/playwr
  assert.equal(await page.locator('#grid .card').count(),3);
  await page.waitForFunction(()=>Array.from(document.querySelectorAll('#grid img')).every(i=>i.complete&&i.naturalWidth>0));
  await page.screenshot({path:'/tmp/organizer-instagram.png',fullPage:true});
- await page.locator('#setsTab').click();await page.locator('#postList button').filter({hasText:'Existing shoot'}).click();await page.waitForFunction(()=>!busy&&currentKind==='set');
+ await page.locator('#setsTab').click();await page.locator('#postList button').filter({hasText:'Existing Shoot'}).click();await page.waitForFunction(()=>!busy&&currentKind==='set');
  await page.locator('#editSetColors').click();assert.equal(await page.locator('#setColors').inputValue(),'');
  await page.locator('#setColors').fill('Pink, white');await page.locator('#saveSetColors').click();await page.waitForFunction(()=>!busy&&!document.querySelector('#colorDetails').open);
  assert.equal(await page.evaluate(()=>data.sets.find(g=>g.id===currentId).count),2);
@@ -115,7 +117,7 @@ const {chromium}=require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/playwr
  assert.match(await page.locator('#membershipHint').textContent(),/1 already/);
  await page.locator('#setName').fill('Accidental Overlap');await page.locator('#save').click();
  await page.locator('#membershipWarning').waitFor({state:'visible'});
- assert.match(await page.locator('#membershipList').textContent(),/Existing shoot/);
+ assert.match(await page.locator('#membershipList').textContent(),/Existing Shoot/);
  await page.keyboard.press('Escape');await page.waitForFunction(()=>!busy);
  assert.equal(await page.locator('#setName').inputValue(),'Accidental Overlap');assert.equal(await page.evaluate(()=>selection.size),1);
  assert(!await page.evaluate(()=>data.sets.some(g=>g.name==='Accidental Overlap')));
@@ -128,22 +130,25 @@ const {chromium}=require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/playwr
  await page.locator(`#grid .card[data-id="${info.ids[0]}"] [data-pick]`).click();await page.locator('#setName').fill('Intentional Overlap');await page.locator('#save').click();
  await page.locator('#membershipContinue').click();await page.waitForFunction(()=>!busy&&data.sets.some(g=>g.name==='Intentional Overlap'));
  assert.deepEqual(await page.evaluate(()=>data.sets.find(g=>g.name==='Intentional Overlap').members),[info.ids[0]]);
- await page.locator(`#grid .card[data-id="${info.ids[0]}"] [data-pick]`).click();await page.locator('#target').selectOption('library:existing');
+ // Confirmation moves the photo. The remaining member can be saved again without a warning.
+ assert.deepEqual(await page.evaluate(()=>data.sets.find(g=>g.id==='draft-existing').members),[info.ids[1]]);
+ await page.locator(`#grid .card[data-id="${info.ids[1]}"] [data-pick]`).click();await page.locator('#target').selectOption('draft-existing');
  await page.locator('#save').click();await page.waitForFunction(()=>!busy&&selection.size===0);
  assert.equal(await page.locator('#membershipWarning').evaluate(e=>e.open),false);
  await page.locator('#target').selectOption('');
  await page.locator(`#grid .card[data-id="${info.ids[2]}"] [data-pick]`).click();
- await page.waitForFunction(()=>document.querySelector('#suggestions .membership')?.textContent.includes('In:'));
- await page.waitForFunction(id=>document.querySelector(`#suggestions .card[data-id="${id}"] .membership`)?.textContent==='In: Existing Shoot, Intentional Overlap',info.ids[0]);
+ await page.waitForFunction(()=>document.querySelector('#suggestions .membership')?.textContent.includes('In '));
+ await page.waitForFunction(id=>document.querySelector(`#suggestions .card[data-id="${id}"] .membership`)?.title==='Intentional Overlap',info.ids[0]);
  // Reference and membership badges share styling without overlapping or hiding names.
  const badgeCheck=await page.evaluate(()=>{
-   const c=card({id:'badge-fixture',name:'Preview',reference:true,sets:['A long saved set name','Another saved set name']},true);
+   const c=card({id:'badge-fixture',name:'Preview',in_main:true,sets:['A long saved set name','Another saved set name']},true);
    document.querySelector('#suggestions .suggest-grid').append(c);
    const badges=[...c.querySelectorAll('.badge')],a=badges[0].getBoundingClientRect(),b=badges[1].getBoundingClientRect();
-   const result={text:badges.map(e=>e.textContent),separate:a.bottom<=b.top,within:b.right<=c.getBoundingClientRect().right,
-     style:badges.map(e=>{const s=getComputedStyle(e);return [s.backgroundColor,s.border,s.fontSize,s.padding]})};c.remove();return result;
+   const result={text:badges.map(e=>e.textContent),names:badges[1].title,separate:a.bottom<=b.top||a.right<=b.left,within:b.right<=c.getBoundingClientRect().right,
+     style:badges.map(e=>{const s=getComputedStyle(e);return [s.fontSize,s.padding]})};c.remove();return result;
  });
- assert.deepEqual(badgeCheck.text,['In library','In: A long saved set name, Another saved set name']);
+ assert.deepEqual(badgeCheck.text,['Main','In 2 sets']);
+ assert.equal(badgeCheck.names,'A long saved set name, Another saved set name');
  assert(badgeCheck.separate&&badgeCheck.within);assert.deepEqual(badgeCheck.style[0],badgeCheck.style[1]);
  // Create categories in the existing details dialog, then find uncategorized sets.
  await page.locator('#clear').click();await page.locator('#setsTab').click();
@@ -165,7 +170,7 @@ const {chromium}=require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/playwr
  assert.equal(await page.evaluate(()=>data.sets.find(g=>g.id===currentId).created),createdBefore);
  await page.locator('#setFilter').selectOption('all');await page.locator('#setSort').selectOption('createdDesc');
  assert.equal(await page.locator('#postList strong').last().textContent(),'Existing Shoot');
- await page.locator('#postList button').filter({hasText:'Existing Shoot'}).click();await page.waitForFunction(()=>!busy&&currentId==='library:existing');
+ await page.locator('#postList button').filter({hasText:'Existing Shoot'}).click();await page.waitForFunction(()=>!busy&&currentId==='draft-existing');
  await page.locator('#editSetColors').click();assert.match(await page.locator('#setDates').textContent(),/Created: Not recorded/);await page.locator('#cancelSetColors').click();
  // New-set category selections survive reload before saving.
  await page.locator('#target').selectOption('');await page.locator('#draftSetColors').click();await page.getByLabel('Swimwear',{exact:true}).check();

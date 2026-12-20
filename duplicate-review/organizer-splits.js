@@ -24,7 +24,12 @@ async function openSplitReview(start='',afterChange=null){
    if(!inline&&afterChange)await afterChange();
   }catch(e){toast(e.message)}
  };
- if(inline){matchWorkspace.closeDrawer();matchWorkspace.mount(dialog,leave)}
+ if(inline){
+  matchWorkspace.closeDrawer();matchWorkspace.mount(dialog,leave);
+  matchWorkspace.queue.append(el('div','Compare Sets','nav-label'),
+   el('p','Check both Sets before combining them. You can keep different shoots separate.','muted'),
+   button('Return to review',back,'small'));
+ }
  else{document.body.append(dialog);dialog.onclose=leave;dialog.showModal()}
  function resetPages(){leftPage=0;rightPage=0}
  async function render(){

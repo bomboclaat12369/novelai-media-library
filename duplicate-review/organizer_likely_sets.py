@@ -101,6 +101,31 @@ def session(organizer, body, state):
     return review
 
 
+def register(organizer, review):
+    sessions = organizer.likely_reviews
+    if len(sessions) >= 4:
+        # Stepping through automatic matches should not evict every open suggestion list.
+        oldest = next((k for k,r in sessions.items() if r.breadth=='matched'),next(iter(sessions)))
+        del sessions[oldest]
+    sessions[review.token] = review
+
+
+def matched_session(organizer, target, previous=None):
+    """Manual suggestions for a specific draft. Do not confirm the automatic members."""
+    review = Review(organizer, organizer.state(), 'matched')
+    review.rows = [dict(key=review.token, target=target, members=[], posts={}, reference_evidence={},
+                        source_links=[], rule_version='matched-set-suggestions-v1')]
+    # Keep displayed evidence when navigating or confirming the automatic members.
+    # Every selected photo is still revalidated in the save transaction.
+    prior = organizer.likely_reviews.get(previous) if isinstance(previous,str) else None
+    if (prior and prior.breadth=='matched' and prior.scope==review.scope and prior.items is review.items
+            and prior.rows and prior.rows[0]['target']==target):
+        review.visual[review.token] = dict(prior.visual.get(previous, {}))
+        del organizer.likely_reviews[previous]
+    register(organizer,review)
+    return review.token,review.token in review.visual
+
+
 def load_page(organizer, body):
     result = load_snapshot(organizer, body)
     check = result.pop('_outfit_check', None)
@@ -126,6 +151,10 @@ def load_snapshot(organizer, body):
         state = organizer.state()
         if body.get('session'):
             review = session(organizer, body, state)
+            if review.breadth == 'matched':
+                if not (body.get('related') and review.rows and body.get('target')==review.rows[0]['target']):
+                    raise ValueError('Reopen the matched Set to see current suggestions.')
+                return related_page(organizer, review, body, state)
             if review.breadth in ('filmstrip','batch'):
                 return post_filmstrip.page(organizer, review, body)
             if 'source_post' in body:
@@ -134,6 +163,9 @@ def load_snapshot(organizer, body):
                 return related_page(organizer, review, body, state)
             return page(organizer, review, body, state)
         breadth = body.get('breadth','closest')
+        pairs_only = breadth == 'pairs'
+        if pairs_only:
+            breadth = 'batch'
         organizer.refresh_library_placement(force=True, include_set_names=True, include_rapid=breadth in ('filmstrip','batch','shoots'))
         if breadth not in ('closest','broader','partial','started','shoots','filmstrip','batch'):
             raise ValueError('Choose a group review list.')
@@ -185,8 +217,13 @@ def load_snapshot(organizer, body):
         _,pairs = post_pairs.find(review.items,review.vectors,source_index,families,mixed,dismissed,receipts,reserved)
         # Keep existing group numbers stable and put pairs on their own batch pages.
         suggestions.extend(pairs)
+        review.shoot_counts = dict(shoots=len(suggestions), pairs=len(pairs),
+                                   batch=sum(not r['check_individually'] for r in suggestions))
         if breadth == 'batch':
             review.strips = post_filmstrip.batches(suggestions)
+            if pairs_only:
+                review.strips = {p:runs for p,runs in review.strips.items()
+                                 if runs[0]['evidence']['rule_version'] in (post_pairs.PAIR, post_pairs.SCATTERED)}
         else:
             review.rows = suggestions
     if breadth == 'started':
@@ -200,9 +237,7 @@ def load_snapshot(organizer, body):
         organizer.bind()
         if not review.current(organizer, organizer.state()):
             raise ValueError('The collection changed while finding groups. Refresh to use the current photos.')
-        if len(organizer.likely_reviews) >= 4:
-            del organizer.likely_reviews[next(iter(organizer.likely_reviews))]
-        organizer.likely_reviews[review.token] = review
+        register(organizer,review)
         if breadth in ('filmstrip','batch'):
             return post_filmstrip.page(organizer, review, body)
         return page(organizer, review, body, state)
@@ -387,6 +422,11 @@ def related_page(organizer, review, body, state):
     # A pinned visual reference narrows the sidebar, while the post browser
     # follows all photos in the shoot, including its pending checks.
     shoot = dict.fromkeys([*destination_photos(organizer, destination), *body.get('ids', ())])
+    if review.breadth == 'matched':
+        result['sets'] = [g for g in result['sets'] if g['id'] != row['target']]
+        reference = body.get('suggestion_reference')
+        seeds = [reference] if reference else shoot
+        seed_hashes = {i: organizer.catalog[i]['sha'] for i in seeds}
     posts = {}
     for ident in shoot:
         for key in organizer.catalog[ident]['sources']:
@@ -406,6 +446,8 @@ def related_page(organizer, review, body, state):
                      'Already assigned or unavailable' if ident not in available or photo.get('media_type') == 'video' else '')
         seen[ident] = dict(source=source, reason=photo['reason'], context=result.get('context'),
                            suggestion_mode='outfit' if body.get('suggestion_mode') == 'outfit' else 'photoshoot')
+        if review.breadth == 'matched':
+            seen[ident]['seed_hashes'] = seed_hashes
     return result
 
 
@@ -521,6 +563,8 @@ def page(organizer, review, body, state):
         answer['photos_left'] = len({i for r in rows for i in r['members']})
     if body.get('include_queue'):
         sets = organizer.sets()
+        if hasattr(review, 'shoot_counts'):
+            answer['shoot_counts'] = review.shoot_counts
         answer['queue'] = [dict(key=r['key'], cover=r['members'][0], count=len(r['members']),
                                 name=sets.get(r['target'], {}).get('name', ''),
                                 post=organizer.posts.get(r['posts'].get(r['members'][0]), {}).get('label', ''))
@@ -655,6 +699,18 @@ def checked_photos(organizer, row, body, mixed, available, visual=()):
 def validate(organizer, action, body, state, db):
     review, row, groups, mixed, available = current_offer(organizer, body, state, db)
     visual = review.visual.get(row['key'], {})
+    if review.breadth=='matched':
+        if action!='approve_likely' or body.get('target')!=row['target']:
+            raise ValueError('Choose the current matched Set.')
+        ids = organizer.valid_ids(body.get('ids',[]))
+        if not set(ids) <= visual.keys():
+            raise ValueError('Only suggested photos can be added here.')
+        if any(organizer.catalog[i].get('media_type')=='video' for i in ids):
+            raise ValueError('Choose still photos for this Set.')
+        families = eligible_families(organizer,state,set(ids) & available,groups)
+        hashes = [h for family in families.values() for h in family]
+        if len(families)!=len(ids) or len(hashes)!=len(set(hashes)):
+            raise ValueError('A selected photo is assigned, duplicated or unavailable. Refresh the Set.')
     if action == 'dismiss_likely':
         return review, row, {}
     if action == 'discard_likely':

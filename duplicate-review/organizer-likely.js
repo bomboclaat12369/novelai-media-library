@@ -202,8 +202,8 @@ async function openLikelyGroups(breadth='started',at,focusPost){
  const resume=recalled();
  let choices=resume?.choices||new Map();
  let session=resume?.session||'', index=at??resume?.index??0, page=null,pageRevision=data.state.revision;
- const range=el('div',undefined,'match-range');
- range.append(el('label','Review list'));
+ const {range,tier}=matchWorkspace.navigation(breadth,value=>switchList(value));
+
  const header=el('div',undefined,'likely-header'), body=el('div',undefined,'match-body');
  const footer=el('div',undefined,'likely-footer'), status=el('p','Finding cross-post groups…','likely-status');
  status.setAttribute('role','status');
@@ -211,14 +211,7 @@ async function openLikelyGroups(breadth='started',at,focusPost){
  const next=button('Next group',()=>task(()=>load(index+1)));
  const browse=button('Groups',()=>matchWorkspace.browse(),'small match-mobile-nav');
  const find=button('Find the rest',()=>matchWorkspace.side(true),'small match-mobile-related');
- const tier=el('select');tier.setAttribute('aria-label','Suggestion range');
- tier.add(new Option('Additions for my Sets','started'));
- tier.add(new Option('Suggested shoots','shoots'));
- tier.add(new Option('Batch review','batch'));
- tier.add(new Option('Post filmstrip','filmstrip'));
- tier.add(new Option('Closest matches','closest'));tier.add(new Option('More from post order','broader'));
- tier.add(new Option('Finish partial Sets','partial'));
- tier.value=breadth;range.firstChild.append(tier);
+
  const modeLabel=el('label','Suggestion mode'), modePicker=el('select');
  modePicker.add(new Option('Photoshoot','photoshoot'));modePicker.add(new Option('Outfit','outfit'));
  modePicker.value=mode;
@@ -232,7 +225,7 @@ async function openLikelyGroups(breadth='started',at,focusPost){
   choices=saved?.choices||new Map();session=saved?.session||'';queueChanged=true;page=null;
   matchWorkspace.closeDrawer();await load(saved?.index||0,undefined,post,focusGroup);
  }
- tier.onchange=()=>task(()=>switchList(tier.value));
+ const batchMode=()=>breadth==='batch'||breadth==='pairs';
  const heading=el('h2','Likely groups across posts');
  const batch=button('Review several',()=>task(()=>switchList('batch')));
  header.append(browse,heading,batch,prev,next,find);
@@ -278,12 +271,13 @@ async function openLikelyGroups(breadth='started',at,focusPost){
   invalidateSide();sideControls=null;likelyViewerActions=null;
   matchWorkspace.right.replaceChildren();body.inert=true;tier.disabled=modePicker.disabled=true;
   modeLabel.style.display=breadth==='started'?'block':'none';
-  const strip=breadth==='filmstrip'||breadth==='batch';
-  const unit=breadth==='batch'?'batch':strip?'post':'group';
-  heading.textContent=breadth==='batch'?'Batch review':strip?'Post filmstrip':breadth==='shoots'?'Suggested shoots':breadth==='started'?'Additions for my Sets':breadth==='partial'?'Finish partial Sets':'Likely groups across posts';
+  const strip=breadth==='filmstrip'||batchMode();
+  const unit=batchMode()?'batch':strip?'post':'group';
+  heading.textContent=breadth==='pairs'?'Photo pairs':breadth==='batch'?'Batch review':strip?'Post filmstrip':breadth==='shoots'?'Suggested shoots':breadth==='started'?'Additions for my Sets':breadth==='partial'?'Finish partial Sets':'Likely groups across posts';
+
   prev.textContent='Previous '+unit;
   next.textContent='Next '+unit;
-  browse.textContent=breadth==='batch'?'Batches':strip?'Posts':'Groups';
+  browse.textContent=batchMode()?'Batches':strip?'Posts':'Groups';
   batch.hidden=breadth!=='shoots';
   find.textContent=strip?'Selected':'Find the rest';
   likelyPanel.classList.toggle('filmstrip-mode',strip);
@@ -308,7 +302,7 @@ async function openLikelyGroups(breadth='started',at,focusPost){
     if(afterSave)toast('No eligible runs left in that post. Showing the next available post.');
     else{index=-1;page.unavailablePost=true}
    }
-   matchWorkspace.setQueue(result.queue,index,load,range);
+   matchWorkspace.setQueue(result.queue,index,load,range,result.shoot_counts);
    if(focusGroup&&page.key!==focusGroup)toast('That group is no longer available. Review the refreshed suggestions.');
    if(page.destination_set?.id&&!data.sets.some(g=>g.id===page.destination_set.id))data.sets.push(page.destination_set);
    const saved=choices.get(page.key);
@@ -352,12 +346,12 @@ async function openLikelyGroups(breadth='started',at,focusPost){
   status.classList.remove('likely-error');
   prev.disabled=index<=0;next.disabled=index+1>=page.total;
   const missing=data.match_stills-data.match_analyzed;
-  if(breadth==='filmstrip'||breadth==='batch'){
+  if(breadth==='filmstrip'||batchMode()){
    renderPostFilmstrip({body,footer,status,page,index,choices,job,scope,missing,analyze,
     leave:key=>switchList('shoots',mode,undefined,key),reload:returnToStrip,
     pairs:post=>switchList('batch',mode,post),
     lock(value){saving=value;body.inert=header.inert=tier.disabled=modePicker.disabled=value},
-    current:()=>!closed&&(breadth==='filmstrip'||breadth==='batch')&&page?.session===session});
+    current:()=>!closed&&(breadth==='filmstrip'||batchMode())&&page?.session===session});
    return;
   }
   if(missing>0){
@@ -370,14 +364,18 @@ async function openLikelyGroups(breadth='started',at,focusPost){
    matchWorkspace.right.replaceChildren();
    status.textContent=breadth==='started'?'No pending suggestions for Library Sets or Workbench drafts in '+(mode==='outfit'?'Outfit':'Photoshoot')+' mode. Try the other suggestion mode.':breadth==='partial'?'No partial Sets with suggested photos.':breadth==='broader'?'No pending cross-post groups.':'No pending groups in this list.';
    const actions=el('div',undefined,'likely-tools');
-   if(breadth!=='partial')actions.append(button('Check approved Sets for missing photos',()=>task(()=>switchList('partial')),'primary'));
+   const empty=el('div',undefined,'review-empty');
+   empty.append(el('h3',breadth==='started'?'No additions for existing Sets':'No groups in this review'),
+    el('p',breadth==='started'?'Try Suggested shoots to find new Sets among unassigned photos.':'Choose another review list or check the remaining photos.'));
+   if(breadth!=='shoots')actions.append(button('Browse suggested shoots',()=>task(()=>switchList('shoots')),'primary'));
+   if(breadth!=='partial'&&data.sets.length)actions.append(button('Check approved Sets for missing photos',()=>task(()=>switchList('partial'))));
    if(breadth==='closest')actions.append(button('Review more from post order',()=>task(()=>switchList('broader'))));
    if(breadth==='shoots')actions.append(button('Review post filmstrips',()=>task(()=>switchList('filmstrip'))),button('Review cross-post matches',()=>task(()=>switchList('closest'))));
    actions.append(button('Review unmatched photos',()=>task(async()=>{
     if(dirty){await refresh();dirty=false}
     await reviewUnmatched();
    })));
-   body.append(actions);
+   empty.append(actions);body.append(empty);
    return;
   }
   status.textContent=(breadth==='started'?'Set ':'Group ')+(index+1)+' of '+page.total+' · '+page.photos_left+' suggested photos left';

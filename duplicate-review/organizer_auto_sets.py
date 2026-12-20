@@ -247,7 +247,7 @@ def review_page(organizer, body):
         if not ids:continue
         reviewed=set(g.get('auto_reviewed',[]))
         photos[gid]=ids
-        entries.append({'id':gid,'name':g['name'],'count':len(ids),'reviewed':len(reviewed.intersection(ids)),
+        entries.append({'id':gid,'name':g['name'],'cover':ids[0],'count':len(ids),'reviewed':len(reviewed.intersection(ids)),
                         'under_review':bool(g.get('under_review')),'members':len(members),
                         'unconfirmed_in_set':len(members.intersection(g.get('auto_members',[]))-reviewed)})
     entries.sort(key=lambda e:(e['reviewed']==e['count'],e['name'].casefold(),e['id']))

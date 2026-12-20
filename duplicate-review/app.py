@@ -198,6 +198,11 @@ def make_server(engine, port=0, token=None):
         return page.replace('<html ', '<html data-local-duplicate-review="1" ',1).replace('</body>', '<script nonce="__TOKEN__">'+autofill_js+'</script></body>')
     html=no_autofill(html);bulk_html=no_autofill(bulk_html);organizer_html=no_autofill(organizer_html)
     linked_organizer_html = no_autofill(linked_organizer_html)
+    # All entry points use the same offline UI, including the embedded download reviewer.
+    theme = '<script nonce="__TOKEN__">'+(Path(__file__).parent/'workbench-theme.js').read_text(encoding='utf-8')+'</script>'
+    html,auto_html,bulk_html,organizer_html,linked_organizer_html,storage_html = (
+        page.replace('</body>',theme+'</body>',1)
+        for page in (html,auto_html,bulk_html,organizer_html,linked_organizer_html,storage_html))
 
     image_slots = threading.Semaphore(2)
 

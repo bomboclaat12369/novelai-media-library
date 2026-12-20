@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "id": "post-pairs-2.0.147",
+  "id": "workbench-library-ui-2.0.148",
   "components": ["workbench"],
-  "workbench_notes": "Auto-match Sets adds separate batches for intact two-photo posts and visual pairs from interleaved posts. Post filmstrip flags unreliable order. Closest matches can warn about conflicting garment colors with local models and let you select one post at a time. New batch suggestions start unchecked. Automatic placement stays strict.",
+  "workbench_notes": "Workbench now shares the Library’s charcoal and gold interface, with collection search, a compact toolbar and thumbnail navigation. Auto-match opens matched Sets in the sidebar with review progress, quick access to photo pairs and suggestions for the current Set. Check suggested photos and add them directly with Undo. Existing drafts and matching thresholds are unchanged.",
   "publish": true
 }

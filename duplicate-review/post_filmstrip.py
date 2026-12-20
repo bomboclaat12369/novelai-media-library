@@ -136,8 +136,10 @@ def page(organizer, review, body):
         label = {post_pairs.PAIR:'Two-photo posts',post_pairs.SCATTERED:'Visual pairs'}.get(kind,'Shoots')
         return f"{label} {runs[0]['number']}–{runs[-1]['number']}"
     if body.get('include_queue'):
+        if hasattr(review,'shoot_counts'):
+            answer['shoot_counts'] = review.shoot_counts
         answer['queue'] = [dict(key=p, cover=runs[0]['ids'][0] if runs else review.order_checks[p]['cover'], name=title(p,runs),
-                                count=sum(len(r['ids']) for r in runs))
+                                count=sum(len(r['ids']) for r in runs), groups=len(runs))
                            for p, runs in review.strips.items()]
     if posts:
         post = posts[offset]

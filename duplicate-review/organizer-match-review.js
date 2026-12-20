@@ -21,21 +21,25 @@ matchStyles.textContent=`
 `;
 document.head.append(matchStyles);
 
-async function openMatchReview(period='all'){
+async function openMatchReview(period='all',initial=''){
  const job=data.job;
- let target='',offset=0;
- let dirty=false,jumping=false,request=0;
+ let target=initial,offset=0;
+ const {range}=matchWorkspace.navigation('matched',value=>openLikelyGroups(value));
+ let dirty=false,jumping=false,request=0,sidePanel;
+ const pendingBySet=new Map();
  matchWorkspace.tools.open=false;
  matchWorkspace.closeDrawer();
  matchWorkspace.mount(matchedDialog,()=>{
-  ++request;
+  ++request;sidePanel?.dispose();
   if(dirty&&!jumping&&!matchWorkspace.active&&view&&job===data.job)
    open(currentKind,currentId,offset,false).then(related).catch(e=>toast(e.message));
  });
  matchedDialog.replaceChildren();
  const bar=el('div',undefined,'match-bar'),title=el('h2','Review matched photos');
- const close=button('Back to groups',()=>task(()=>openLikelyGroups()));
- bar.append(title,close);
+ const close=button('Back to groups',()=>task(()=>openLikelyGroups('shoots')));
+ bar.append(button('Sets',()=>matchWorkspace.browse(),'small match-mobile-nav'),title,close);
+ matchWorkspace.setQueue([],-1,()=>{},range);
+
  const body=el('div',undefined,'match-body'),status=el('p',undefined,'match-status');
  status.setAttribute('role','status');
  matchedDialog.append(bar,body,status);
@@ -47,26 +51,52 @@ async function openMatchReview(period='all'){
  }
  async function render(){
   const n=++request;let page;
-  try{page=await api('match-review',{job,period,target,offset})}catch(e){status.textContent=e.message;return}
+  sidePanel?.dispose();
+  matchedDialog.querySelector('.match-footer')?.remove();
+  matchWorkspace.side(false);
+  try{page=await api('match-review',{job,period,target,offset,suggestions:true,previous_session:pendingBySet.get(target)?.session})}
+  catch(e){status.textContent=e.message;body.replaceChildren(button('Retry',()=>task(render)));matchWorkspace.right.replaceChildren();return}
   if(n!==request||!matchedDialog.isConnected)return;
   target=page.target||'';offset=page.offset;
   const tools=el('div',undefined,'match-tools'),which=el('select');
   which.setAttribute('aria-label','Match history');
   which.add(new Option('All matches','all'));which.add(new Option('Latest batch','latest'));which.value=period;
   which.onchange=()=>task(async()=>{period=which.value;target='';offset=0;await render()});
-  tools.append(which);
+  range.querySelector('.period')?.remove();
+  const periodLabel=el('label','Show','period');periodLabel.append(which);range.append(periodLabel);
+  const current=page.sets.findIndex(g=>g.id===target);
+  async function pick(i){
+   target=page.sets[i].id;offset=0;
+   await render();
+   matchedDialog.scrollTop=body.scrollTop=0;
+  }
+  matchWorkspace.setQueue(page.sets,current,pick,range);
+  const done=page.sets.reduce((sum,g)=>sum+g.reviewed,0);
+  const progress=el('progress');progress.max=page.total||1;progress.value=done;
+  progress.setAttribute('aria-label','Matched photos reviewed');
+  const summary=el('div',undefined,'review-meter');
+  summary.append(el('small',done+' / '+page.total+' photos reviewed'),progress);
+  periodLabel.append(summary);
   const undo=button('Undo last review',()=>task(async()=>{await mutate('undo');dirty=true;await render()}));
   if(data.state.undo?.match_review)tools.append(undo);
   body.replaceChildren(tools);
   matchWorkspace.right.replaceChildren();
-  if(!page.sets.length){status.textContent='No current matches in this view.';return}
-  const picker=el('select');picker.setAttribute('aria-label','Destination Set');
-  for(const s of page.sets)picker.add(new Option(s.name+' · '+s.count+(s.under_review?' · under review':''),s.id));
-  picker.value=target;picker.onchange=()=>task(async()=>{target=picker.value;offset=0;await render()});
-  tools.append(picker,button('Open full Set',()=>task(async()=>{jumping=true;matchWorkspace.leave();$('setsTab').click();await open('set',target)})));
-  tools.append(button('Compare with another Set',()=>task(()=>openSplitReview(target,()=>openMatchReview(period)))));
-  const selected=page.sets.find(s=>s.id===target);
-  body.append(el('h3',selected.name));
+  if(!page.sets.length){
+   status.textContent='No current matches in this view.';
+   body.append(el('p',period==='latest'?'Try All matches or open Suggested shoots.':'Try Suggested shoots to review unassigned photos.'));
+   return;
+  }
+  const selected=page.sets[current];
+  const prev=button('Previous Set',()=>task(()=>pick(current-1)),'small');
+  const next=button('Next Set',()=>task(()=>pick(current+1)),'small');
+  prev.disabled=current===0;next.disabled=current+1===page.sets.length;
+  const pendingSet=page.sets.findIndex((g,i)=>i!==current&&g.reviewed<g.count);
+  tools.prepend(el('h3',selected.name),prev,next);
+  if(pendingSet>=0&&selected.reviewed===selected.count)
+   tools.append(button('Next unreviewed',()=>task(()=>pick(pendingSet)),'primary'));
+  tools.append(button('Open full Set',()=>task(async()=>{jumping=true;matchWorkspace.leave();$('setsTab').click();await open('set',target)})));
+  tools.append(button('Compare with another Set',()=>task(()=>openSplitReview(target,()=>openMatchReview(period,target)))));
+  tools.querySelector('h3').title=selected.name;
   const decision=el('div',undefined,'match-tools');
   if(selected.under_review)decision.append(el('span','Set under review'));
   if(!selected.under_review||selected.unconfirmed_in_set){
@@ -115,43 +145,84 @@ async function openMatchReview(period='all'){
    else actions.append(el('small','In Library','muted'));
    card.append(preview,caption,actions);grid.append(card);
   }
-  const footer=el('div',undefined,'match-tools');
+  const footer=el('div',undefined,'match-tools match-footer');
   const pending=page.photos.filter(i=>!i.reviewed).map(i=>i.id);
-  if(pending.length)footer.append(button('Keep all on this page',()=>task(()=>decide('confirm_matches',pending))));
+  if(pending.length)footer.append(button('Keep all on this page',()=>task(()=>decide('confirm_matches',pending)),'primary'));
   if(page.count>24){
    const prev=button('Previous page',()=>task(async()=>{offset-=24;await render()}));
    const next=button('Next page',()=>task(async()=>{offset+=24;await render()}));
    prev.disabled=!offset;next.disabled=offset+24>=page.count;footer.append(prev,el('small',Math.floor(offset/24)+1+' / '+Math.ceil(page.count/24)),next);
   }
-  body.append(footer);
+  status.before(footer);
   status.textContent=selected.reviewed+' of '+selected.count+' reviewed in this Set · '+page.total+' matched photos across '+page.sets.length+' Sets';
-  const back=button('Back to matched photos',()=>matchWorkspace.side(false),'small match-mobile-related');
-  const head=el('div',undefined,'right-head'),area=el('div',undefined,'match-related-list');
-  head.append(back,el('h2','Find the rest'));matchWorkspace.right.replaceChildren(head,area);
-  tools.append(button('Find the rest',()=>matchWorkspace.side(true),'small match-mobile-related'));
-  async function showRelated(at){
-   const result=await api('related',{job,scope:data.scope,target,ids:[],offset:at,suggestion_mode:suggestionMode(),unassigned_only:hideAssigned||unassignedOnly});
-   if(n!==request||!area.isConnected)return;
-   const openSet=id=>task(async()=>{jumping=true;matchWorkspace.leave();$('setsTab').click();await open('set',id)});
-   paintRelatedResults(area,result,{inline:true,only:hideAssigned||unassignedOnly,
-    disableUse:g=>g.in_purgatory,viewSet:openSet,useSet:id=>{if(!busy){jumping=true;matchWorkspace.leave();pickOrganizerSet(id)}},
-    openPost:p=>task(()=>openInPosts(p.id,p.anchor_id)),goPage:pos=>task(()=>showRelated(pos)),
-    tile:(photo,list)=>{
-     const tile=el('figure',undefined,'match-photo'),zoom=button('',()=>openPhoto(photo,list),'likely-enlarge');
-     if(photo.sets?.length){
-      tile.classList.add('assigned');
-      const band=el('div',undefined,'likely-membership');
-      for(const name of photo.sets)band.append(el('span','In '+name));
-      tile.append(band);
-     }
-     const im=el('img');im.loading='lazy';im.src=imageURL(photo.id,600);im.alt=photo.name;zoom.append(im);tile.append(zoom);
-     const source=photo.sources.find(id=>data.posts.some(p=>p.id===id));
-     if(source)tile.append(button('View in Posts',()=>task(()=>openInPosts(source,photo.id)),'small quiet'));
-     return tile;
-    }});
+  const more=button('Suggested photos',()=>matchWorkspace.side(true),'small match-mobile-related');
+  tools.append(more);
+  const state=pendingBySet.get(target)||{target,selected:new Set(),known:new Map()};
+  pendingBySet.set(target,state);
+  if(!page.retained&&state.selected.size){
+   state.selected.clear();toast('Refresh the suggestions and recheck your choices for this Set.');
   }
-  area.textContent='Finding related photos…';
-  showRelated(0).catch(error=>{if(area.isConnected)area.textContent=error.message});
+  state.session=page.session;
+  const header=el('div',undefined,'suggested-head');
+  const mode=el('select');mode.setAttribute('aria-label','Matched suggestion mode');
+  mode.add(new Option('Photoshoot','photoshoot'));mode.add(new Option('Outfit','outfit'));
+  mode.value=suggestionMode();mode.onchange=()=>{setSuggestionMode(mode.value);sidePanel.schedule()};
+  const picked=el('div',undefined,'matched-picks');
+  const add=button('Add to Set',()=>task(async()=>{
+   if(n!==request||!state.selected.size)return;
+   const ids=[...state.selected];
+   const result=await mutate('approve_likely',{session:page.session,key:page.session,target,ids});
+   if(!result)return;
+   dirty=true;state.reference='';state.selected.clear();await render();toast('Added '+ids.length+' to '+selected.name);
+  }),'primary');
+  add.disabled=true;
+  const clear=button('Clear',()=>{state.selected.clear();updatePicked()},'quiet small');
+  clear.disabled=true;header.append(mode,add,clear,picked);
+  function updatePicked(){
+   const ids=[...state.selected];
+   add.textContent='Add to Set ('+ids.length+')';
+   add.disabled=clear.disabled=!ids.length;
+   picked.replaceChildren();
+   for(const id of ids){
+    const remove=button('',()=>{state.selected.delete(id);updatePicked()});
+    remove.title='Uncheck '+state.known.get(id).name;remove.setAttribute('aria-label',remove.title);
+    const im=el('img');im.src=imageURL(id,110);im.alt='';remove.append(im);picked.append(remove);
+   }
+   for(const box of matchWorkspace.right.querySelectorAll('[data-candidate]'))box.checked=state.selected.has(box.value);
+  }
+  function tile(photo,list,previewOnly=false){
+   state.known.set(photo.id,photo);
+   const figure=el('figure',undefined,'match-photo'),zoom=button('',()=>openPhoto(photo,list),'likely-enlarge');
+   const im=el('img');im.loading='lazy';im.src=imageURL(photo.id,600);im.alt=photo.name;zoom.append(im);figure.append(zoom);
+   if(previewOnly)return figure;
+   const row=el('div',undefined,'match-card-tools'),label=el('label'),box=el('input');
+   box.type='checkbox';box.value=photo.id;box.dataset.candidate='1';box.disabled=!!photo.unavailable_reason;
+   box.checked=state.selected.has(photo.id);
+   box.setAttribute('aria-label','Select suggested photo '+photo.name);
+   box.onchange=()=>{if(box.checked)state.selected.add(photo.id);else state.selected.delete(photo.id);updatePicked()};
+   label.append(box,document.createTextNode(box.disabled?'Assigned':'Select'));
+   label.title=photo.unavailable_reason||photo.reason||photo.name;
+   const pin=button('◎',()=>sidePanel.reference(photo.id),'match-reference');
+   pin.title='Use this photo for suggestions';pin.setAttribute('aria-label','Use '+photo.name+' for suggestions');
+   pin.dataset.photo=photo.id;pin.setAttribute('aria-pressed',String(state.reference===photo.id));
+   row.append(label,pin);figure.append(row);
+   if(photo.unavailable_reason)figure.append(el('small',photo.unavailable_reason,'muted'));
+   const source=photo.source_key;
+   if(source)figure.append(button('View in Posts',()=>task(()=>openInPosts(source,photo.id)),'small quiet likely-source'));
+   return figure;
+  }
+  sidePanel=groupRelatedPanel({
+   request:{job,scope:data.scope,session:page.session,key:page.session},state,
+   current:()=>n===request&&matchedDialog.isConnected,updatePosts:()=>{},
+   tile,preview:(p,list)=>tile(p,list,true),openPost:(p,id)=>task(()=>openInPosts(p,id)),
+   useSet:id=>{jumping=true;matchWorkspace.leave();pickOrganizerSet(id)},
+   onResults:r=>{more.textContent='Suggested photos ('+r.total+')'}
+  });
+  const sideHead=matchWorkspace.right.querySelector('.right-head');
+  sideHead.querySelector('h2').textContent='Suggested photos';
+  sideHead.append(header);
+  updatePicked();sidePanel.schedule();
+
  }
  await render();
 }

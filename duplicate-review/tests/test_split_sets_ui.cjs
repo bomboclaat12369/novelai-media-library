@@ -49,7 +49,7 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/play
   await page.setViewportSize({width:430,height:760});
   await page.getByRole('button',{name:'Browse posts & Sets',exact:true}).click();
   await page.getByRole('button',{name:'Auto-match Sets',exact:true}).click();
-  await tools();await page.getByRole('button',{name:'Review matched photos',exact:true}).click();
+  await page.getByRole('region',{name:'Review matched photos',exact:true}).waitFor();
   await page.getByRole('button',{name:'Compare with another Set'}).click();
   await dialog.getByRole('combobox',{name:'First Set'}).selectOption('a');
   await dialog.getByRole('combobox',{name:'Second Set'}).selectOption('b');

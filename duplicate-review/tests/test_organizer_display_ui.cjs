@@ -22,7 +22,7 @@ const {chromium}=require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/playwr
  assert.equal(await page.locator(`#grid .card[data-id="${info.ids[0]}"] .unassigned-label`).isVisible(),false);
  assert.equal(await page.locator('#grid .card').filter({hasText:'Unresolved'}).locator('.unassigned-label').isVisible(),false);
  await card.locator('[data-pick]').click();await page.waitForFunction(()=>document.querySelector('#suggestions .card'));
- assert.equal(await card.evaluate(c=>getComputedStyle(c).borderTopColor),'rgb(230, 198, 139)');
+ assert.equal(await card.evaluate(c=>getComputedStyle(c).borderTopColor),'rgb(244, 196, 111)');
  assert.equal(await card.locator('footer').evaluate(c=>getComputedStyle(c).backgroundColor),'rgb(80, 37, 45)');
  assert.equal(await page.locator(`#suggestions .card[data-id="${info.ids[3]}"] .unassigned-label`).isVisible(),true);
  // Both card and viewer controls toggle the same reference without changing selection.

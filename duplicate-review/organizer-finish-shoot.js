@@ -361,22 +361,31 @@ const openFinishShoot=(()=>{
  workbenchTools.id='shootWorkbenchTools';workbenchTools.append(el('summary','Workbench tools'),workbenchToolsList);
  organizerHeader.querySelector('.row').append(workbenchTools);
  const phone=matchMedia('(max-width:800px)'),originalParents=new Map();
+ const narrowHeader=matchMedia('(max-width:1320px)');
  function arrangeWorkbenchTools(){
   const row=workbenchTools.parentElement;
-  if(phone.matches){
-   for(const node of [...row.children]){
-    if(node===workbenchTools||node===applyDrafts||['collectionPicker','collectionLabel','totals','browseVideos'].includes(node.id))continue;
-    const marker=document.createComment('Workbench tool');
-    node.before(marker);originalParents.set(node,marker);workbenchToolsList.append(node);
-   }
-  }else{
-   for(const [node,marker] of originalParents)marker.replaceWith(node);
-   originalParents.clear();workbenchTools.open=false;toggleBrowse(false);
+  for(const [node,marker] of originalParents)marker.replaceWith(node);
+  originalParents.clear();workbenchTools.open=false;
+  if(!phone.matches)toggleBrowse(false);
+  const keep=new Set(['collectionPicker','collectionLabel','profileSearch','totals','browseVideos','applyDrafts']);
+  if(!phone.matches)for(const id of ['openDownloads','undo','manualFind','programUpdate'])keep.add(id);
+  if(!narrowHeader.matches)for(const id of ['collectionFolders','assignCollection'])keep.add(id);
+  for(const node of [...row.children]){
+   if(node===workbenchTools||keep.has(node.id))continue;
+   const marker=document.createComment('Workbench tool');
+   node.before(marker);originalParents.set(node,marker);workbenchToolsList.append(node);
   }
  }
  phone.addEventListener('change',arrangeWorkbenchTools);
+ narrowHeader.addEventListener('change',arrangeWorkbenchTools);
  window.addEventListener('DOMContentLoaded',arrangeWorkbenchTools,{once:true});
  workbenchToolsList.addEventListener('click',event=>{if(event.target.closest('button,a'))workbenchTools.open=false});
+ document.addEventListener('pointerdown',event=>{
+  if(workbenchTools.open&&!workbenchTools.contains(event.target))workbenchTools.open=false;
+ });
+ workbenchTools.addEventListener('keydown',event=>{
+  if(event.key==='Escape'){workbenchTools.open=false;workbenchTools.firstChild.focus()}
+ });
 
  const viewerEntry=button('Finish this shoot',()=>{
   const id=viewerIds[viewerAt],targetId=currentKind==='set'?currentId:$('target').value;

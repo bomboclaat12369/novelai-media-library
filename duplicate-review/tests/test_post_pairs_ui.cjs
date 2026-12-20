@@ -25,6 +25,10 @@ const {chromium}=require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/playwr
   await batch.getByText(/^Visual pairs .*available/).waitFor();
   await ready();
   assert.equal(await batch.locator('.filmstrip-run input:checked').count(),0);
+  await button('Photo pairs').click();await ready();
+  const pairs=page.getByRole('region',{name:'Photo pairs'});
+  await pairs.getByText(/^Two-photo posts .*available/).waitFor();
+  assert.equal(await pairs.locator('.filmstrip-run input:checked').count(),0);
   await button('Edit group').first().click();
   await page.getByRole('heading',{name:'Suggested shoots',exact:true}).waitFor();
   await ready();

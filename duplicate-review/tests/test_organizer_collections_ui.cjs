@@ -9,6 +9,10 @@ const {chromium}=require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/playwr
  page.on('pageerror',e=>errors.push(e.message));page.on('request',r=>{if(r.method()==='POST')requests.push(new URL(r.url()).pathname)});page.setDefaultTimeout(15000);
  await page.goto(info.url);await page.waitForFunction(()=>data&&view);
  assert.deepEqual(await page.locator('#collectionPicker option').allTextContents(),['Alice','Mikayla']);
+ await page.getByRole('button',{name:'Find collection'}).click();
+ await page.locator('#profileChooser input').fill('kAy');
+ assert.deepEqual(await page.locator('#profileChooser button[aria-current]').allTextContents(),['Mikayla']);
+ await page.keyboard.press('Escape');
  await page.locator('#setsTab').click();await page.locator('#postList .post').filter({hasText:'Mikayla Shoot'}).click();await page.waitForFunction(()=>!busy&&currentKind==='set');
  assert(await page.locator('#setInstagram').isVisible());
  const card=page.locator('#grid .card').first();await card.locator('[data-pick]').click();await page.locator('#setName').fill('Unfinished Mikayla');

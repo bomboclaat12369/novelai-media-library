@@ -40,7 +40,7 @@ const {chromium}=require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/playwr
  await page.route('**/api/organizer/prepare-matches',async r=>{await new Promise(resolve=>setTimeout(resolve,800));await r.continue()});
  await dialog.getByRole('button',{name:'Match photos',exact:true}).click();
  await dialog.locator('progress[data-job="match"]').waitFor();
- await dialog.getByRole('button',{name:'Review unmatched photos'}).waitFor();
+ await page.locator('#matchedDialog').waitFor();
  assert(await dialog.locator('progress[data-job="match"]').isHidden());
  for(const path of ['/','/bulk']){await page.goto(base+path);await page.waitForFunction(()=>typeof workbenchProgress==='object')}
  assert.deepEqual(errors,[]);

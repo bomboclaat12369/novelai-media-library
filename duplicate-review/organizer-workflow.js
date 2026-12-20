@@ -319,11 +319,14 @@ evidenceControls=function(){
  postStripButton.disabled=busy||mixed;
  postStripButton.title=mixed?'This post is excluded from grouping.':'Review adjacent shoots in original order';
 };
-async function openAutoSets(start='started',focusPost){
+async function openAutoSets(start,focusPost){
  if(!data?.job){toast('Choose a collection first.');return}
  matchWorkspace.enter();
  const sourceJob=data.job;
  const missing=data.match_stills-data.match_analyzed;
+ const hasMatches=data.sets.some(g=>g.auto_members?.length);
+ const firstPass=!start&&!data.sets.length;
+ start??=hasMatches?'matched':firstPass?'shoots':'started';
  const status=el('p');
  status.setAttribute('role','status');
  const actions=el('div',undefined,'row');actions.style.flexWrap='wrap';
@@ -397,7 +400,9 @@ async function openAutoSets(start='started',focusPost){
    actions.replaceChildren(matches,splits,likelyGroups,history,review,close);
    if(data.sets.some(g=>g.under_review))close.before(heldSets);
    workflowControls();
-   meter.hidden=true;await openLikelyGroups(start);
+   meter.hidden=true;
+   if(counts.new_members||counts.added_members)await openMatchReview('latest');
+   else await openLikelyGroups('shoots');
   }catch(error){token=null;close.textContent='Back to Workbench';status.textContent=error.message;actions.replaceChildren(close)}
   finally{meter.hidden=true}
  }
@@ -409,8 +414,12 @@ async function openAutoSets(start='started',focusPost){
  actions.append(history);
  if(data.sets.some(g=>g.under_review))actions.append(heldSets);
  actions.append(button('Review unmatched photos',()=>task(reviewUnmatched)),close);
- matchWorkspace.tools.open=!data.match_analyzed;workflowControls();
- await openLikelyGroups(start,undefined,focusPost);
+ matchWorkspace.tools.open=firstPass||!data.match_analyzed;workflowControls();
+ if(firstPass&&data.match_analyzed&&!missing)
+  status.textContent=data.match_analyzed.toLocaleString()+' photos analyzed. Choose Match photos to create draft Sets.';
+ if(start==='matched')await openMatchReview();
+ else await openLikelyGroups(start,undefined,focusPost);
+ if(firstPass&&matchWorkspace.active&&matchMedia('(max-width:800px)').matches)matchWorkspace.browse();
 }
 
 const allImagesButton=button('All images',()=>task(()=>open('all_images','all_images')));

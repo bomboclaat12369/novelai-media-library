@@ -1,6 +1,7 @@
 // Review archive evidence without changing the open post or the collection.
 (() => {
   const open = button('Downloads…', show);
+  open.id='openDownloads';
   open.disabled=true;
   let badgeJob;
   new MutationObserver(()=>{
@@ -710,6 +711,9 @@
         const alert=el('p',issues.map(r=>issueLabel(r,batch)+' · '+(r.issue||r.detail||r.phase)).join(' | '),'dl-note');
         alert.setAttribute('role','note');
         autoSummary.append(alert);
+        if(sums('failed')&&!state.running&&!resumeToken){
+          autoSummary.append(el('p','Progress tracks the scan. The failed count includes individual files from all sources. Saved photos are available for review.','dl-caption'));
+        }
         const retry=button('Retry affected sources',()=>autoAction('auto-start',{mode:batch.mode,urls:issues.map(r=>r.url)}));
         if(!state.running&&!resumeToken&&issues.every(r=>sources.some(s=>s.url===r.url)))autoSummary.append(retry);
       }

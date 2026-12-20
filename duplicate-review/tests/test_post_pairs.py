@@ -82,6 +82,10 @@ class Pairs(unittest.TestCase):
                 before=org.sets()
                 def load(mode,**kw):
                     return load_page(org,dict(job=bulk.current['id'],breadth=mode,include_queue=True,**kw))
+                isolated=load('pairs')
+                self.assertEqual(isolated['shoot_counts']['pairs'],57)
+                self.assertEqual(sum(r['groups'] for r in isolated['queue']),57)
+                self.assertTrue(all(r['name'].startswith(('Two-photo posts','Visual pairs')) for r in isolated['queue']))
                 batch=load('batch')
                 key=next(r['key'] for r in batch['queue'] if r['name'].startswith('Two-photo posts'))
                 pairs=load('batch',session=batch['session'],filmstrip_post=key)

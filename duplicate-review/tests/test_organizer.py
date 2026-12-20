@@ -34,6 +34,14 @@ def fixture(root):
     org.load_vectors()
     return engine,bulk,org,ids
 
+def add_review_candidate(bulk,org,ident):
+    # Similar enough to surface for manual review, below automatic assignment.
+    v=np.zeros((3,768),np.float32)
+    v[:,1:3]=2**-.5
+    with bulk.db() as db:
+        db.execute('INSERT OR REPLACE INTO vectors VALUES (?,?,?)',(ident,org.recipe,v.tobytes()))
+    org.load_vectors()
+
 def add_instagram(bulk,ids):
     for n,number in enumerate([10,2,1]):
         for folder in ['IG','IG done']:

@@ -5,8 +5,9 @@ from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
 import numpy as np
-from test_organizer import fixture
+from test_organizer import fixture,add_review_candidate
 from organizer import Organizer
+from organizer_likely_sets import load_page
 from set_matching import match_sets, WEIGHTS
 import tracking
 
@@ -99,6 +100,37 @@ class OrganizerAutoSetTests(unittest.TestCase):
 
     def act(self,action,**params):
         return self.org.mutate(action,{'job':'fixture-job','revision':self.org.state()['revision'],**params})
+
+    def test_matched_suggestions_are_manual_scoped_and_undoable(self):
+        self.act('auto_sets')
+        ident=self.ids[4]
+        add_review_candidate(self.bulk,self.org,ident)
+        body=dict(job='fixture-job',scope=self.org.scope,suggestions=True)
+        page=self.org.review_matches(body)
+        target=page['target']
+        other=next(r['id'] for r in page['sets'] if r['id']!=target)
+        self.assertEqual(page['sets'][0]['cover'],page['photos'][0]['id'])
+        before=self.org.sets()
+        page=self.org.review_matches(dict(body,target=target))
+        request=dict(session=page['session'],key=page['session'],target=target,ids=[ident])
+        with self.assertRaisesRegex(ValueError,'Only suggested'):
+            self.act('approve_likely',**request)
+        result=load_page(self.org,dict(body,**request,related=True)|{'ids':[]})
+        self.assertIn(ident,[p['id'] for p in result['images'] if not p['unavailable_reason']])
+        evidence=self.org.likely_reviews[page['session']].visual[page['session']][ident]
+        self.assertNotIn(target,[g['id'] for g in result['sets']])
+        self.assertEqual(evidence['seed_hashes'],{i:self.org.catalog[i]['sha'] for i in before[target]['members']})
+        with self.assertRaisesRegex(ValueError,'current matched Set'):
+            self.act('approve_likely',**dict(request,target=other))
+        self.assertEqual(self.org.sets(),before)
+        saved=self.act('approve_likely',**request)
+        self.assertTrue(saved['state']['undo']['match_review'])
+        self.assertIn(ident,self.org.sets()[target]['members'])
+        self.assertFalse(self.org.sets()[target].get('auto_reviewed'))
+        with self.assertRaises(ValueError):
+            self.act('approve_likely',**request)
+        self.act('undo')
+        self.assertEqual(self.org.sets(),before)
 
     def test_draft_selection_history_noop_reopen_and_batch_undo(self):
         before = self.org.sets()

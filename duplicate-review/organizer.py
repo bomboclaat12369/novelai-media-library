@@ -1475,6 +1475,8 @@ class Organizer:
                     db.execute('INSERT OR REPLACE INTO sets VALUES (?,?,?)',(self.scope,ident,json.dumps(group)))
                     if likely_action:
                         state['undo'].update(selection=state.get('selection',[]),likely_review=offer['key'])
+                        if review.breadth=='matched':
+                            state['undo']['match_review']=True
                         organizer_likely_sets.record(self,db,review,offer,'approved_likely',ids,ident,
                                                      name_resolution=choices.get('name_resolution'))
                         if separate or offer.get('placed_sets'):
@@ -1825,7 +1827,11 @@ class Organizer:
         with self.lock,self.bulk.lock:
             self.bind()
             if body.get('job')!=self.bound[0]:raise ValueError('Collection changed. Reopen match review.')
-            return organizer_auto_sets.review_page(self,body)
+            page=organizer_auto_sets.review_page(self,body)
+            if body.get('suggestions') and page['target']:
+                page['session'],page['retained']=organizer_likely_sets.matched_session(
+                    self,page['target'],body.get('previous_session'))
+            return page
 
     def pause_analysis(self,body):
         with self.lock:

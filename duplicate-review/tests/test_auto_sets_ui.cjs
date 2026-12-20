@@ -5,7 +5,7 @@ const {createInterface} = require('node:readline');
 const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/playwright');
 
 (async () => {
-  const server = spawn(process.env.NAI_PYTHON||'python3',['duplicate-review/tests/serve_organizer.py','--auto-sets'],{stdio:['ignore','pipe','inherit']});
+  const server = spawn(process.env.NAI_PYTHON||'python3',['duplicate-review/tests/serve_organizer.py','--auto-sets','--matched-suggestions'],{stdio:['ignore','pipe','inherit']});
   let browser;
   try {
     const lines = createInterface({input:server.stdout});
@@ -23,12 +23,31 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/play
     const dialog = page.locator('#matchingTools');
     if(!await dialog.evaluate(e=>e.open))await dialog.locator('summary').click();
     await dialog.getByRole('button',{name:'Match photos',exact:true}).click();
-    await dialog.getByRole('button',{name:'Review unmatched photos'}).waitFor();
-    assert.match(await dialog.getByRole('status').textContent(),/12 photos in 2 new Sets.*4 unmatched/);
+    await page.locator('#matchedDialog').waitFor();
+    assert.match(await dialog.locator('[role=status]').textContent(),/12 photos in 2 new Sets.*4 unmatched/);
     assert.equal(await page.evaluate(()=>currentId),original);
-    await dialog.getByRole('button',{name:'Review matched photos',exact:true}).click();
     const review=page.getByRole('region',{name:'Review matched photos',exact:true});
     await review.getByRole('heading',{name:'Shoot 001'}).waitFor();
+    const queue=page.locator('#matchQueue .match-queue-row');
+    assert.equal(await queue.count(),2);
+    assert.equal(await review.getByRole('combobox',{name:'Destination Set'}).count(),0);
+    await queue.nth(1).click();
+    await review.getByRole('heading',{name:'Shoot 002'}).waitFor();
+    await queue.first().click();
+    await review.getByRole('heading',{name:'Shoot 001'}).waitFor();
+    const candidate=page.locator('#matchRelated input[data-candidate]:enabled').first();
+    await candidate.waitFor();
+    assert(!await candidate.isChecked());
+    await candidate.check();
+    await queue.nth(1).click();
+    await review.getByRole('heading',{name:'Shoot 002'}).waitFor();
+    await page.getByRole('button',{name:'Add to Set (0)',exact:true}).waitFor();
+    await queue.first().click();
+    await review.getByRole('heading',{name:'Shoot 001'}).waitFor();
+    await page.getByRole('button',{name:'Add to Set (1)',exact:true}).click();
+    await page.waitForFunction(()=>!busy&&data.sets.some(s=>s.name==='Shoot 001'&&s.members.length===7));
+    await review.getByRole('button',{name:'Undo last review'}).click();
+    await page.waitForFunction(()=>!busy&&data.sets.some(s=>s.name==='Shoot 001'&&s.members.length===6));
     assert.equal(await review.locator('.match-photo').count(),6);
     await review.locator('.match-photo img').first().click();
     await page.locator('#viewerClose').click();
