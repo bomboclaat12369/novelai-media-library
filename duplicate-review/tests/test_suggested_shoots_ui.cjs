@@ -34,8 +34,21 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/play
     await checkGroup.waitFor();
     const count=Number((await checkGroup.textContent()).split(' ').pop());
     const initial=await dialog.locator('.likely-suggestions input:checked').count();
+    const both=page.locator('#matchRelated').getByRole('button',{name:'Approve both ('+(initial+count)+')',exact:true}).first();
+    await both.waitFor();
+    const card=page.locator('#matchRelated .mutual-group').first();
+    assert.equal(await card.locator('.match-photo').count(),count);
+    assert(await card.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+    assert.equal(await card.locator('input:checked').count(),0);
+    await both.click();
+    await page.waitForFunction(n=>data.sets.length===n+1&&!busy,original);
+    assert(await page.evaluate(n=>data.sets.some(s=>s.members.length===n),initial+count));
+    await dialog.getByRole('button',{name:'Undo last review'}).click();
+    await page.waitForFunction(n=>data.sets.length===n&&!busy,original);
+    await page.locator('#matchQueue .match-queue-row').nth(1).click();
     await checkGroup.click();
     await dialog.getByRole('button',{name:'Checked ('+(initial+count)+')',exact:true}).waitFor();
+    await both.waitFor({state:'detached'});
     assert.equal(await page.evaluate(()=>data.sets.length),original);
     await dialog.getByRole('button',{name:/^Approve /}).first().click();
     await page.waitForFunction(n=>data.sets.length===n+1&&!busy,original);
@@ -76,6 +89,6 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/play
     assert(await flagged.getByRole('button',{name:/^Approve group/}).isEnabled());
     assert(await flagged.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
     assert.deepEqual(errors,[]);
-    console.log('Verified suggested shoots, one-click save, Undo, narrow view, Closest and flagged group selection.');
+    console.log('Verified two-way approval and Undo, Check all, narrow view, Closest and flagged group selection.');
   }finally{if(browser)await browser.close();server.kill()}
 })().catch(err=>{console.error(err);process.exitCode=1});

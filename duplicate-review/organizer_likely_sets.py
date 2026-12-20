@@ -425,6 +425,28 @@ def related_fragments(rows, current, candidates):
     return sorted(fragments,key=lambda g:min(positions[i] for i in g['ids']))
 
 
+def mutual_fragments(organizer, rows, current, fragments, mixed, dismissed, unassigned_only):
+    """Confirm a whole second group against the open one. Never follow a chain."""
+    members = current['members']
+    if (current.get('parent_group') or current.get('target') or current.get('check_individually')
+            or not 2 <= len(members) <= 12):
+        return
+    # Bound reverse ranking to the best few fully visible groups, on demand only.
+    for fragment in fragments[:3]:
+        other = rows[fragment['number']-1]
+        combined = members + other['members']
+        if (len(set(combined)) != len(combined)
+                or any(mixed.intersection(organizer.catalog[i]['sources']) for i in combined)
+                or proposal_key(organizer.catalog,combined,None) in dismissed
+                or suggested_shoots.outfit_warning(combined,organizer.vector_by_id)):
+            continue
+        reverse = organizer.related(dict(ids=other['members'],focused=True,
+                                         unassigned_only=unassigned_only),review=True)
+        if set(members) <= set(reverse.get('fragment_candidates',())):
+            fragment.update(join_key=other['key'],combined=len(combined))
+    fragments.sort(key=lambda f:'join_key' not in f)
+
+
 def related_page(organizer, review, body, state):
     """Use the Posts ranker, keeping manual picks scoped to this review offer."""
     row = next((r for r in review.rows if r['key'] == body.get('key')), None)
@@ -437,6 +459,8 @@ def related_page(organizer, review, body, state):
         ids = {photo['id'] for photo in result['images']}
         available = eligible_additions(organizer, state, ids & free, groups)
         blocked = blocked_for_destination(organizer, db, destination, ids)
+        dismissed = {r[0] for r in db.execute('SELECT id FROM rejected WHERE scope=? AND context=?',
+                     (organizer.scope,DISMISSED))} if result.get('fragment_candidates') else set()
     seen = review.visual.setdefault(row['key'], {})
     connected = review.connected.setdefault(row['key'], set())
     # A pinned visual reference narrows the sidebar, while the post browser
@@ -475,10 +499,15 @@ def related_page(organizer, review, body, state):
             and set(row['members'])==set(body.get('ids',()))):
         eligible={p['id'] for p in result['images'] if not p['unavailable_reason']}
         result['fragments']=related_fragments(review.rows,row,[i for i in candidates if i in eligible])
+        if result['fragments'] and set(row['members']) <= free:
+            mutual_fragments(organizer,review.rows,row,result['fragments'],mixed,dismissed,
+                             body.get('unassigned_only') is True)
         for fragment in result['fragments']:
             sibling=review.rows[fragment['number']-1]
             for ident in fragment['ids']:
                 seen[ident].update(suggested_group=sibling['key'],group_rule=sibling.get('rule_version'))
+                if fragment.get('join_key'):
+                    seen[ident]['mutual_group'] = 'whole-group-both-ways-v1'
     return result
 
 
@@ -731,6 +760,20 @@ def checked_photos(organizer, row, body, mixed, available, visual=()):
 def validate(organizer, action, body, state, db):
     review, row, groups, mixed, available = current_offer(organizer, body, state, db)
     visual = review.visual.get(row['key'], {})
+    if 'join_key' in body:
+        if (action != 'approve_likely' or review.breadth != 'shoots' or body.get('target')
+                or body.get('separate') or body.get('hold_for_review') or not body['join_key']):
+            raise ValueError('Approve both groups only as a new Set.')
+        _, other, _, _, _ = current_offer(organizer, dict(body,key=body['join_key']), state, db)
+        combined = row['members'] + other['members']
+        if (row is other or len(set(combined)) != len(combined)
+                or body.get('ids') != combined
+                or any(mixed.intersection(organizer.catalog[i]['sources']) for i in combined)
+                or any(not visual.get(i,{}).get('mutual_group') or
+                       visual[i].get('suggested_group') != other['key'] for i in other['members'])
+                or db.execute('SELECT 1 FROM rejected WHERE scope=? AND context=? AND id=?',
+                              (organizer.scope,DISMISSED,proposal_key(organizer.catalog,combined,None))).fetchone()):
+            raise ValueError('The two groups changed. Refresh suggestions before approving both.')
     if review.breadth=='matched':
         if action!='approve_likely' or body.get('target')!=row['target']:
             raise ValueError('Choose the current matched Set.')
@@ -792,7 +835,7 @@ def validate(organizer, action, body, state, db):
         except (ValueError, OSError) as error:
             name = organizer.original_name(i, row['posts'].get(i)) if row['posts'].get(i) else organizer.catalog[i]['path']
             raise ValueError(f'Check the original for {name} or uncheck that photo. {error}') from error
-    return review, row, dict(ids=ids, target=target, destination_set=destination,
+    return review, row, dict(ids=ids, target=target, destination_set=destination, join_key=body.get('join_key'),
                              keep_matches=body.get('keep_matches') if review.breadth=='matched' else None,
                              **set_details(organizer, groups, target, body))
 
@@ -822,7 +865,7 @@ def set_details(organizer, groups, target, body):
     return choices
 
 
-def record(organizer, db, review, row, action, selected, target=None, *, name_resolution=None):
+def record(organizer, db, review, row, action, selected, target=None, *, name_resolution=None, joined_group=None):
     identities = set(row['posts']) | {w['id'] for values in row['reference_evidence'].values() for w in values}
     visual = review.visual.get(row['key'], {})
     sources = list(dict.fromkeys([*matching_posts(organizer, row), *(v['source'] for v in visual.values() if v['source'])]))
@@ -839,6 +882,8 @@ def record(organizer, db, review, row, action, selected, target=None, *, name_re
     manual = {i: visual[i] for i in additions if i in visual}
     if manual:
         evidence['visual_suggestions_selected'] = manual
+    if joined_group:
+        evidence['joined_group'] = joined_group
     if offered:
         evidence['addition_rule'] = COMPLETION_RULE
     if name_resolution:

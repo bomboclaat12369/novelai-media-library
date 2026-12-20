@@ -1506,7 +1506,7 @@ class Organizer:
                         if review.breadth=='matched':
                             state['undo']['match_review']=True
                         organizer_likely_sets.record(self,db,review,offer,'approved_likely',ids,ident,
-                                                     name_resolution=choices.get('name_resolution'))
+                                                     name_resolution=choices.get('name_resolution'),joined_group=body.get('join_key'))
                         if separate or offer.get('placed_sets'):
                             other=separate_from if separate_from in allsets else offer['target']
                             organizer_likely_sets.mark_separate(self,db,state,[other,*offer.get('placed_sets',())],ident)

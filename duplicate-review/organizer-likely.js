@@ -877,9 +877,9 @@ async function openLikelyGroups(breadth='started',at,focusPost){
    browser.open=key==='posts';drawChecked();
   }
   setPane(state.pane||(breadth!=='shoots'&&posts.length&&!page.pair&&!page.visual_only&&!page.check_individually?'posts':'group'));
-  function runDecision(action,hold=false){
+  function runDecision(action,hold=false,join=null){
    if(busy){if(!saving)status.textContent='Workbench is finishing the previous action. Try again in a moment.';return}
-   return task(()=>decide(action,hold));
+   return task(()=>decide(action,hold,join));
   }
   const dismiss=button('Dismiss group',()=>runDecision('dismiss_likely'));
   const finishingAdditions=breadth==='started'&&state.target===page.proposed_target&&!state.splitting&&!state.separateFrom;
@@ -948,7 +948,16 @@ async function openLikelyGroups(breadth='started',at,focusPost){
    sendDiscard.textContent='Send to Discard ('+(state.discards?.size||0)+')';
    sendDiscard.disabled=!state.discards?.size;
   }
+  function canJoin(fragment){
+   const other=choices.get(fragment.join_key);
+   return !discarding&&!state.splitting&&!state.separateFrom&&!state.target&&!state.reference&&
+    !state.showAll&&page.key===groupKey&&state.selected.size===page.photos.length&&
+    page.photos.every(p=>state.selected.has(p.id))&&
+    (!other||(!other.named&&!other.target&&!other.splitting&&!other.separateFrom&&!other.discards&&
+     other.selected?.size===fragment.ids.length&&fragment.ids.every(id=>other.selected.has(id))));
+  }
   sideControls=groupRelatedPanel({request:{job,scope,session,key:groupKey},state,updatePosts,current:()=>!closed&&comparison.isConnected,
+   canJoin,join:fragment=>{if(canJoin(fragment))runDecision('approve_likely',false,fragment)},
    checkFragment:discarding||state.splitting?null:photos=>{
     for(const photo of photos)state.selected.add(photo.id);
     updateSelection();
@@ -987,7 +996,7 @@ async function openLikelyGroups(breadth='started',at,focusPost){
   const wording=breadth==='started'?(mode==='outfit'?'These suggestions use clothing similarity across all sources. Post order and scene scores do not affect the ranking.':'These suggestions use clothing, scene details and shared posts across Library Sets and Workbench drafts.'):breadth==='partial'?'Suggestions come from a single post with photos already in the same Set. Each suggested photo has at least two visual matches in that Set.':cal.adapted?'Workbench tuned outfit and setting weights using confirmed Sets. On '+cal.held_out_sets+
    ' separate Sets, the first cross-post reference matched the shoot '+Math.round(100*cal.baseline)+'% before tuning and '+
    Math.round(100*cal.candidate)+'% after tuning, averaged per Set.':'Workbench is using the standard outfit and setting weights. It checks possible adjustments using confirmed Sets from different posts.';
-  const how=breadth==='shoots'?'Photoshoot compares clothing, surroundings and the original upload order. A different outfit starts a new Set. Removed layers can stay together. If every photo in another group is a strong match, you can check them together before saving.':wording;
+  const how=breadth==='shoots'?'Photoshoot compares clothing, surroundings and the original upload order. A different outfit starts a new Set. Removed layers can stay together. Check all selects a matching group for editing. When both groups recommend every photo in the other, Approve both saves them as one new Set.':wording;
   explanation.append(el('p',how));if(page.source_reason)explanation.append(el('p',page.source_reason));suggestions.append(explanation);
   async function mergePost(){
    const serial=request, payload={session,key:groupKey,source_post:postPicker.value,ids:[...state.selected],
@@ -1016,9 +1025,10 @@ async function openLikelyGroups(breadth='started',at,focusPost){
     }
    }
   }
-  async function decide(action,holdForReview=false){
+  async function decide(action,holdForReview=false,join=null){
    if(saving)return;
-   const ids=[...(discarding?state.discards:state.selected)];
+   if(join&&!canJoin(join))return;
+   const ids=join?[...page.photos.map(p=>p.id),...join.ids]:[...(discarding?state.discards:state.selected)];
    const key=page.key, target=state.target;
    const name=state.details.get(target)?.name||data.sets.find(g=>g.id===target)?.name||state.name;
    saving=true;body.inert=header.inert=true;
@@ -1026,12 +1036,13 @@ async function openLikelyGroups(breadth='started',at,focusPost){
    status.classList.remove('likely-error');
    status.textContent=discarding?'Sending photos to Discard…':action==='dismiss_likely'?(finishingAdditions?'Finishing Set review…':'Dismissing group…'):'Saving '+ids.length+' photos to '+name+'…';
    try{
-    const result=await mutate(action,{session,key,ids,target,name:state.name,set_details:state.details.get(target),
+    const result=await mutate(action,{session,key,ids,target,join_key:join?.join_key,name:state.name,set_details:state.details.get(target),
      finish_additions:finishingAdditions,hold_for_review:holdForReview,keep_remaining:true,separate:!!(state.splitting||state.separateFrom),separate_from:state.separateFrom,
      destination_anchor:state.destinationAnchor,
      retain_ids:discarding?[...state.selected].filter(i=>!state.discards.has(i)):undefined});
     if(!result)return;
     dirty=true;queueChanged=true;choices.delete(key);
+    if(join)choices.delete(join.join_key);
     const left=result.likely_result?.remaining_key;
     if(left){
      if(discarding){

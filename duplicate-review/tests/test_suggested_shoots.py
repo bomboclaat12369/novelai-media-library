@@ -14,6 +14,61 @@ from suggested_shoots import RECOVERY, needs_review, recover, suggestions
 
 
 class ShootTests(unittest.TestCase):
+    def test_mutual_match_requires_every_member_and_respects_boundaries(self):
+        from unittest.mock import Mock
+        from likely_sets import proposal_key
+        from organizer_likely_sets import mutual_fragments
+        org = Mock(catalog=self.items,vector_by_id=self.vectors)
+        first = dict(key='one',members=['0','1','2'])
+        other = dict(key='two',members=['3','4','5'])
+        def offer(mixed=set(),dismissed=set()):
+            parts = [dict(number=2,ids=other['members'])]
+            mutual_fragments(org,[first,other],first,parts,mixed,dismissed,False)
+            return parts[0].get('join_key')
+        org.related.return_value = dict(fragment_candidates=['1','2'])
+        self.assertIsNone(offer())
+        org.related.return_value = dict(fragment_candidates=first['members'])
+        self.assertEqual(offer(),'two')
+        self.assertIsNone(offer({'forum:mix'}))
+        dismissed = {proposal_key(self.items,first['members']+other['members'],None)}
+        self.assertIsNone(offer(dismissed=dismissed))
+        first['parent_group'] = 'remainder'
+        self.assertIsNone(offer())
+
+    def test_approve_both_requires_offer_and_saves_one_undoable_decision(self):
+        import json
+        from test_likely_sets import split_source_posts
+        with tempfile.TemporaryDirectory() as directory:
+            _,bulk,org,ids = fixture(directory)
+            split_source_posts(bulk,ids)
+            org.bound = None
+            job = bulk.current['id']
+            page = load_page(org,dict(job=job,breadth='shoots',offset=1))
+            keys = dict(job=job,session=page['session'],key=page['key'])
+            members = [p['id'] for p in page['photos']]
+            def act(**extra):
+                return org.mutate('approve_likely',dict(keys,revision=org.state().get('revision',0),
+                                  target='',name='Joint review',keep_remaining=True,**extra))
+            before = org.sets()
+            with self.assertRaises(ValueError):
+                act(join_key='never offered',ids=members)
+            result = load_page(org,dict(keys,related=True,ids=members,focused=True))
+            pair = result['fragments'][0]
+            combined = members + pair['ids']
+            with self.assertRaises(ValueError):
+                act(join_key=pair['join_key'],ids=combined[:-1])
+            self.assertEqual(org.sets(),before)
+            act(join_key=pair['join_key'],ids=combined)
+            self.assertEqual(org.sets()[org.state()['undo']['id']]['members'],combined)
+            with org.db() as db:
+                event=json.loads(db.execute("SELECT payload FROM tracking_events WHERE kind='decision.approved_likely_group' ORDER BY seq DESC LIMIT 1").fetchone()[0])
+            self.assertEqual(event['joined_group'],pair['join_key'])
+            self.assertTrue(all(event['visual_suggestions_selected'][i]['mutual_group'] for i in pair['ids']))
+            pending = org.likely_reviews[page['session']].rows
+            self.assertFalse(any(set(row['members']) & set(combined) for row in pending))
+            org.mutate('undo',dict(job=job,revision=org.state()['revision']))
+            self.assertEqual(org.sets(),before)
+
     def test_cross_post_review_save_undo_and_dismiss(self):
         with tempfile.TemporaryDirectory() as directory:
             _,bulk,org,ids = fixture(directory)

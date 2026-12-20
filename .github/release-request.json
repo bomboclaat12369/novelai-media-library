@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "id": "workbench-outfit-discovery-2.0.151",
+  "id": "workbench-two-way-groups-2.0.152",
   "components": ["workbench"],
-  "workbench_notes": "Suggested shoots now looks for additional groups across posts and inside large uploads. Photoshoot suggestions use garment, color, pattern and accessory clues from the existing scan. Review before saving and use Show all for weaker matches. Automatic assignment and duplicate checks are unchanged.",
+  "workbench_notes": "Suggested shoots highlights two-way matches when both groups strongly recommend every photo in the other. Approve both saves them as one new Set with one Undo. Check all still lets you edit the selection. No new automatic assignments or duplicate changes.",
   "publish": true
 }

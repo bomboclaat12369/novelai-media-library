@@ -175,18 +175,27 @@ function paintRelatedResults(area,r,actions){
   heading.append(button(actions.focused?'Show all ('+r.available_total+')':'Show best',actions.expand,'small'));
  }
  additions.append(heading);
- function grid(photos){
+ function grid(photos,parent=additions){
   const node=el('div',undefined,'suggest-grid related-photo-grid');
-  node.append(...photos.map(i=>actions.tile(i,photos)));additions.append(node);
+  node.append(...photos.map(i=>actions.tile(i,photos)));parent.append(node);
  }
  const grouped=new Set();
  if(actions.checkFragment)for(const fragment of r.fragments||[]){
   const photos=r.images.filter(p=>fragment.ids.includes(p.id)&&!p.unavailable_reason&&!grouped.has(p.id));
   if(photos.length!==fragment.ids.length)continue;
   const row=el('div',undefined,'row');
-  row.append(el('strong','Group '+fragment.number),
+  const join=fragment.join_key&&actions.canJoin?.(fragment);
+  row.append(el('strong','Group '+fragment.number+(join?' · Two-way match':'')),
    button('Check all '+photos.length,()=>actions.checkFragment(photos),'small'));
-  additions.append(row);grid(photos);
+  const block=join?el('section',undefined,'mutual-group'):additions;
+  block.append(row);grid(photos,block);
+  if(join){
+   block.setAttribute('aria-label','Two-way match with Group '+fragment.number);
+   const approve=button('Approve both ('+fragment.combined+')',()=>actions.join(fragment),'small primary');
+   approve.title='Save the open group and Group '+fragment.number+' as one new Set';
+   approve.setAttribute('aria-description',approve.title);
+   block.append(approve);additions.append(block);
+  }
   for(const photo of photos)grouped.add(photo.id);
  }
  const remaining=r.images.filter(p=>!grouped.has(p.id));
@@ -260,6 +269,9 @@ matchLayout.textContent=`
  #matchRelated .right-head label{display:flex;align-items:center;gap:5px;font-size:12px}
  #matchRelated .match-related-list{min-height:0;overflow:auto;padding:0 12px 16px}
  #matchRelated .match-photo{min-width:0;margin:0;padding:3px}
+ #matchRelated .mutual-group{margin:8px 0 12px;padding:8px;border:1px solid var(--accent);border-radius:9px}
+ #matchRelated .mutual-group>.row{flex-wrap:wrap;justify-content:space-between}
+ #matchRelated .mutual-group>button{width:100%;margin-top:6px}
  #matchRelated .match-photo img{width:100%;height:140px}
  #matchRelated .match-photo label{display:flex;align-items:center;overflow:hidden}
  .related-photo-grid .card .caption{display:none}
@@ -334,6 +346,7 @@ function groupRelatedPanel(context){
     context.updatePosts(r.shoot_posts||[]);
     offset=r.offset||0;status.textContent='';
     paintRelatedResults(list,r,{inline:true,only:only.checked,focused:params.focused,checkFragment:context.checkFragment,
+     canJoin:context.canJoin,join:fragment=>{if(current(n))context.join(fragment)},
      expand:()=>{context.state.showAll=params.focused;list.scrollTop=0;schedule()},
      disableUse:g=>g.in_purgatory||g.id===context.state.target,
      tile:(item,items)=>context.tile(item,items),goPage:at=>{offset=at;schedule(true);list.scrollTop=0},
