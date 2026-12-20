@@ -25,6 +25,7 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/play
     const approve=dialog.getByRole('button',{name:/^Approve group/});
     await page.waitForFunction(()=>!busy&&document.querySelector('select[aria-label="Suggestion range"]')?.disabled===false);
     await approve.waitFor();
+    await dialog.locator('[data-pane="group"]').waitFor();
     const original=await page.evaluate(()=>data.sets.length);
     await approve.click();
     await page.waitForFunction(n=>data.sets.length===n+1&&!busy,original);

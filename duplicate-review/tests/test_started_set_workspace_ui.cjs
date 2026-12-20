@@ -67,6 +67,7 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES + '/pl
   const related=page.locator('#matchRelated');
   await related.getByRole('button',{name:'Clear reference'}).click();
   const visualPick=related.locator('input[value="'+extras[1]+'"]');
+  await related.getByRole('button',{name:/^Show all \(/}).click();
   await visualPick.waitFor();
   const suggestion=related.locator('figure').filter({has:page.locator('input[value="'+extras[1]+'"]')});
   assert.equal((await suggestion.innerText()).trim(),'◎');

@@ -319,7 +319,7 @@ evidenceControls=function(){
  postStripButton.disabled=busy||mixed;
  postStripButton.title=mixed?'This post is excluded from grouping.':'Review adjacent shoots in original order';
 };
-async function openAutoSets(start,focusPost){
+async function openAutoSets(start,focusPost,matchCleared=false){
  if(!data?.job){toast('Choose a collection first.');return}
  matchWorkspace.enter();
  const sourceJob=data.job;
@@ -415,6 +415,22 @@ async function openAutoSets(start,focusPost){
  if(data.sets.some(g=>g.under_review))actions.append(heldSets);
  actions.append(button('Review unmatched photos',()=>task(reviewUnmatched)),close);
  matchWorkspace.tools.open=firstPass||!data.match_analyzed;workflowControls();
+ if(matchCleared&&firstPass&&data.match_stills){
+  const panel=el('section',undefined,'match-intake');
+  panel.append(el('h2','Finding draft Sets'),matchOptions);
+  matchWorkspace.mount(panel);
+  matchWorkspace.tools.hidden=true;
+  try{await run(missing>0)}
+  finally{
+   matchWorkspace.tools.hidden=false;
+   matchWorkspace.tools.append(matchOptions);
+   if(panel.isConnected){
+    panel.replaceChildren(el('h2','Matching paused'),el('p',status.textContent),
+     button('Reopen Auto-match Sets',()=>task(async()=>{matchWorkspace.leave();await refresh();await openAutoSets()})));
+   }
+  }
+  return;
+ }
  if(firstPass&&data.match_analyzed&&!missing)
   status.textContent=data.match_analyzed.toLocaleString()+' photos analyzed. Choose Match photos to create draft Sets.';
  if(start==='matched')await openMatchReview();

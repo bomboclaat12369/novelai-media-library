@@ -18,6 +18,35 @@ def appearance_scores(matrix, references, outfit):
     return matrix @ references.T
 
 
+PHOTO_REVIEW_RULE = 'shoot-review-outer-scene-v1'
+
+
+def review_similarities(matrix, ids, vectors, seeds):
+    """Rank manual suggestions only. Retain the previous sample for full-list recall."""
+    refs = [vectors[i] for i in seeds if i in vectors]
+    if not refs or not len(matrix):
+        return {}, {}
+    def sample(limit):
+        return np.linspace(0, len(refs)-1, min(limit,len(refs)), dtype=int)
+    chosen = np.stack([refs[i] for i in np.union1d(sample(12), sample(48))])
+    overall = matrix @ chosen.T
+    peak = overall.max(axis=1)
+    support = np.partition(overall,-2,axis=1)[:,-2] if len(chosen)>1 else peak
+    # The outer frame helps distinguish similar poses in different settings.
+    # Compare each setting with its own outfit, never the best from two photos.
+    outer = (matrix[:,1536:] @ chosen[:,1536:].T) / WEIGHTS[2]
+    scene = (matrix[:,768:1536] @ chosen[:,768:1536].T) / WEIGHTS[1]
+    strength = (overall + .30*(outer-scene)).max(axis=1) - .25*(peak-support)
+    return dict(zip(ids,peak.tolist())),dict(zip(ids,strength.tolist()))
+
+
+def review_score(strength, post_size):
+    # A small shared post helps. A large compilation is very weak evidence.
+    if not post_size:
+        return strength
+    return strength + (.19 if post_size<=16 else .055 if post_size<=80 else .012)
+
+
 RULE = 'likely-shoot-completion-v3'
 
 

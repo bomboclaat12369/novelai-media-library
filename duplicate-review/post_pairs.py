@@ -10,6 +10,8 @@ from suggested_shoots import MAX_SHOOT, neighborhoods
 
 PAIR = 'two-photo-post-v1'
 SCATTERED = 'scattered-post-v1'
+INDEPENDENT = 'separate-source-neighbors-v1'
+PAIR_RULES = (PAIR, SCATTERED, INDEPENDENT)
 
 
 def complete_receipts(database, items, orders):
@@ -75,6 +77,43 @@ def scattered(ids, valid, positions):
     return info,pairs
 
 
+def separate_sources(items, valid, index, families, mixed, dismissed, used):
+    """Last pass on remaining stills. Never displace an existing group or pair."""
+    ids = [i for i in sorted(valid) if not items[i].get('existing_sets')
+           and not families[i].intersection(used) and not mixed.intersection(items[i]['sources'])]
+    if len(ids)<3:
+        return
+    matrix = np.stack([valid[i] for i in ids])
+    # Only the closest neighbor and its lead over the next one are needed.
+    nearest = []
+    for start in range(0,len(ids),96):
+        for n,row in enumerate(matrix[start:start+96] @ matrix.T,start):
+            row[n]=-np.inf
+            best=int(row.argmax())
+            score=float(row[best])
+            row[best]=-np.inf
+            nearest.append((best,score,score-float(row.max())))
+    for n,(m,score,gap) in enumerate(nearest):
+        if n>=m or nearest[m][0]!=n or score<.90 or min(gap,nearest[m][2])<.025:
+            continue
+        i,j=pair=[ids[n],ids[m]]
+        # A shared post belongs to the sequence/receipt rules, even if incomplete.
+        if (items[i]['sources'].keys() & items[j]['sources'].keys() or
+                families[i] & families[j] or not independent_photos(items,pair)
+                or not np.all(channel_agreement(valid[i],valid[j]) >= [.85,.70,.76])):
+            continue
+        key=proposal_key(items,pair,None)
+        if key in dismissed:
+            continue
+        origins={k:min(post_ids(items[k]) & index.orders.keys(),default=None) for k in pair}
+        yield dict(key=key,members=pair,posts=origins,
+                   positions={k:index.positions[p][k]+1 for k,p in origins.items() if p},
+                   check_individually=False,target=None,alternatives=[],references=[],source_links=[],
+                   reference_evidence={},rule_version=INDEPENDENT,
+                   run_reason='Closest visual match without a shared post. Check the outfit and setting.',
+                   neighbor_margin=round(min(gap,nearest[m][2]),6),strength=round(score,6))
+
+
 def find(items, vectors, index, families, mixed, dismissed, receipts, reserved, *, warnings_only=False):
     from post_filmstrip import boundaries
     valid = evidence_vectors({i:items[i] for i in families}, vectors)
@@ -130,4 +169,11 @@ def find(items, vectors, index, families, mixed, dismissed, receipts, reserved, 
         if not hashes & used:
             result.append(row)
             used.update(hashes)
+    if not warnings_only:
+        for row in sorted(separate_sources(items,valid,index,families,mixed,dismissed,used),
+                          key=lambda r:(-r['strength'],r['key'])):
+            hashes = set().union(*(families[i] for i in row['members']))
+            if not hashes & used:
+                result.append(row)
+                used.update(hashes)
     return warnings,result

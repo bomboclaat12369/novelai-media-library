@@ -48,6 +48,17 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/play
     await page.waitForFunction(()=>!busy&&data.sets.some(s=>s.name==='Shoot 001'&&s.members.length===7));
     await review.getByRole('button',{name:'Undo last review'}).click();
     await page.waitForFunction(()=>!busy&&data.sets.some(s=>s.name==='Shoot 001'&&s.members.length===6));
+    await candidate.check();
+    await review.getByRole('button',{name:'Keep + add 1 & next',exact:true}).click();
+    await review.getByRole('heading',{name:'Shoot 002'}).waitFor();
+    await page.waitForFunction(()=>!busy&&data.sets.some(s=>s.name==='Shoot 001'&&s.members.length===7&&s.auto_reviewed.length===6));
+    await review.getByRole('button',{name:'Undo last review'}).click();
+    await review.getByRole('heading',{name:'Shoot 001'}).waitFor();
+    await page.waitForFunction(()=>!busy&&data.sets.some(s=>s.name==='Shoot 001'&&s.members.length===6&&!s.auto_reviewed?.length));
+    await review.getByRole('button',{name:'Return whole draft'}).click();
+    await page.waitForFunction(()=>!busy&&!data.sets.some(s=>s.name==='Shoot 001'));
+    await review.getByRole('button',{name:'Undo last review'}).click();
+    await review.getByRole('heading',{name:'Shoot 001'}).waitFor();
     assert.equal(await review.locator('.match-photo').count(),6);
     await review.locator('.match-photo img').first().click();
     await page.locator('#viewerClose').click();

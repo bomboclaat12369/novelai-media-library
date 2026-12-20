@@ -43,6 +43,25 @@ def swatch(n):
 
 
 class Pairs(unittest.TestCase):
+    def test_independent_pair_does_not_steal_a_reserved_or_ambiguous_photo(self):
+        from organizer_finish_shoot import SourceIndex
+        from test_auto_sets import descriptor
+        items={i:dict(sha=i,sources={},origins=[]) for i in 'abcd'}
+        families={i:{i} for i in items}
+        vectors={i:descriptor(k) for k,i in enumerate('abcd')}
+        vectors['b']=vectors['a']
+        def results(reserved=(),dismissed=()):
+            return post_pairs.find(items,vectors,SourceIndex(items,{}),families,set(),dismissed,set(),reserved)[1]
+        row,=results()
+        self.assertEqual((row['members'], row['rule_version']),(['a','b'],post_pairs.INDEPENDENT))
+        self.assertFalse(results(dismissed={row['key']}))
+        self.assertFalse(results(reserved={'a'}))
+        vectors['c']=vectors['a']
+        self.assertFalse(results())
+        vectors['c']=descriptor(2)
+        families['a'].add('b')
+        self.assertFalse(results())
+
     def test_receipt_requires_both_files_and_no_unavailable_extra(self):
         with tempfile.TemporaryDirectory() as d:
             path=Path(d)/'downloads.sqlite3'

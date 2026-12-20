@@ -77,11 +77,18 @@ async function openMatchReview(period='all',initial=''){
   const summary=el('div',undefined,'review-meter');
   summary.append(el('small',done+' / '+page.total+' photos reviewed'),progress);
   periodLabel.append(summary);
-  const undo=button('Undo last review',()=>task(async()=>{await mutate('undo');dirty=true;await render()}));
+  const undo=button('Undo last review',()=>task(async()=>{
+   const restored=data.state.undo?.id;
+   await mutate('undo');dirty=true;
+   if(restored&&restored!==target){target=restored;offset=0}
+   await render();
+  }));
+  const continueReview=button('Review suggested shoots',()=>task(()=>openLikelyGroups('shoots')),'primary');
   if(data.state.undo?.match_review)tools.append(undo);
   body.replaceChildren(tools);
   matchWorkspace.right.replaceChildren();
   if(!page.sets.length){
+   tools.append(continueReview);
    status.textContent='No current matches in this view.';
    body.append(el('p',period==='latest'?'Try All matches or open Suggested shoots.':'Try Suggested shoots to review unassigned photos.'));
    return;
@@ -90,7 +97,8 @@ async function openMatchReview(period='all',initial=''){
   const prev=button('Previous Set',()=>task(()=>pick(current-1)),'small');
   const next=button('Next Set',()=>task(()=>pick(current+1)),'small');
   prev.disabled=current===0;next.disabled=current+1===page.sets.length;
-  const pendingSet=page.sets.findIndex((g,i)=>i!==current&&g.reviewed<g.count);
+  const upcoming=[...page.sets.slice(current+1),...page.sets.slice(0,current)].find(g=>g.reviewed<g.count);
+  const pendingSet=page.sets.indexOf(upcoming);
   tools.prepend(el('h3',selected.name),prev,next);
   if(pendingSet>=0&&selected.reviewed===selected.count)
    tools.append(button('Next unreviewed',()=>task(()=>pick(pendingSet)),'primary'));
@@ -147,7 +155,30 @@ async function openMatchReview(period='all',initial=''){
   }
   const footer=el('div',undefined,'match-tools match-footer');
   const pending=page.photos.filter(i=>!i.reviewed).map(i=>i.id);
-  if(pending.length)footer.append(button('Keep all on this page',()=>task(()=>decide('confirm_matches',pending)),'primary'));
+  async function advance(decline){
+   if(n!==request)return;
+   const ids=[...state.selected];
+   if(decline&&ids.length)return;
+   const result=decline
+    ?await mutate('remove',{target,ids:pending,match_review:true,decline_draft:true})
+    :ids.length
+     ?await mutate('approve_likely',{session:page.session,key:page.session,target,ids,keep_matches:pending})
+     :await mutate('confirm_matches',{target,ids:pending,match_review:true});
+   if(!result)return;
+   dirty=true;
+   pendingBySet.delete(target);
+   if(!decline&&selected.count-selected.reviewed>pending.length){
+    offset=offset+24<page.count?offset+24:0;
+   }else{target=upcoming?.id||'';offset=0}
+   await render();body.scrollTop=0;
+   toast(decline?'Draft returned to unmatched':ids.length?'Kept matches and added '+ids.length+' to '+selected.name:'Kept matches in '+selected.name);
+  }
+  const keep=button('',()=>task(()=>advance(false)),'primary');
+  const decline=button('Return whole draft',()=>task(()=>advance(true)));
+  decline.title='Return these photos to unmatched. They stay available for manual review.';
+  if(pending.length)footer.append(keep);
+  if(page.can_decline&&pending.length===page.count)footer.append(decline);
+  if(done===page.total)footer.append(continueReview);
   if(page.count>24){
    const prev=button('Previous page',()=>task(async()=>{offset-=24;await render()}));
    const next=button('Next page',()=>task(async()=>{offset+=24;await render()}));
@@ -180,6 +211,11 @@ async function openMatchReview(period='all',initial=''){
   clear.disabled=true;header.append(mode,add,clear,picked);
   function updatePicked(){
    const ids=[...state.selected];
+   const morePages=selected.count-selected.reviewed>pending.length;
+   const action=ids.length?'Keep + add '+ids.length:page.count>24?'Keep page':'Keep Set';
+   keep.textContent=action+(morePages||upcoming?' & next':'');
+   keep.title='Keep the '+pending.length+' unreviewed matches shown here'+(ids.length?' and add the checked suggestions':'');
+   decline.disabled=ids.length>0;
    add.textContent='Add to Set ('+ids.length+')';
    add.disabled=clear.disabled=!ids.length;
    picked.replaceChildren();

@@ -299,6 +299,16 @@ with tempfile.TemporaryDirectory() as temp:
         engine.library.request=offline
         with bulk.db() as db:db.execute('DELETE FROM vectors')
     server=make_server(engine)
+    if '--auto-download' in sys.argv and '--fresh-matching' in sys.argv:
+        import numpy as np
+        class IntakeEncoder:
+            def __init__(self,store):pass
+            def _prepare(self,ident):pass
+            def _prepare_scene(self,ident):pass
+            def _encode(self,path):return np.ones(768,np.float32)
+            def _encode_scene(self,path):return np.ones((2,768),np.float32)
+        server.organizer.model()
+        server.organizer.encoder_type=IntakeEncoder
     if '--background-analysis' in sys.argv:
         class ControlledEncoder:
             def __init__(self,store):pass

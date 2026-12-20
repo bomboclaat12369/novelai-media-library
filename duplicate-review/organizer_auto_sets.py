@@ -228,6 +228,15 @@ def live_memberships(organizer,ident):
     return item.get('existing_sets',[]) if memberships is None else memberships.get(item['sha'],())
 
 
+def can_decline(group,state):
+    """Never retire a saved, edited, transferred or actively targeted Set."""
+    return (group['id']!=state.get('target') and group.get('created') and group.get('created')==group.get('updated')
+            and group.get('name','').startswith('Shoot ') and not any(group.get(k) for k in (
+                'library_id','library_review_id','auto_reviewed','under_review','in_purgatory',
+                'categories','colors','favorite','notes','merged_sources','review_applied_at'))
+            and set(group['members'])==set(group.get('auto_pending',()))==set(group.get('auto_members',())))
+
+
 def review_page(organizer, body):
     groups=organizer.sets()
     only=None
@@ -260,6 +269,7 @@ def review_page(organizer, body):
     offset=max(0,min(int(body.get('offset',0)),len(ids)-1))//24*24
     examples=[i for i in group['members'] if i not in automatic][:4]
     return {'sets':entries,'target':target,'total':total,'offset':offset,'count':len(ids),
+            'can_decline':len(ids)<=24 and len(ids)==len(group['members']) and can_decline(group,organizer.state()),
             'examples':[organizer.image(i) for i in examples],
             'photos':[dict(organizer.image(i),reviewed=i in reviewed,
                            removable=i in pending and group.get('library_id') not in live_memberships(organizer,i),

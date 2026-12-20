@@ -514,12 +514,14 @@
   const autoPause=button('Pause',()=>autoAction('download-pause',{}));
   autoResume.hidden=autoPause.hidden=true;
   const autoReview=button('Open in Groups',()=>dialog.close('groups'));
+  const autoMatch=button('Auto-match cleared photos',()=>dialog.close('matches'),'primary');
+  autoMatch.title='Find draft Sets across the collection. Review the results before importing.';
   const skipped=button('View skipped',openInbox);
   const pairReview=button('Review duplicates',openDuplicateReview,'primary');
   const runChecks=()=>autoAction('auto-start',{check_only:true,recheck_saved:screenAgain.dataset.saved==='yes',mode:autoMedia.value});
   const screenAgain=button('Check duplicates',runChecks);
   const reviewActions=el('div',undefined,'dl-actions');
-  reviewActions.append(screenAgain,pairReview,autoReview,skipped);
+  reviewActions.append(screenAgain,pairReview,autoMatch,autoReview,skipped);
   const autoControls=el('div',undefined,'dl-actions');
   const autoSummary=el('div'),autoSources=el('details'),savedList=el('div'),autoEdit=el('div',undefined,'dl-actions');
   const autoUrl=el('input'),autoPaths=el('textarea');
@@ -695,6 +697,7 @@
     autoReview.hidden=!a.counts?.pending&&!a.counts?.grouped;
     skipped.hidden=!a.counts?.skipped;
     const checking=a.counts?.checking||0;
+    autoMatch.hidden=autoReview.hidden||!!(state.running||batch?.running||batch?.paused||checking||a.pairs||a.counts?.duplicate||batch?.screen_error);
     pairReview.hidden=!a.pairs&&!a.undo;
     pairReview.textContent=a.pairs?'Review duplicates ('+a.pairs+')':'Duplicate history / Undo';
     screenAgain.hidden=!!state.running||(!checking&&!a.counts?.pending)||!!resumeToken;
@@ -761,7 +764,7 @@
       if(event.data==='auto-review-ready'){
         clearTimeout(timer);loading.remove();frame.focus();
       }
-      if(event.data==='auto-review-complete')toast('Duplicate review complete. Cleared photos are in Groups, under Posts.');
+      if(event.data==='auto-review-complete')toast('Duplicate review complete. Choose Auto-match cleared photos in Downloads.');
       if(['auto-review-complete','auto-review-close'].includes(event.data))modal.close();
     }
     modal.onclose=()=>{
@@ -913,9 +916,15 @@
     clearTimeout(previewTimer);
     previewSeq++;
     const groups=dialog.returnValue==='groups';
+    const matches=dialog.returnValue==='matches';
     dialog.returnValue='';
     if(job===data?.job){
-      if(groups)task(openDownloadBatch);
+      if(matches)task(async()=>{
+        matchWorkspace.leave();await refresh();
+        if(job!==data?.job)return;
+        await openAutoSets(undefined,undefined,true);
+      });
+      else if(groups)task(openDownloadBatch);
       else refresh().catch(e=>toast(e.message));
     }
   });

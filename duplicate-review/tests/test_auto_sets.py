@@ -101,6 +101,24 @@ class OrganizerAutoSetTests(unittest.TestCase):
     def act(self,action,**params):
         return self.org.mutate(action,{'job':'fixture-job','revision':self.org.state()['revision'],**params})
 
+    def test_focus_prefers_shoot_support_but_retains_the_broad_list(self):
+        # Same source, different outfit. A different post has the same shoot.
+        ids=self.ids
+        vectors={i:descriptor(6) for i in ids}
+        for i in [*ids[6:8],ids[12]]:vectors[i]=descriptor(0)
+        vectors[ids[8]]=descriptor(1,0,0)
+        vectors[ids[9]]=descriptor(0,0,1)
+        self.org.vector_by_id=vectors
+        self.org.vector_ids=ids
+        self.org.matrix=np.stack(list(vectors.values()))
+        body=dict(ids=ids[6:8])
+        full=self.org.related(body,review=True)
+        focused=self.org.related(dict(body,focused=True),review=True)
+        self.assertEqual([i['id'] for i in focused['images']],[ids[12]])
+        self.assertEqual(focused['available_total'],full['total'])
+        self.assertTrue(set(ids[8:10])<={i['id'] for i in full['images']})
+        self.assertIn(ids[9],{i['id'] for i in self.org.related(dict(body,suggestion_mode='outfit'),review=True)['images']})
+
     def test_matched_suggestions_are_manual_scoped_and_undoable(self):
         self.act('auto_sets')
         ident=self.ids[4]
@@ -123,6 +141,9 @@ class OrganizerAutoSetTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'current matched Set'):
             self.act('approve_likely',**dict(request,target=other))
         self.assertEqual(self.org.sets(),before)
+        with self.assertRaisesRegex(ValueError,'current automatic matches'):
+            self.act('approve_likely',**request,keep_matches=[ident])
+        self.assertEqual(self.org.sets(),before)
         saved=self.act('approve_likely',**request)
         self.assertTrue(saved['state']['undo']['match_review'])
         self.assertIn(ident,self.org.sets()[target]['members'])
@@ -131,6 +152,25 @@ class OrganizerAutoSetTests(unittest.TestCase):
             self.act('approve_likely',**request)
         self.act('undo')
         self.assertEqual(self.org.sets(),before)
+
+    def test_decline_untouched_draft_only(self):
+        self.act('auto_sets')
+        before=self.org.sets()
+        page=self.org.review_matches(dict(job='fixture-job'))
+        self.assertTrue(page['can_decline'])
+        target=page['target']
+        ids=before[target]['members']
+        decline=dict(target=target,match_review=True,decline_draft=True)
+        with self.assertRaises(ValueError):
+            self.act('remove',ids=ids[:-1],**decline)
+        self.act('remove',ids=ids,**decline)
+        self.assertNotIn(target,self.org.sets())
+        self.assertTrue(set(ids)<=set(self.org.page('unmatched','unmatched')['ids']))
+        self.act('undo')
+        self.assertEqual(self.org.sets(),before)
+        self.act('confirm_matches',target=target,ids=ids[:1])
+        with self.assertRaises(ValueError):
+            self.act('remove',ids=ids,**decline)
 
     def test_draft_selection_history_noop_reopen_and_batch_undo(self):
         before = self.org.sets()

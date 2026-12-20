@@ -6,7 +6,7 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES + '/pl
 
 (async () => {
   const fixture = spawn(process.env.WORKBENCH_PYTHON || 'python3',
-    ['-B','duplicate-review/tests/serve_organizer.py','--download-preview','--auto-download','--auto-repost'], {stdio:['pipe','pipe','inherit']});
+    ['-B','duplicate-review/tests/serve_organizer.py','--download-preview','--auto-download','--auto-repost','--fresh-matching'], {stdio:['pipe','pipe','inherit']});
   let browser;
   try {
     const lines = createInterface({input:fixture.stdout});
@@ -49,6 +49,15 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES + '/pl
     await page.getByText(/Duplicate check · Complete/).waitFor();
     await recheck.waitFor();
     const groups=page.getByRole('button',{name:'Open in Groups',exact:true});
+    const matchCleared=page.getByRole('button',{name:'Auto-match cleared photos',exact:true});
+    await matchCleared.waitFor();
+    assert.equal(await page.evaluate(()=>data.sets.length),0);
+    await matchCleared.click();
+    await page.locator('#matchedDialog').waitFor();
+    await page.waitForFunction(()=>!busy&&data.sets.length&&data.match_analyzed===data.match_stills);
+    assert.equal(await page.evaluate(()=>data.sets.some(s=>s.auto_reviewed?.length)),false);
+    await page.locator('#postsTab').click();
+    await page.locator('#openDownloads').click();
     await groups.click();
     const source=page.locator('#sourceFilter');
     await page.waitForFunction(()=>document.querySelector('#sourceFilter').value==='batch:1'&&currentId==='twitter:123456'&&!busy);
@@ -87,6 +96,7 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES + '/pl
     assert.ok(await third.isChecked());
     await page.getByRole('button',{name:'Download new',exact:true}).click();
     await page.getByRole('button',{name:'Review duplicates (1)',exact:true}).waitFor();
+    assert.equal(await matchCleared.isVisible(),false);
     await page.locator('dialog.downloads[open]').getByRole('button',{name:'Close',exact:true}).click();
     await source.selectOption('all');
     await page.locator('#filter').selectOption('all');
@@ -122,6 +132,7 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES + '/pl
     await review.getByText('No pending groups',{exact:true}).waitFor();
     await review.getByRole('button',{name:'Back to Downloads'}).click();
     await pairs.waitFor({state:'detached'});
+    await matchCleared.waitFor();
     await groups.click();
     await page.waitForFunction(()=>document.querySelector('#sourceFilter').value==='batch:2'&&currentId==='forum:famousboard:99999'&&!busy);
     assert.equal(await page.locator('#postList .post').count(),1);

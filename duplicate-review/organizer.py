@@ -15,7 +15,7 @@ import video_outfits
 import download_posts
 import library_discards
 import organizer_auto_sets
-from likely_shoots import appearance_scores
+from likely_shoots import appearance_scores, review_score, review_similarities
 import organizer_finish_shoot
 import organizer_likely_sets
 import post_filmstrip
@@ -1018,7 +1018,7 @@ class Organizer:
             with self.db() as db:self.put_state(db,state)
             return {'choice':choice}
 
-    def related(self,body):
+    def related(self,body,*,review=False):
         with self.lock,self.bulk.lock:
             self.bind()
             if 'scope' in body:self.check_selection_scope(body.get('job'),body['scope'])
@@ -1033,20 +1033,33 @@ class Organizer:
             if not evidence_ids:return {'images':[],'posts':[],'sets':[],'total':0}
             evidence=self.state().get('post_evidence',{})
             outfit=body.get('suggestion_mode')=='outfit'
-            visual=self.scores(evidence_ids,outfit=True) if outfit else self.scores(evidence_ids)
+            focus=review and not outfit
+            if focus and len(evidence_ids)>1:
+                visual,strength=review_similarities(self.matrix,self.vector_ids,self.vector_by_id,evidence_ids)
+            else:
+                visual=self.scores(evidence_ids,outfit=True) if outfit else self.scores(evidence_ids)
+                strength=visual
             selected=set(seeds)|set(evidence_ids);sources={s for i in evidence_ids for s in self.catalog[i]['sources'] if s in self.posts and not self.is_mixed(s,evidence)}
             with self.db() as db:
                 rejected={r[0] for r in db.execute('SELECT id FROM rejected WHERE scope=? AND context=?',(self.scope,context))}
                 held=organizer_finish_shoot.blocked_hashes(allsets.get(str(body.get('target',''))),
                                                           organizer_finish_shoot.dispositions(db,self.scope))
+                if review and body.get('target'):
+                    held.update(row[0] for row in db.execute('SELECT id FROM rejected WHERE scope=? AND context=?',
+                        (self.scope,organizer_auto_sets.REVIEWED_ADDITIONS+body['target'])))
             ranked=[]
             assigned=self.assigned_photos(allsets) if body.get('unassigned_only') is True else set()
             for ident,item in self.catalog.items():
                 if ident in selected or ident in rejected or ident in self.discarded or ident in assigned or item.get('quarantine_only') or (held and self.hashes(ident)&held):continue
                 shared=set() if outfit else sources & item['sources'].keys();v=visual.get(ident,0)
                 if not shared and v<.60:continue
-                source_score=sum(1/(max(1,len(self.posts[s]['ids']))**.5) for s in shared)
-                score=min(.35,.3*source_score)+v
+                # Keep the original visual rank when a post is missing on either side.
+                if focus and sources and item['sources']:
+                    size=min((len(self.posts[s]['ids']) for s in shared),default=0)
+                    score=review_score(strength.get(ident,v),size)
+                else:
+                    source_score=sum(1/(max(1,len(self.posts[s]['ids']))**.5) for s in shared)
+                    score=min(.35,.3*source_score)+v
                 ranked.append((score,ident,'Shared source post'+(' · visually similar' if v>=.60 else '') if shared else ('Similar outfit' if outfit else 'Visually similar')))
             ranked.sort(key=lambda r:(-r[0],r[1]))
             target = {} if reference else allsets.get(str(body.get('target','')),{})
@@ -1058,6 +1071,13 @@ class Organizer:
                         if video_outfits.clash(hue,video_outfits.photo_hue(self.catalog[ident]))
                         else (score,ident,reason) for score,ident,reason in ranked[:90]]
                 ranked[:90] = sorted(head,key=lambda r:(-r[0],r[1]))
+            counts={}
+            if focus:
+                # Only a presentation boundary. The wider list remains accessible.
+                strong=sum(score>=.82 for score,_,_ in ranked)
+                counts=dict(strong=strong,available_total=len(ranked))
+                if body.get('focused'):
+                    ranked=ranked[:strong or 3]
             offset=min(max(0,int(body.get('offset',0))),max(0,(len(ranked)-1)//30*30));sets=[];labels={}
             for g in allsets.values():
                 members=set(g['members']);overlap=len(selected & members)
@@ -1071,7 +1091,7 @@ class Organizer:
             sets.sort(key=lambda g:(-g['score'],g['name']))
             posts=[{'id':s,'label':self.posts[s]['label'],'count':len(self.posts[s]['ids']),'shared':sum(s in self.catalog[i]['sources'] for i in evidence_ids),'anchor_id':next(i for i in reversed(evidence_ids) if s in self.catalog[i]['sources'])} for s in sources]
             posts.sort(key=lambda p:(-p['shared'],p['count'],p['label']))
-            return {'reference':self.image(reference)|{'analyzed':reference in self.vector_by_id} if reference else None,'context':context,'images':[self.image(i)|{'reason':reason,'sets':labels.get(i,[])} for _,i,reason in ranked[offset:offset+30]],'total':len(ranked),'offset':offset,'sets':sets[:12],'posts':posts}
+            return {'reference':self.image(reference)|{'analyzed':reference in self.vector_by_id} if reference else None,'context':context,'images':[self.image(i)|{'reason':reason,'sets':labels.get(i,[])} for _,i,reason in ranked[offset:offset+30]],'total':len(ranked),'offset':offset,'sets':sets[:12],'posts':posts,**counts}
 
     def valid_ids(self,ids):
         if not isinstance(ids,list) or len(ids)>15000:raise ValueError('Invalid selection.')
@@ -1459,6 +1479,8 @@ class Organizer:
                     confirmed=set(ids).intersection(group.get('auto_members',[]))
                     if confirmed:
                         group['auto_reviewed']=list(dict.fromkeys([*group.get('auto_reviewed',[]),*sorted(confirmed)]))
+                    if action=='approve_likely' and review.breadth=='matched' and body.get('keep_matches'):
+                        self.confirm_matches(db,group,body['keep_matches'])
                     if previous is None:group['created']=stamp
                     if action=='save_evaluation':
                         group.update(evaluation_source={'inventory':self.bound[0],'proposal':proposal['id'],
@@ -1532,13 +1554,10 @@ class Organizer:
                     target=str(body.get('target',''))
                     old=db.execute('SELECT data FROM sets WHERE scope=? AND id=?',(self.scope,target)).fetchone()
                     if not old:raise ValueError('This Set has changed. Reopen match review.')
-                    group=json.loads(old[0]);ids=self.valid_ids(body.get('ids',[]))
-                    if not ids or not set(ids)<=set(group.get('auto_members',[])).intersection(group['members']):
-                        raise ValueError('Choose current automatic matches in this Set.')
+                    group=json.loads(old[0])
+                    self.confirm_matches(db,group,body.get('ids',[]))
                     state['undo']={'action':'set','id':target,'previous':old[0],'selection':state.get('selection',[]),'match_review':True}
-                    group['auto_reviewed']=list(dict.fromkeys(group.get('auto_reviewed',[])+ids))
                     db.execute('UPDATE sets SET data=? WHERE scope=? AND id=?',(json.dumps(group),self.scope,target))
-                    tracking.journal().event(db,'decision.confirm_automatic_matches',self.scope,{'set':target,'members':ids})
                 elif action=='remove':
                     target=str(body.get('target',''));old=db.execute('SELECT data FROM sets WHERE scope=? AND id=?',(self.scope,target)).fetchone()
                     if not old:raise ValueError('Only locally saved drafts can be edited here.')
@@ -1550,6 +1569,9 @@ class Organizer:
                     reviewing=bool(body.get('match_review'))
                     if reviewing and not set(ids)<=set(group.get('auto_pending',[])):
                         raise ValueError('Only pending draft matches can be returned to unmatched.')
+                    decline=reviewing and body.get('decline_draft') is True
+                    if decline and (not organizer_auto_sets.can_decline(group,state) or set(ids)!=set(group['members'])):
+                        raise ValueError('Only a complete, untouched automatic draft can be returned together.')
                     if reviewing and group.get('library_id'):
                         self.refresh_library_placement(force=True)
                         if any(group['library_id'] in organizer_auto_sets.live_memberships(self,i) for i in ids):
@@ -1562,7 +1584,12 @@ class Organizer:
                     for key in ('auto_pending','auto_members','auto_reviewed'):
                         if key in group:group[key]=[i for i in group[key] if i not in ids]
                     group['members']=[i for i in group['members'] if i not in ids];group['updated']=time.time()
-                    db.execute('INSERT OR REPLACE INTO sets VALUES (?,?,?)',(self.scope,target,json.dumps(group)))
+                    if decline:
+                        db.execute('DELETE FROM sets WHERE scope=? AND id=?',(self.scope,target))
+                        tracking.journal().event(db,'decision.decline_automatic_draft',self.scope,
+                            {'set':target,'members':ids,'hashes':sorted(holds)})
+                    else:
+                        db.execute('INSERT OR REPLACE INTO sets VALUES (?,?,?)',(self.scope,target,json.dumps(group)))
                     if not reviewing:state['selection']=[]
                 elif action in ('discard','discard_likely','restore_discard','unsort','restore_unsorted'):
                     ids=body.get('ids',[])
@@ -1785,6 +1812,13 @@ class Organizer:
             if match_result is not None:summary['auto_result']=match_result
             if main_preset_result is not None:summary['main_preset_result']=main_preset_result
             return summary
+
+    def confirm_matches(self,db,group,requested):
+        ids=self.valid_ids(requested)
+        if not ids or not set(ids)<=set(group.get('auto_members',[])).intersection(group['members']):
+            raise ValueError('Choose current automatic matches in this Set.')
+        group['auto_reviewed']=list(dict.fromkeys(group.get('auto_reviewed',[])+ids))
+        tracking.journal().event(db,'decision.confirm_automatic_matches',self.scope,{'set':group['id'],'members':ids})
 
     def set_review_status(self,db,group,held,reason):
         previous=bool(group.get('under_review'))

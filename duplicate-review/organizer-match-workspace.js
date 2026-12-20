@@ -168,7 +168,13 @@ function paintRelatedResults(area,r,actions){
  const additions=el('div');
  if(actions.inline){area.append(additions,matches)}else{additions.id='additionArea';area.append(matches,additions)}
  if(actions.preview)return actions.preview();
- additions.append(el('div','Suggested additions · '+r.total+(actions.only?' · unassigned only':''),'section-title'));
+ const heading=el('div',undefined,'row');
+ const label=r.strong===0&&r.total?'Weaker matches':actions.focused&&r.strong?'Best matches':'Suggested additions';
+ heading.append(el('div',label+' · '+r.total+(actions.only?' · unassigned only':''),'section-title'));
+ if(actions.expand&&r.available_total>(r.strong||3)){
+  heading.append(button(actions.focused?'Show all ('+r.available_total+')':'Show best',actions.expand,'small'));
+ }
+ additions.append(heading);
  const grid=el('div',undefined,'suggest-grid related-photo-grid');grid.append(...r.images.map(i=>actions.tile(i,r.images)));additions.append(grid);
  if(r.total>30){
   const row=el('div',undefined,'row');
@@ -289,7 +295,7 @@ function groupRelatedPanel(context){
  function schedule(force=false){
   if(!alive)return;
   only.checked=unassignedOnly||hideAssigned;only.disabled=hideAssigned;
-  const params={ids:[...context.state.selected],target:context.state.target,
+  const params={ids:[...context.state.selected],target:context.state.target,focused:!context.state.showAll,
    suggestion_reference:context.state.reference||'',suggestion_mode:suggestionMode(),unassigned_only:only.checked};
   const signature=JSON.stringify(params);
   if(signature===previous&&!force)return;
@@ -310,7 +316,9 @@ function groupRelatedPanel(context){
     if(!current(n))return;
     context.updatePosts(r.shoot_posts||[]);
     offset=r.offset||0;status.textContent='';
-    paintRelatedResults(list,r,{inline:true,only:only.checked,disableUse:g=>g.in_purgatory||g.id===context.state.target,
+    paintRelatedResults(list,r,{inline:true,only:only.checked,focused:params.focused,
+     expand:()=>{context.state.showAll=params.focused;list.scrollTop=0;schedule()},
+     disableUse:g=>g.in_purgatory||g.id===context.state.target,
      tile:(item,items)=>context.tile(item,items),goPage:at=>{offset=at;schedule(true);list.scrollTop=0},
      useSet:id=>task(()=>context.useSet(id)),openPost:p=>context.openPost(p.id,p.anchor_id,p.label),
      viewSet:id=>showSet(id,0)});

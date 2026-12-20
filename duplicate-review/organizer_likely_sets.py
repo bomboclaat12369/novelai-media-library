@@ -9,6 +9,7 @@ import post_filmstrip
 import post_pairs
 import outfit_evidence
 import download_posts
+from likely_shoots import PHOTO_REVIEW_RULE
 from likely_sets import RULE, proposal_key, review_queue
 from likely_shoots import RULE as COMPLETION_RULE, ShootFinder, eligible_additions, eligible_families, without_post
 from organizer_auto_sets import REVIEWED_ADDITIONS, live_memberships, matching_inputs, remaining
@@ -223,7 +224,7 @@ def load_snapshot(organizer, body):
             review.strips = post_filmstrip.batches(suggestions)
             if pairs_only:
                 review.strips = {p:runs for p,runs in review.strips.items()
-                                 if runs[0]['evidence']['rule_version'] in (post_pairs.PAIR, post_pairs.SCATTERED)}
+                                 if runs[0]['evidence']['rule_version'] in post_pairs.PAIR_RULES}
         else:
             review.rows = suggestions
     if breadth == 'started':
@@ -413,7 +414,7 @@ def related_page(organizer, review, body, state):
     with organizer.db() as db:
         groups, _, mixed, free = reviewable_photos(organizer, state, db)
         destination = destination_group(organizer, groups, body.get('target'))
-        result = organizer.related(body)
+        result = organizer.related(body,review=True)
         ids = {photo['id'] for photo in result['images']}
         available = eligible_additions(organizer, state, ids & free, groups)
         blocked = blocked_for_destination(organizer, db, destination, ids)
@@ -446,6 +447,8 @@ def related_page(organizer, review, body, state):
                      'Already assigned or unavailable' if ident not in available or photo.get('media_type') == 'video' else '')
         seen[ident] = dict(source=source, reason=photo['reason'], context=result.get('context'),
                            suggestion_mode='outfit' if body.get('suggestion_mode') == 'outfit' else 'photoshoot')
+        if 'strong' in result:
+            seen[ident].update(ranking_rule=PHOTO_REVIEW_RULE,focused=bool(body.get('focused')))
         if review.breadth == 'matched':
             seen[ident]['seed_hashes'] = seed_hashes
     return result
@@ -637,7 +640,7 @@ def page(organizer, review, body, state):
         answer['visual_only'] = all(hit.get('visual') for hit in row.get('seeded_hits', {}).values())
     if review.breadth == 'shoots':
         answer['check_individually'] = bool(row.get('check_individually'))
-        answer['pair'] = row['rule_version'] in (post_pairs.PAIR,post_pairs.SCATTERED)
+        answer['pair'] = row['rule_version'] in post_pairs.PAIR_RULES
     if review.breadth == 'closest' and not row.get('target') and len(row['members'])>=4:
         if 'outfit_check' in row:
             answer.update(outfit_check=row['outfit_check'],check_individually=bool(row.get('check_individually')))
@@ -761,6 +764,7 @@ def validate(organizer, action, body, state, db):
             name = organizer.original_name(i, row['posts'].get(i)) if row['posts'].get(i) else organizer.catalog[i]['path']
             raise ValueError(f'Check the original for {name} or uncheck that photo. {error}') from error
     return review, row, dict(ids=ids, target=target, destination_set=destination,
+                             keep_matches=body.get('keep_matches') if review.breadth=='matched' else None,
                              **set_details(organizer, groups, target, body))
 
 

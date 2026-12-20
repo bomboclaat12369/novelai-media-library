@@ -365,6 +365,8 @@ async function openLikelyGroups(breadth='started',at,focusPost){
    status.textContent=breadth==='started'?'No pending suggestions for Library Sets or Workbench drafts in '+(mode==='outfit'?'Outfit':'Photoshoot')+' mode. Try the other suggestion mode.':breadth==='partial'?'No partial Sets with suggested photos.':breadth==='broader'?'No pending cross-post groups.':'No pending groups in this list.';
    const actions=el('div',undefined,'likely-tools');
    const empty=el('div',undefined,'review-empty');
+   if(breadth==='shoots'&&data.sets.length)
+    actions.append(button('Find additions for my Sets',()=>task(()=>switchList('started','photoshoot')),'primary'));
    empty.append(el('h3',breadth==='started'?'No additions for existing Sets':'No groups in this review'),
     el('p',breadth==='started'?'Try Suggested shoots to find new Sets among unassigned photos.':'Choose another review list or check the remaining photos.'));
    if(breadth!=='shoots')actions.append(button('Browse suggested shoots',()=>task(()=>switchList('shoots')),'primary'));
@@ -871,7 +873,7 @@ async function openLikelyGroups(breadth='started',at,focusPost){
    for(const [value,control] of viewButtons)control.setAttribute('aria-pressed',String(value===key));
    browser.open=key==='posts';drawChecked();
   }
-  setPane(state.pane||(posts.length&&!page.pair&&!page.visual_only&&!page.check_individually?'posts':'group'));
+  setPane(state.pane||(breadth!=='shoots'&&posts.length&&!page.pair&&!page.visual_only&&!page.check_individually?'posts':'group'));
   function runDecision(action,hold=false){
    if(busy){if(!saving)status.textContent='Workbench is finishing the previous action. Try again in a moment.';return}
    return task(()=>decide(action,hold));

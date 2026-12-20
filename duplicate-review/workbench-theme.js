@@ -163,6 +163,9 @@
  #workspace.matching>nav{display:flex;flex-direction:column;min-height:0}
  #workspace.matching #matchNavigation,#matchQueue{display:flex;flex:1;flex-direction:column;min-height:0}
  #matchingTools{margin:0 0 6px;font-size:13px}
+ .match-intake{width:min(92%,580px);margin:10vh auto;padding:24px;background:var(--sheet);border:1px solid var(--line);border-radius:10px}
+ .match-intake progress{display:block;margin:18px 0}
+ .match-intake label{display:none}
  #matchingTools summary{padding:6px 8px;background:var(--lift);border-radius:6px;color:var(--gold);font-weight:600}
  #matchingTools[open]{max-height:38vh;overflow:auto;flex-shrink:0}
  #matchingTools .row{gap:5px}

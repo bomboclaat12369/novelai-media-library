@@ -102,7 +102,7 @@ def batches(suggestions):
     for n, row in enumerate(suggestions, 1):
         if row['check_individually']:
             continue
-        pair = row.get('rule_version') in (post_pairs.PAIR,post_pairs.SCATTERED)
+        pair = row.get('rule_version') in post_pairs.PAIR_RULES
         if not rows or len(rows) == 20 or size + len(row['members']) > 96 or (pair and
                 row['rule_version'] != rows[0]['evidence'].get('rule_version')):
             rows = []
@@ -133,7 +133,8 @@ def page(organizer, review, body):
         if not batch:
             return organizer.posts[p]['label']
         kind = runs[0]['evidence'].get('rule_version')
-        label = {post_pairs.PAIR:'Two-photo posts',post_pairs.SCATTERED:'Visual pairs'}.get(kind,'Shoots')
+        label = {post_pairs.PAIR:'Two-photo posts',post_pairs.SCATTERED:'Visual pairs',
+                 post_pairs.INDEPENDENT:'Visual pairs across sources'}.get(kind,'Shoots')
         return f"{label} {runs[0]['number']}–{runs[-1]['number']}"
     if body.get('include_queue'):
         if hasattr(review,'shoot_counts'):
@@ -157,7 +158,7 @@ def page(organizer, review, body):
                 label = organizer.posts[origin]['label'] if origin else 'Visual match'
                 visible.append(dict(start=run['start'], ids=run['ids'], number=run['number'],
                                     checks=[], key=row['key'], label=label,
-                                    pair=row.get('rule_version') in (post_pairs.PAIR,post_pairs.SCATTERED),
+                                    pair=row.get('rule_version') in post_pairs.PAIR_RULES,
                                     positions=[row['positions'].get(i) for i in run['ids']]))
             answer['runs'] = visible
     return answer
