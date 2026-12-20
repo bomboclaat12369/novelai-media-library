@@ -9,12 +9,17 @@ with tempfile.TemporaryDirectory() as temp:
         engine,bulk,org,ids=sample(temp)
     else:
         engine,bulk,org,ids=fixture(temp)
-    if any(flag in sys.argv for flag in ('--auto-sets','--likely-sets','--split-sets','--source-post','--selection-review','--filmstrip')):
+    if any(flag in sys.argv for flag in ('--auto-sets','--likely-sets','--split-sets','--source-post','--selection-review','--filmstrip','--pair-review')):
         def offline(*args,**kwargs):raise ValueError('Offline test library.')
         engine.library.request=offline
     if '--unsourced' not in sys.argv:
         add_instagram(bulk,ids)
     selection_info={}
+    if '--pair-review' in sys.argv:
+        import outfit_evidence
+        from test_post_pairs import sample,swatch
+        sample(bulk,org,ids)
+        outfit_evidence.analyze=lambda paths:{i:swatch(0 if i in ids[6:8] else 1) for i in paths}
     if '--filmstrip' in sys.argv:
         from test_post_filmstrip import add_filmstrip
         selection_info['filmstrip']=add_filmstrip(bulk,org)

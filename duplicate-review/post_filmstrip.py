@@ -7,6 +7,7 @@ import uuid
 import numpy as np
 
 import tracking
+import post_pairs
 from likely_sets import identities, proposal_key
 from likely_shoots import eligible_families
 from set_matching import MAX_POST, evidence_vectors
@@ -101,7 +102,9 @@ def batches(suggestions):
     for n, row in enumerate(suggestions, 1):
         if row['check_individually']:
             continue
-        if not rows or len(rows) == 20 or size + len(row['members']) > 96:
+        pair = row.get('rule_version') in (post_pairs.PAIR,post_pairs.SCATTERED)
+        if not rows or len(rows) == 20 or size + len(row['members']) > 96 or (pair and
+                row['rule_version'] != rows[0]['evidence'].get('rule_version')):
             rows = []
             result[f'batch-{len(result)+1}'] = rows
             size = 0
@@ -118,12 +121,22 @@ def page(organizer, review, body):
         offset = posts.index(focus)
     batch = review.breadth == 'batch'
     answer = dict(session=review.token, total=len(posts), offset=offset, batch=batch)
+    if batch and focus and focus not in review.strips:
+        found = next((n for n,p in enumerate(posts) if any(
+            run['evidence'].get('rule_version') == post_pairs.SCATTERED and focus in run['evidence']['posts'].values()
+            for run in review.strips[p])),None)
+        if found is None:
+            answer['no_pairs'] = True
+        else:
+            offset = answer['offset'] = found
     def title(p, runs):
         if not batch:
             return organizer.posts[p]['label']
-        return f"Shoots {runs[0]['number']}–{runs[-1]['number']}"
+        kind = runs[0]['evidence'].get('rule_version')
+        label = {post_pairs.PAIR:'Two-photo posts',post_pairs.SCATTERED:'Visual pairs'}.get(kind,'Shoots')
+        return f"{label} {runs[0]['number']}–{runs[-1]['number']}"
     if body.get('include_queue'):
-        answer['queue'] = [dict(key=p, cover=runs[0]['ids'][0], name=title(p,runs),
+        answer['queue'] = [dict(key=p, cover=runs[0]['ids'][0] if runs else review.order_checks[p]['cover'], name=title(p,runs),
                                 count=sum(len(r['ids']) for r in runs))
                            for p, runs in review.strips.items()]
     if posts:
@@ -131,6 +144,8 @@ def page(organizer, review, body):
         runs = review.strips[post]
         answer.update(post=post, post_label=title(post,runs), runs=runs,
                       post_size=sum(len(r['ids']) for r in runs) if batch else len(review.finder.sources.orders[post]))
+        if not batch and post in review.order_checks:
+            answer['order_check'] = review.order_checks[post]
         if batch:
             visible = []
             for run in runs:
@@ -139,7 +154,9 @@ def page(organizer, review, body):
                 origin = next(iter(sources)) if len(sources)==1 else None
                 label = organizer.posts[origin]['label'] if origin else 'Visual match'
                 visible.append(dict(start=run['start'], ids=run['ids'], number=run['number'],
-                                    checks=[], key=row['key'], label=label))
+                                    checks=[], key=row['key'], label=label,
+                                    pair=row.get('rule_version') in (post_pairs.PAIR,post_pairs.SCATTERED),
+                                    positions=[row['positions'].get(i) for i in run['ids']]))
             answer['runs'] = visible
     return answer
 
@@ -212,6 +229,8 @@ def save(organizer, state, db, body):
             plan.update(first=offsets[0]+1, last=offsets[-1]+1)
         plans.append(plan)
     chosen = set(all_ids)
+    if batch:
+        post_pairs.recheck(organizer, (run['evidence'] for run in runs if chosen.intersection(run['ids'])))
     # A basket edit can reserve a skipped photo without changing the review revision.
     families = eligible_families(organizer, state, span & (available - excluded), groups, excluded)
     if len(all_ids) > 15000 or len(chosen) != len(all_ids) or families.keys() != span:
@@ -240,7 +259,7 @@ def save(organizer, state, db, body):
     tracking.journal().event(db, 'decision.save_filmstrip', organizer.scope, {
         'rule':'whole-shoot-batch-v1' if batch else RULE, 'analysis_recipe':review.recipe, 'inventory':organizer.bound[0],
         'collection':organizer.collection_id, 'post':None if batch else post, 'under_review':held,
-        'suggested':shown, 'sets':plans,
+        'suggested':shown, 'sets':plans, 'order_check':getattr(review,'order_checks',{}).get(post),
         'source_hashes':{i:organizer.catalog[i]['sha'] for r in shown for i in r['ids']}})
     state['undo'] = {'action':'filmstrip', 'post':post, 'breadth':review.breadth,
                      'previous':{p['id']:None for p in plans}}

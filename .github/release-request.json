@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "id": "background-analysis-2.0.146",
+  "id": "post-pairs-2.0.147",
   "components": ["workbench"],
-  "workbench_notes": "Switch collections while Analyze missing images runs. Browse photos and save Sets in another profile. The sidebar names the collection being analyzed and lets you pause it from any profile. One visual analysis runs at a time.",
+  "workbench_notes": "Auto-match Sets adds separate batches for intact two-photo posts and visual pairs from interleaved posts. Post filmstrip flags unreliable order. Closest matches can warn about conflicting garment colors with local models and let you select one post at a time. New batch suggestions start unchecked. Automatic placement stays strict.",
   "publish": true
 }

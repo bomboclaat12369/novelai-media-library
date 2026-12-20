@@ -135,7 +135,7 @@ def needs_review(members, positions, vectors):
     return bool((settings @ settings.T).min() < SETTING_FLOOR * WEIGHTS[2])
 
 
-def suggestions(items, vectors, free, mixed, dismissed, index, families=None):
+def suggestions(items, vectors, free, mixed, dismissed, index, families=None, reserved=None):
     valid = evidence_vectors({i: items[i] for i in free}, vectors)
     ids, sources, known = [], [], set()
     for ident in sorted(valid):
@@ -162,6 +162,8 @@ def suggestions(items, vectors, free, mixed, dismissed, index, families=None):
             key = proposal_key(items, members, None)
             # A dismissed group must not resurface as several smaller suggestions.
             taken.update(group)
+            if reserved is not None:
+                reserved.update(members)
             if key in dismissed:
                 continue
             origins = {ids[i]: post or min(sources[i], default=None) for i in group}

@@ -291,10 +291,10 @@ async function openLikelyGroups(breadth='started',at,focusPost){
   likelyPanel.setAttribute('aria-label',heading.textContent);
   status.textContent=breadth==='started'?'Checking Library Sets and Workbench drafts…':breadth==='partial'?'Looking for photos from the same post…':'Finding cross-post groups…';
   let timer;
-  if((breadth==='shoots'||strip)&&!session){
+  if(((breadth==='shoots'||strip)&&!session)||breadth==='closest'){
    const start=performance.now(),meter=el('progress'),label=el('span');
    meter.setAttribute('aria-label','Comparing unassigned photos');
-   const tick=()=>{label.textContent=' Comparing unassigned photos · '+Math.floor((performance.now()-start)/1000)+'s'};
+   const tick=()=>{label.textContent=(breadth==='closest'?' Checking matches and outfits':' Comparing unassigned photos')+' · '+Math.floor((performance.now()-start)/1000)+'s'};
    tick();status.replaceChildren(meter,label);
    timer=setInterval(tick,1000);
   }
@@ -303,6 +303,7 @@ async function openLikelyGroups(breadth='started',at,focusPost){
    const result=await api('likely-groups',{job,session,breadth,filmstrip_post:post,focus_group:focusGroup,suggestion_mode:mode,offset:at,include_queue:queueChanged,...(destination===undefined?{}:{destination,checked_ids:[...(checked||[])]})});
    if(closed||request!==serial)return;
    session=result.session;index=result.offset;page=result;pageRevision=data.state.revision;queueChanged=false;
+   if(page.no_pairs)index=-1;
    if(breadth==='filmstrip'&&post&&page.post!==post&&page.total){
     if(afterSave)toast('No eligible runs left in that post. Showing the next available post.');
     else{index=-1;page.unavailablePost=true}
@@ -354,6 +355,7 @@ async function openLikelyGroups(breadth='started',at,focusPost){
   if(breadth==='filmstrip'||breadth==='batch'){
    renderPostFilmstrip({body,footer,status,page,index,choices,job,scope,missing,analyze,
     leave:key=>switchList('shoots',mode,undefined,key),reload:returnToStrip,
+    pairs:post=>switchList('batch',mode,post),
     lock(value){saving=value;body.inert=header.inert=tier.disabled=modePicker.disabled=value},
     current:()=>!closed&&(breadth==='filmstrip'||breadth==='batch')&&page?.session===session});
    return;
@@ -493,12 +495,23 @@ async function openLikelyGroups(breadth='started',at,focusPost){
    state.splitting||page.remaining_group?'Check one shoot at a time. After saving, the remaining photos stay here.':
    'Check the photos that belong to this shoot. Your selection is saved when you approve.';
   if(discarding||state.splitting||page.remaining_group)body.append(el('p',hint,'muted'));
-  if(page.check_individually&&!discarding){
+  const suggestions=el('section',undefined,'likely-suggestions');
+  const conflicts=page.outfit_check?.conflicts||[];
+  if(conflicts.length&&!discarding){
+   const zones=new Set(conflicts.flatMap(c=>c.regions));
+   const area=zones.size===2?'upper and lower garments':zones.has('upper')?'upper garments':'lower garments';
+   const warning=el('p','Possible outfit change. The colors of the '+area+' differ across posts. Check each shoot before saving.');
+   warning.setAttribute('role','note');suggestions.append(warning);
+  }else if(page.check_individually&&!discarding){
    body.append(el('p','Possible mixed shoots. The setting varies or the post has gaps. Check the photos that belong together.'));
+  }else if(page.outfit_check?.available===false&&!discarding){
+   suggestions.append(el('p','Outfit comparison unavailable. Check clothing across posts.','muted'));
+  }else if(page.outfit_check?.comparable===false&&!discarding){
+   suggestions.append(el('p','Too few clear clothing views to compare across posts. Check the photos together.','muted'));
   }
 
   const nav=el('div',undefined,'likely-review-nav');nav.setAttribute('role','navigation');nav.setAttribute('aria-label','Group review views');body.append(nav);
-  const comparison=el('div',undefined,'likely-comparison'), suggestions=el('section',undefined,'likely-suggestions');
+  const comparison=el('div',undefined,'likely-comparison');
   comparison.append(suggestions);body.append(comparison);
   const suggestionTools=el('div',undefined,'likely-tools');
   suggestionTools.append(el('h3',page.remaining_group?'Remaining photos':'Suggested photos'));
@@ -506,6 +519,18 @@ async function openLikelyGroups(breadth='started',at,focusPost){
    suggestionTools.append(button('Post filmstrip',()=>task(()=>switchList('filmstrip',mode,page.source_posts[0].id))));
   }
   if(!discarding){
+   const sources=new Set(page.photos.map(p=>p.source_key).filter(Boolean));
+   const byPost=breadth==='closest'&&!page.proposed_target&&(sources.size>2||page.check_individually);
+   for(const post of byPost?sources:[]){
+    const ids=page.photos.filter(p=>p.source_key===post&&!p.unavailable_reason).map(p=>p.id);
+    if(ids.length<2)continue;
+    const label=page.photos.find(p=>p.source_key===post).source_label||'this post';
+    const choose=button('Only '+label+' ('+ids.length+')',()=>{
+     state.selected.clear();for(const id of ids)state.selected.add(id);updateSelection();
+    });
+    choose.title='Select just the suggested photos from '+label;
+    suggestionTools.append(choose);
+   }
    const split=button('Split group',()=>task(async()=>{
     state.selected.clear();state.splitting=true;await chooseTarget('');
    }));
@@ -848,7 +873,7 @@ async function openLikelyGroups(breadth='started',at,focusPost){
    for(const [value,control] of viewButtons)control.setAttribute('aria-pressed',String(value===key));
    browser.open=key==='posts';drawChecked();
   }
-  setPane(state.pane||(posts.length&&!page.visual_only&&!page.check_individually?'posts':'group'));
+  setPane(state.pane||(posts.length&&!page.pair&&!page.visual_only&&!page.check_individually?'posts':'group'));
   function runDecision(action,hold=false){
    if(busy){if(!saving)status.textContent='Workbench is finishing the previous action. Try again in a moment.';return}
    return task(()=>decide(action,hold));

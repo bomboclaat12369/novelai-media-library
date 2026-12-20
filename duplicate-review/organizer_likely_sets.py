@@ -6,6 +6,9 @@ from urllib.parse import urlencode
 import tracking
 import suggested_shoots
 import post_filmstrip
+import post_pairs
+import outfit_evidence
+import download_posts
 from likely_sets import RULE, proposal_key, review_queue
 from likely_shoots import RULE as COMPLETION_RULE, ShootFinder, eligible_additions, eligible_families, without_post
 from organizer_auto_sets import REVIEWED_ADDITIONS, live_memberships, matching_inputs, remaining
@@ -99,6 +102,24 @@ def session(organizer, body, state):
 
 
 def load_page(organizer, body):
+    result = load_snapshot(organizer, body)
+    check = result.pop('_outfit_check', None)
+    if check:
+        review, row, inputs = check
+        # Only compare the open group. Never run a model under the organizer lock.
+        evidence = outfit_evidence.run_local(*inputs)
+        with organizer.lock, organizer.bulk.lock:
+            organizer.bind()
+            if not review.current(organizer, organizer.state()) or organizer.likely_reviews.get(review.token) is not review:
+                raise ValueError('The collection changed while checking outfits. Refresh the groups.')
+            row['outfit_check'] = evidence
+            if evidence['conflicts']:
+                row['check_individually'] = True
+            result.update(outfit_check=evidence,check_individually=bool(row.get('check_individually')))
+    return result
+
+
+def load_snapshot(organizer, body):
     with organizer.lock, organizer.bulk.lock:
         organizer.bind()
         organizer.check_collection_idle(body)
@@ -138,6 +159,9 @@ def load_page(organizer, body):
                                                   (organizer.scope, REVIEWED_ADDITIONS + '%')):
                     holds.setdefault(context[len(REVIEWED_ADDITIONS):], set()).add(digest)
         sources = organizer.finish_shoots.source
+        if breadth in ('shoots','batch'):
+            intake = download_posts.database(organizer.engine.state_dir, organizer.bulk.current)
+            held_posts = set(organizer.held_by_post)
         matrix, vector_ids = organizer.matrix, organizer.vector_ids
     # All expensive comparisons run on a read-only snapshot outside the writer lock.
     if breadth not in ('started','shoots','filmstrip','batch'):
@@ -150,8 +174,17 @@ def load_page(organizer, body):
     review.finder = ShootFinder(review.items, review.vectors, matrix, vector_ids, source_index, mixed, free)
     if breadth == 'filmstrip':
         review.strips = post_filmstrip.propose(review.items, review.vectors, free, mixed, dismissed, source_index, families)
+        review.order_checks,_ = post_pairs.find(review.items,review.vectors,source_index,families,
+                                               mixed,dismissed,set(),set(),warnings_only=True)
+        for post in review.order_checks:
+            review.strips.setdefault(post, [])
     if breadth in ('shoots','batch'):
-        suggestions = suggested_shoots.suggestions(review.items, review.vectors, free, mixed, dismissed, source_index, families)
+        reserved = set()
+        suggestions = suggested_shoots.suggestions(review.items, review.vectors, free, mixed, dismissed, source_index, families, reserved)
+        receipts = post_pairs.complete_receipts(intake, review.items, source_index.orders) - held_posts
+        _,pairs = post_pairs.find(review.items,review.vectors,source_index,families,mixed,dismissed,receipts,reserved)
+        # Keep existing group numbers stable and put pairs on their own batch pages.
+        suggestions.extend(pairs)
         if breadth == 'batch':
             review.strips = post_filmstrip.batches(suggestions)
         else:
@@ -560,6 +593,16 @@ def page(organizer, review, body, state):
         answer['visual_only'] = all(hit.get('visual') for hit in row.get('seeded_hits', {}).values())
     if review.breadth == 'shoots':
         answer['check_individually'] = bool(row.get('check_individually'))
+        answer['pair'] = row['rule_version'] in (post_pairs.PAIR,post_pairs.SCATTERED)
+    if review.breadth == 'closest' and not row.get('target') and len(row['members'])>=4:
+        if 'outfit_check' in row:
+            answer.update(outfit_check=row['outfit_check'],check_individually=bool(row.get('check_individually')))
+        elif not row.get('parent_group'):
+            inputs = outfit_evidence.sources(organizer,row)
+            if inputs:
+                answer['_outfit_check'] = review,row,inputs
+    if row.get('parent_group') and row.get('check_individually'):
+        answer['check_individually'] = True
     answer.update(key=row['key'], proposed_target=row['target'], destination=chosen, new_name=new_name(used),
                   remaining_group=bool(row.get('parent_group')), separate_name=separate_name,
                   blocked_checked=sorted(blocked),
@@ -579,6 +622,7 @@ def current_offer(organizer, body, state, db):
     row = next((r for r in review.rows if r['key'] == body.get('key')), None)
     if row is None:
         raise ValueError('This suggestion is no longer pending.')
+    post_pairs.recheck(organizer, [row])
     groups, excluded, mixed, available = reviewable_photos(organizer, state, db, started=review.breadth=='started')
     if not set(row['members']) <= available or mixed.intersection(row['posts'].values()):
         raise ValueError('A photo or source changed. Refresh the likely groups.')

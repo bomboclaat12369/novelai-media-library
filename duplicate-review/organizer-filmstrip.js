@@ -97,7 +97,7 @@ function previewFilmstrip(sequence,at,context,omitted,toggle){
  document.body.append(dialog);show(at);dialog.showModal();
 }
 
-function renderPostFilmstrip({body,footer,status,page,index,choices,job,scope,missing,analyze,leave,reload,lock,current}){
+function renderPostFilmstrip({body,footer,status,page,index,choices,job,scope,missing,analyze,leave,reload,lock,current,pairs}){
  const right=matchWorkspace.right,context={job,scope};
  const batch=page.batch,unit=batch?'Batch':'Post';
  const hasUndo=data.state.undo?.action==='filmstrip'&&data.state.undo.breadth===(batch?'batch':'filmstrip');
@@ -105,6 +105,11 @@ function renderPostFilmstrip({body,footer,status,page,index,choices,job,scope,mi
  const repeat=button('Refresh',()=>task(()=>reload(page.post)));
  if(missing>0)footer.append(button('Analyze remaining ('+missing+')',()=>task(analyze)));
  if(hasUndo)footer.append(undo);
+ if(page.no_pairs){
+  status.textContent='No separate visual pairs available for that post.';
+  body.append(el('p','Check Suggested shoots for larger groups or pick a different batch.'),button('Suggested shoots',()=>task(leave)));
+  return;
+ }
  if(page.unavailablePost){
   status.textContent='This post has no runs ready for review.';
   body.append(el('p','A run needs adjacent unassigned photos with saved analysis. Choose a different post in the list or try Suggested shoots.'),
@@ -116,6 +121,16 @@ function renderPostFilmstrip({body,footer,status,page,index,choices,job,scope,mi
   body.append(el('p',batch?'Check Suggested shoots for remaining or flagged groups.':'Check Suggested shoots for photos spread across posts. Assigned, held and mixed sources stay out of this list.'),
     button('Suggested shoots',()=>task(leave)));
   return;
+ }
+ if(page.order_check){
+  const notice=el('div',undefined,'filmstrip-toolbar');
+  notice.append(el('span','Photos from different shoots may be interleaved. Check each group before saving.'),
+   button('Review visual pairs',()=>task(()=>pairs(page.post))));
+  body.append(notice);
+  if(!page.runs.length){
+   status.textContent='No adjacent photos ready for review in this post.';
+   return;
+  }
  }
  const signature=JSON.stringify(page.runs);
  let state=choices.get(page.post);
@@ -161,6 +176,7 @@ function renderPostFilmstrip({body,footer,status,page,index,choices,job,scope,mi
  const tip=el('p','Tick a shoot to create a draft. Split before a photo or join adjacent rows. Leave out keeps the photo unassigned.');
  if(batch){
   tip.textContent='Check complete groups to save together. Open a group to edit its photos. Flagged groups stay in Suggested shoots.';
+  if(page.runs[0].pair)tip.textContent='Each checked pair creates a separate draft. Use Edit group to add photos to an existing Set.';
   stepBack.hidden=true;
  }
  const hold=el('input'),holdLabel=el('label');
@@ -337,6 +353,7 @@ function renderPostFilmstrip({body,footer,status,page,index,choices,job,scope,mi
   tools.append(name);
   const previous=state.rows[state.rows.indexOf(row)-1];
   if(batch){
+   if(row.pair)tools.append(el('small',row.label+' · #'+row.positions.join(' and #'),'muted'));
    const detail=button('Edit group',()=>task(()=>leave(row.key)));
    detail.title=row.label;
    tools.append(detail);
