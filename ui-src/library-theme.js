@@ -55,7 +55,7 @@
     button:not(:disabled),select:not(:disabled) {cursor:pointer}
     :is(button,select):disabled {cursor:default}
     .app .panel {background:var(--canvas);color:var(--ink);border:none}
-    .app .modalWrap,.naiProfile,.naiCropWrap,.naiBattleWrap,.naiMatchWrap,.naiMissingOverlay,.naiScanWrap,.naiManualSearchWrap,.naiWorkflowOverlay,.naiCollectionOverlay {background-color:rgba(13,11,10,.94)!important}
+    .app .modalWrap,.naiProfile,.naiCropWrap,.naiMatchWrap,.naiMissingOverlay,.naiScanWrap,.naiManualSearchWrap,.naiWorkflowOverlay,.naiCollectionOverlay {background-color:rgba(13,11,10,.94)!important}
     .app .modal,.app .modal.naiEditLibrary,.app .naiLibPopup,.naiProfilePanel,.naiMatchDialog,.naiCropModal,.naiPostDialog,
     .naiBattleWrap .naiBattleBoard,.naiMissingPanel,.naiScanPanel,.naiRankHistoryPanel,.naiWorkflowPanel,.naiCardDebugPanel,.naiSetToolsDialog,.naiSetUnfoldPanel {
       background:var(--sheet)!important;color:var(--ink)!important;border:1px solid var(--line)!important;
@@ -121,6 +121,21 @@
     .app .modal .modalTitle,.naiMissingPanel h2,.naiWorkflowPanel h2 {font:600 18px/1.3 var(--type)!important;letter-spacing:-.02em;color:var(--ink)}
     .naiBattleWrap .naiBattleTools,.naiBattleWrap .naiBattleActions,.naiProfileTools,.naiSetTools,.naiGalleryTools,.naiRapidTools,.naiCropToolbar {
       background:var(--sheet);border-radius:9px;gap:7px;color:var(--muted)}
+    /* Battles covers the Library completely, including the gaps between cards. */
+    .naiBattleWrap, .naiBattleWrap .naiBattleLight {
+      --inlay:transparent calc(15% - 1px),#edbc6a36 15%,transparent calc(15% + 1px),
+        transparent calc(16% - 1px),#edbc6a18 16%,#edbc6a05 20%,transparent calc(20% + 1px);
+      background:
+        linear-gradient(55deg,var(--inlay)),linear-gradient(-55deg,var(--inlay)),
+        linear-gradient(125deg,var(--inlay)),linear-gradient(-125deg,var(--inlay)),
+        radial-gradient(ellipse 34% 54% at 25% 54%,#efae4833,transparent),
+        radial-gradient(ellipse 34% 54% at 75% 54%,#efae4833,transparent),
+        #101011!important;
+    }
+    .naiBattleArena[data-matchup=true]::before {
+      content:"";position:absolute;left:50%;top:7%;bottom:19%;width:1px;pointer-events:none;
+      background:linear-gradient(transparent,#e9b96c66 50%,transparent);
+    }
     .naiBattleWrap .naiBattleTools,.naiBattleWrap .naiBattleActions {padding:7px 10px;border:1px solid var(--line);font:13px var(--type)}
     .naiBattleWrap .naiBattleTools label {font-size:12px;color:var(--muted)}
     .naiBattleWrap .naiBattleTools select {font-size:13px}
