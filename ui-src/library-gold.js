@@ -489,7 +489,8 @@
     .app #naiDualLayout {width:auto;min-width:0;padding:6px 8px;font:12px var(--type)}
     .app .left .viewer {gap:0!important;padding:0!important}
     .app .left #stages .stage {border:0!important;box-shadow:none!important;background:#0e0d0c;overflow:hidden}
-    .app .left #stages .stage::after,.app .naiStandaloneFullscreen{display:none!important}
+    .app .left #stages .stage.slot-active::after {border-color:var(--gold);box-shadow:none}
+    .app .naiStandaloneFullscreen{display:none!important}
     .app #stages #stage1 {border-right:1px solid #161310!important}
     .glRails {display:flex;flex:0 0 36px;background:var(--canvas);border-top:1px solid #342f29}
     .glRail {min-width:0;display:flex;align-items:center;flex:1;gap:clamp(1px,1vw - 11px,10px);padding:0 6px;overflow-x:auto;scrollbar-width:none;container-type:inline-size}
