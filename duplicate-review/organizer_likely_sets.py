@@ -447,20 +447,68 @@ def mutual_fragments(organizer, rows, current, fragments, mixed, dismissed, unas
     fragments.sort(key=lambda f:'join_key' not in f)
 
 
+def comparison_groups(organizer, rows, current, window, existing, available, mixed, dismissed, unassigned_only):
+    """Find review-only siblings. A weak member never qualifies for a bulk check."""
+    members = current['members']
+    if (current.get('parent_group') or current.get('target') or current.get('check_individually')
+            or not 2 <= len(members) <= 32):
+        return []
+    positions = {k:n for n,k in enumerate(window)}
+    options = []
+    for number,other in enumerate(rows,1):
+        ids = other['members']
+        if (other is current or number in existing or other.get('parent_group')
+                or other.get('target') or other.get('check_individually') or not 2 <= len(ids) <= 32
+                or not set(ids) <= window.keys() or not set(ids) <= available):
+            continue
+        strong = [i for i in ids if window[i]]
+        if len(strong) * 4 < len(ids) * 3:
+            continue
+        combined = members + ids
+        if (len(set(combined)) != len(combined)
+                or any(mixed.intersection(organizer.catalog[i]['sources']) for i in combined)
+                or proposal_key(organizer.catalog,combined,None) in dismissed):
+            continue
+        options.append((-len(strong)/len(ids), min(positions[i] for i in strong), number, strong))
+    result = []
+    for _,_,number,strong in sorted(options)[:3]:
+        other = rows[number-1]
+        ids = other['members']
+        if suggested_shoots.outfit_warning(members+ids,organizer.vector_by_id):
+            continue
+        reverse = {}
+        organizer.related(dict(ids=ids,focused=True,unassigned_only=unassigned_only),
+                          review=True,group_window=reverse)
+        if not set(members) <= reverse.keys():
+            continue
+        support = sum(reverse[i] for i in members)
+        if support * 4 >= len(members) * 3:
+            result.append(dict(number=number,key=other['key'],ids=ids,strong=strong,
+                               reverse_count=support,reverse_total=len(members)))
+    return result
+
+
 def related_page(organizer, review, body, state):
     """Use the Posts ranker, keeping manual picks scoped to this review offer."""
     row = next((r for r in review.rows if r['key'] == body.get('key')), None)
     if not row:
         raise ValueError('Choose a pending group.')
+    compare = (review.breadth=='shoots' and not body.get('target') and body.get('focused')
+               and not body.get('offset') and not body.get('suggestion_reference')
+               and body.get('suggestion_mode') != 'outfit' and not row.get('check_individually')
+               and not row.get('parent_group') and not row.get('target'))
+    window = {}
     with organizer.db() as db:
         groups, _, mixed, free = reviewable_photos(organizer, state, db)
         destination = destination_group(organizer, groups, body.get('target'))
-        result = organizer.related(body,review=True)
-        ids = {photo['id'] for photo in result['images']}
+        result = organizer.related(body,review=True,group_window=window if compare else None)
+        if window and set(row['members']) != set(body['ids']):
+            window.clear()
+        ids = {photo['id'] for photo in result['images']} | window.keys()
         available = eligible_additions(organizer, state, ids & free, groups)
         blocked = blocked_for_destination(organizer, db, destination, ids)
         dismissed = {r[0] for r in db.execute('SELECT id FROM rejected WHERE scope=? AND context=?',
-                     (organizer.scope,DISMISSED))} if result.get('fragment_candidates') else set()
+                     (organizer.scope,DISMISSED))} if window or result.get('fragment_candidates') else set()
     seen = review.visual.setdefault(row['key'], {})
     connected = review.connected.setdefault(row['key'], set())
     # A pinned visual reference narrows the sidebar, while the post browser
@@ -479,8 +527,19 @@ def related_page(organizer, review, body, state):
                 post.update(shared=post['shared'] + 1, anchor_id=ident)
     result['shoot_posts'] = sorted(posts.values(), key=lambda p: (-p['shared'], p['label'], p['id']))
     connected.update((p['id'], p['anchor_id']) for p in [*result['posts'], *result['shoot_posts']])
-    memberships = photo_memberships(organizer, groups, ids)
-    for photo in result['images']:
+    comparisons = []
+    if window and set(row['members']) <= free:
+        first = related_fragments(review.rows,row,[i for i in result.get('fragment_candidates',())
+                                                   if i in available and i not in blocked])
+        comparisons = comparison_groups(organizer,review.rows,row,window,{f['number'] for f in first},
+                                        available-blocked,mixed,dismissed,body.get('unassigned_only') is True)
+    photos = {photo['id']:photo for photo in result['images']}
+    for part in comparisons:
+        for i in part['ids']:
+            if i not in photos:
+                photos[i] = dict(organizer.image(i),reason='Group comparison',sets=[])
+    memberships = photo_memberships(organizer, groups, set(photos))
+    for photo in photos.values():
         ident = photo['id']
         photo.update(memberships[ident])
         sources = [p for p in organizer.catalog[ident]['sources'] if p in organizer.posts and p not in mixed]
@@ -494,6 +553,14 @@ def related_page(organizer, review, body, state):
             seen[ident].update(ranking_rule=PHOTO_REVIEW_RULE,focused=bool(body.get('focused')))
         if review.breadth == 'matched':
             seen[ident]['seed_hashes'] = seed_hashes
+    for part in comparisons:
+        part['photos'] = [photos[i] for i in part['ids']]
+        for i in part['ids']:
+            seen[i].update(comparison_group=part['key'],comparison_rule='group-review-90-v1',
+                           strong_member=i in part['strong'],reverse_count=part['reverse_count'],
+                           reverse_total=part['reverse_total'])
+    if comparisons:
+        result['comparisons'] = comparisons
     candidates=result.pop('fragment_candidates',[])
     if (review.breadth=='shoots' and candidates and not destination and not row.get('check_individually')
             and set(row['members'])==set(body.get('ids',()))):

@@ -198,6 +198,13 @@ function paintRelatedResults(area,r,actions){
   }
   for(const photo of photos)grouped.add(photo.id);
  }
+ if(actions.checkFragment&&actions.compare)for(const part of r.comparisons||[]){
+  if(!actions.canJoin?.(part))continue;
+  const label='Compare group '+part.number+' · '+part.strong.length+' of '+part.ids.length+' strong';
+  const compare=button(label,()=>actions.compare(part),'small compare-group');
+  compare.title='Review this group separately before adding any photos';
+  additions.append(compare);
+ }
  const remaining=r.images.filter(p=>!grouped.has(p.id));
  if(grouped.size&&remaining.length)additions.append(el('div','Other matches','section-title'));
  if(remaining.length)grid(remaining);
@@ -272,6 +279,8 @@ matchLayout.textContent=`
  #matchRelated .mutual-group{margin:8px 0 12px;padding:8px;border:1px solid var(--accent);border-radius:9px}
  #matchRelated .mutual-group>.row{flex-wrap:wrap;justify-content:space-between}
  #matchRelated .mutual-group>button{width:100%;margin-top:6px}
+ #matchRelated .compare-group{display:block;width:100%;white-space:normal;margin:6px 0;text-align:left}
+ #matchRelated .comparison-tools{position:sticky;top:0;z-index:2;background:var(--panel);padding:8px;display:flex;gap:6px;flex-wrap:wrap;align-items:center}
  #matchRelated .match-photo img{width:100%;height:140px}
  #matchRelated .match-photo label{display:flex;align-items:center;overflow:hidden}
  .related-photo-grid .card .caption{display:none}
@@ -316,7 +325,7 @@ function groupRelatedPanel(context){
  only.type='checkbox';only.checked=unassignedOnly||hideAssigned;filter.append(only,document.createTextNode('Unassigned only'));
  const ref=el('div',undefined,'row'), status=el('small');status.setAttribute('role','status');
  head.append(back,title,filter,ref,status);host.replaceChildren(head,list);
- let seq=0,timer,previous='',offset=0,alive=true,restoreTop=0;
+ let seq=0,timer,previous='',offset=0,alive=true,restoreTop=0,comparison=null;
  function current(n){return alive&&n===seq&&context.current()}
  function reference(id){
   context.state.reference=context.state.reference===id?'':id;offset=0;schedule();
@@ -326,6 +335,9 @@ function groupRelatedPanel(context){
   only.checked=unassignedOnly||hideAssigned;only.disabled=hideAssigned;
   const params={ids:[...context.state.selected],target:context.state.target,focused:!context.state.showAll,
    suggestion_reference:context.state.reference||'',suggestion_mode:suggestionMode(),unassigned_only:only.checked};
+  // Checking a photo should not replace the comparison before the next pick.
+  if(comparison&&!force&&comparison.keep(params))return;
+  comparison=null;
   const signature=JSON.stringify(params);
   if(signature===previous&&!force)return;
   if(signature!==previous)offset=0;
@@ -346,6 +358,7 @@ function groupRelatedPanel(context){
     context.updatePosts(r.shoot_posts||[]);
     offset=r.offset||0;status.textContent='';
     paintRelatedResults(list,r,{inline:true,only:only.checked,focused:params.focused,checkFragment:context.checkFragment,
+     compare:part=>{if(current(n)&&context.canJoin(part))compareGroup(part,params)},
      canJoin:context.canJoin,join:fragment=>{if(current(n))context.join(fragment)},
      expand:()=>{context.state.showAll=params.focused;list.scrollTop=0;schedule()},
      disableUse:g=>g.in_purgatory||g.id===context.state.target,
@@ -357,6 +370,26 @@ function groupRelatedPanel(context){
    }catch(error){if(current(n)){status.textContent=error.message;list.replaceChildren(button('Retry suggestions',()=>schedule(true)))}}
    finally{if(current(n))list.inert=false}
   },160);
+ }
+ function compareGroup(part,params){
+  const allowed=new Set([...params.ids,...part.ids]), strong=new Set(part.strong);
+  comparison={keep:next=>next.target===params.target&&next.focused===params.focused&&
+   next.suggestion_mode===params.suggestion_mode&&next.unassigned_only===params.unassigned_only&&
+   !next.suggestion_reference&&next.ids.every(i=>allowed.has(i))&&
+   params.ids.every(i=>context.state.selected.has(i))};
+  const matches=part.photos.filter(p=>strong.has(p.id)), rest=part.photos.filter(p=>!strong.has(p.id));
+  const tools=el('div',undefined,'comparison-tools');
+  const back=button('Back to matches',()=>schedule(true),'small quiet');
+  tools.append(back,button('Check '+matches.length+' strong',()=>context.checkFragment(matches),'small'));
+  list.replaceChildren(tools,el('h3','Group '+part.number));
+  list.append(el('p',part.reverse_count+' of '+part.reverse_total+' photos in the open group also match. Your checks stay selected when you go back.','muted'));
+  for(const [label,photos] of [['Strong matches',matches],['Check individually',rest]]){
+   if(!photos.length)continue;
+   const grid=el('div',undefined,'suggest-grid related-photo-grid');
+   for(const photo of photos)grid.append(context.tile(photo,photos));
+   list.append(el('div',label+' · '+photos.length,'section-title'),grid);
+  }
+  list.scrollTop=0;back.focus({preventScroll:true});
  }
  async function showSet(id,at){
   clearTimeout(timer);const n=++seq;

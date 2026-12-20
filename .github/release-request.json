@@ -1,6 +1,7 @@
 {
   "schema": 1,
-  "id": "library-viewer-outline-2.9.76",
-  "components": ["standalone"],
+  "id": "workbench-deeper-group-review-2.0.153",
+  "components": ["workbench"],
+  "workbench_notes": "Suggested shoots can now compare larger and partial groups up to 90 ranked photos deep. Check strong matches together and inspect other photos individually. Only your checked photos are saved. Approve both and automatic matching stay strict.",
   "publish": true
 }

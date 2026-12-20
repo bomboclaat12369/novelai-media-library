@@ -15,6 +15,9 @@ with tempfile.TemporaryDirectory() as temp:
     if '--unsourced' not in sys.argv:
         add_instagram(bulk,ids)
     selection_info={}
+    if '--partial-outfit' in sys.argv:
+        from test_suggested_shoots import partial_outfit
+        partial_outfit(bulk,org,ids)
     if '--matched-suggestions' in sys.argv:
         from test_organizer import add_review_candidate
         add_review_candidate(bulk,org,ids[4])

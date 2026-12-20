@@ -949,7 +949,7 @@ async function openLikelyGroups(breadth='started',at,focusPost){
    sendDiscard.disabled=!state.discards?.size;
   }
   function canJoin(fragment){
-   const other=choices.get(fragment.join_key);
+   const other=choices.get(fragment.join_key||fragment.key);
    return !discarding&&!state.splitting&&!state.separateFrom&&!state.target&&!state.reference&&
     !state.showAll&&page.key===groupKey&&state.selected.size===page.photos.length&&
     page.photos.every(p=>state.selected.has(p.id))&&
@@ -996,7 +996,7 @@ async function openLikelyGroups(breadth='started',at,focusPost){
   const wording=breadth==='started'?(mode==='outfit'?'These suggestions use clothing similarity across all sources. Post order and scene scores do not affect the ranking.':'These suggestions use clothing, scene details and shared posts across Library Sets and Workbench drafts.'):breadth==='partial'?'Suggestions come from a single post with photos already in the same Set. Each suggested photo has at least two visual matches in that Set.':cal.adapted?'Workbench tuned outfit and setting weights using confirmed Sets. On '+cal.held_out_sets+
    ' separate Sets, the first cross-post reference matched the shoot '+Math.round(100*cal.baseline)+'% before tuning and '+
    Math.round(100*cal.candidate)+'% after tuning, averaged per Set.':'Workbench is using the standard outfit and setting weights. It checks possible adjustments using confirmed Sets from different posts.';
-  const how=breadth==='shoots'?'Photoshoot compares clothing, surroundings and the original upload order. A different outfit starts a new Set. Removed layers can stay together. Check all selects a matching group for editing. When both groups recommend every photo in the other, Approve both saves them as one new Set.':wording;
+  const how=breadth==='shoots'?'Photoshoot compares clothing, surroundings and the original upload order. A different outfit starts a new Set. Removed layers can stay together. Compare group shows strong matches and other photos to check individually. Check all selects a matching group for editing. When both groups recommend every photo in the other, Approve both saves them as one new Set.':wording;
   explanation.append(el('p',how));if(page.source_reason)explanation.append(el('p',page.source_reason));suggestions.append(explanation);
   async function mergePost(){
    const serial=request, payload={session,key:groupKey,source_post:postPicker.value,ids:[...state.selected],

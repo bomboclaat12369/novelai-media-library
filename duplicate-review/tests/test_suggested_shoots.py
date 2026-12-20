@@ -13,7 +13,103 @@ from set_matching import WEIGHTS
 from suggested_shoots import RECOVERY, needs_review, recover, suggestions
 
 
+def partial_outfit(bulk,org,ids):
+    """Two compatible six-photo posts, one weaker view in the second."""
+    with bulk.db() as db:
+        for i in ids[12:]:
+            raw = np.zeros((3,768),np.float32)
+            raw[:,1] = 1.
+            if i == ids[-1]:
+                raw[:,1] = .78
+                raw[:,2] = .626
+            db.execute('INSERT OR REPLACE INTO vectors VALUES (?,?,?)',(i,org.recipe,raw.tobytes()))
+    org.bound = None
+    org.bind()
+
+
 class ShootTests(unittest.TestCase):
+    def test_deeper_groups_require_bidirectional_support_and_every_photo_available(self):
+        from unittest.mock import Mock
+        from organizer_likely_sets import comparison_groups
+        from likely_sets import proposal_key
+        first = dict(key='a',members=['0','1','2','3'])
+        second = dict(key='b',members=['4','5','6','7'])
+        org = Mock(catalog=self.items,vector_by_id=self.vectors)
+        window = {f'other{i}':True for i in range(31)}
+        window.update(dict.fromkeys(second['members'],True))
+        window['7'] = False
+        reverse = dict.fromkeys(first['members'],True)
+        org.related.side_effect = lambda *a,group_window,**kw:group_window.update(reverse)
+        def run(**kwargs):
+            options = dict(existing=set(),available=set(self.items),mixed=set(),dismissed=set(),unassigned_only=True)
+            return comparison_groups(org,[first,second],first,window,**(options|kwargs))
+        self.assertEqual(run()[0]['strong'],['4','5','6'])
+        self.assertNotIn('join_key',run()[0])
+        self.assertFalse(run(existing={2}))
+        self.assertFalse(run(available=set(self.items)-{'7'}))
+        self.assertFalse(run(mixed={'forum:mix'}))
+        self.assertFalse(run(dismissed={proposal_key(self.items,first['members']+second['members'],None)}))
+        reverse.pop('3')
+        self.assertFalse(run())
+        reverse.update({'3':False,'2':False})
+        self.assertFalse(run())
+        reverse['2'] = True
+        self.assertEqual(run()[0]['reverse_count'],3)
+        window['6'] = False
+        self.assertFalse(run())
+        window['6'] = True
+        second['check_individually'] = True
+        self.assertFalse(run())
+
+    def test_large_group_is_review_only_even_if_all_matches_are_strong(self):
+        from unittest.mock import Mock
+        from organizer_likely_sets import comparison_groups, related_fragments
+        first = dict(key='a',members=['0','1'])
+        second = dict(key='b',members=[str(n) for n in range(2,34)])
+        rows = [first,second]
+        org = Mock(catalog=self.items,vector_by_id=dict.fromkeys(self.items,self.vectors['0']))
+        org.related.side_effect = lambda *a,group_window,**kw:group_window.update(dict.fromkeys(first['members'],True))
+        def run():
+            window = dict.fromkeys(second['members'],True)
+            return comparison_groups(org,rows,first,window,set(),set(self.items),set(),set(),False)
+        self.assertFalse(related_fragments(rows,first,second['members']))
+        part, = run()
+        self.assertEqual(part['strong'],second['members'])
+        self.assertNotIn('join_key',part)
+        second['members'].append('34')
+        self.assertFalse(run())
+
+    def test_partial_comparison_includes_weaker_view_only_for_manual_selection(self):
+        import json
+        with tempfile.TemporaryDirectory() as directory:
+            _,bulk,org,ids = fixture(directory)
+            partial_outfit(bulk,org,ids)
+            job = bulk.current['id']
+            page = load_page(org,dict(job=job,breadth='shoots'))
+            keys = dict(job=job,session=page['session'],key=page['key'])
+            members = [p['id'] for p in page['photos']]
+            def related(**extra):
+                return load_page(org,dict(keys,related=True,ids=members,focused=True)|extra)
+            self.assertNotIn('comparisons',related(focused=False))
+            self.assertNotIn('comparisons',related(ids=members[:-1]))
+            self.assertNotIn('comparisons',related(suggestion_reference=members[0]))
+            result = related()
+            part = result['comparisons'][0]
+            self.assertEqual(len(part['photos']),6)
+            self.assertEqual(set(part['strong']),set(ids[12:-1]))
+            self.assertNotIn(ids[-1],[p['id'] for p in result['images']])
+            self.assertFalse(result['fragments'])
+            def save(**kw):
+                return org.mutate('approve_likely',dict(keys,revision=org.state().get('revision',0),
+                           target='',name='Review',ids=members+part['ids'],**kw))
+            with self.assertRaises(ValueError):
+                save(join_key=part['key'])
+            save()
+            with org.db() as db:
+                event=json.loads(db.execute("SELECT payload FROM tracking_events WHERE kind='decision.approved_likely_group' ORDER BY seq DESC LIMIT 1").fetchone()[0])
+            self.assertFalse(event['visual_suggestions_selected'][ids[-1]]['strong_member'])
+            self.assertNotIn('joined_group',event)
+
     def test_mutual_match_requires_every_member_and_respects_boundaries(self):
         from unittest.mock import Mock
         from likely_sets import proposal_key

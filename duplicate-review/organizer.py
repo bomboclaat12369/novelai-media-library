@@ -1018,7 +1018,7 @@ class Organizer:
             with self.db() as db:self.put_state(db,state)
             return {'choice':choice}
 
-    def related(self,body,*,review=False):
+    def related(self,body,*,review=False,group_window=None):
         with self.lock,self.bulk.lock:
             self.bind()
             if 'scope' in body:self.check_selection_scope(body.get('job'),body['scope'])
@@ -1082,6 +1082,9 @@ class Organizer:
                 counts=dict(strong=strong,available_total=len(ranked))
                 if group_review and body.get('focused') and not body.get('offset'):
                     counts['fragment_candidates']=[i for score,i,_ in ranked[:min(strong,30)] if score>=FRAGMENT_SCORE]
+                    # Internal comparison evidence only. Leave pagination and the first page untouched.
+                    if group_window is not None:
+                        group_window.update((i,score>=FRAGMENT_SCORE) for score,i,_ in ranked[:90])
                 if body.get('focused'):
                     ranked=ranked[:strong]
             offset=min(max(0,int(body.get('offset',0))),max(0,(len(ranked)-1)//30*30));sets=[];labels={}
