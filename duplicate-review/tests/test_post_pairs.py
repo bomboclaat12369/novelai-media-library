@@ -43,6 +43,22 @@ def swatch(n):
 
 
 class Pairs(unittest.TestCase):
+    def test_isolated_pair_requires_clear_lead_and_compatible_clothes(self):
+        from organizer_finish_shoot import SourceIndex
+        from test_auto_sets import descriptor
+        items={i:dict(sha=i,sources={},origins=[]) for i in 'abc'}
+        families={i:{i} for i in items}
+        axis={0:.87,1:float(np.sqrt(1-.87**2))}
+        vectors={'a':descriptor(0),'b':descriptor(axis),'c':descriptor(2)}
+        def pairs():
+            return list(post_pairs.separate_sources(items,vectors,SourceIndex(items,{}),families,set(),set(),set()))
+        self.assertEqual(pairs()[0]['members'],['a','b'])
+        vectors['c']=descriptor({0:.84,2:.54})
+        self.assertFalse(pairs())
+        vectors['c']=descriptor(2)
+        vectors['b']=descriptor({0:.75,1:.66},0,0)
+        self.assertFalse(pairs())
+
     def test_independent_pair_does_not_steal_a_reserved_or_ambiguous_photo(self):
         from organizer_finish_shoot import SourceIndex
         from test_auto_sets import descriptor

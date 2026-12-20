@@ -9,6 +9,31 @@ from engine import Engine
 from test_engine import artwork
 
 class CropTests(unittest.TestCase):
+    def test_changing_top_right_source_mark_in_balanced_scan(self):
+        from PIL import ImageDraw
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            ref, inc = root/'ref', root/'incoming'
+            ref.mkdir()
+            inc.mkdir()
+            def save(path, title, color, seed, quality):
+                image = artwork(seed)
+                draw = ImageDraw.Draw(image)
+                draw.rectangle((548, 4, 635, 34), fill=color)
+                draw.text((552, 10), title, fill='white')
+                image.save(path, quality=quality)
+            save(ref/'first.jpg','Source A','navy',1,95)
+            save(inc/'second.jpg','Other logo','darkred',1,78)
+            save(inc/'different.jpg','Other logo','darkred',765,78)
+            engine=Engine(root/'state')
+            engine.start([str(inc)],[str(ref)],'balanced')
+            engine.thread.join(30)
+            self.assertEqual(engine.status['phase'],'Scan complete')
+            group,=engine.groups()['groups']
+            self.assertEqual({Path(f['path']).name for f in engine.groups(group['id'])['files']},
+                             {'first.jpg','second.jpg'})
+            self.assertEqual(engine.preview_exact(include_pixels=True)['count'],0)
+
     def test_crops_mirrors_rotation_brightness_and_negative(self):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d); inc=root/'incoming';ref=root/'reference';inc.mkdir();ref.mkdir()

@@ -34,6 +34,25 @@ def inventory(axes, sources):
 
 
 class MatcherTests(unittest.TestCase):
+    def test_garment_change_and_partial_evidence_in_one_series(self):
+        from types import SimpleNamespace
+        from likely_shoots import FOCUSED_SCORE, review_score, review_similarities, source_anchors
+        items={i:{'sources':{'post':{}}} for i in 'abcd'}
+        index=SimpleNamespace(positions={'post':dict(zip(items,range(4)))},
+                              uploads={('post',i):'same' for i in items})
+        anchors=source_anchors(index,items,'ab')
+        # Both candidates share exactly the same room and post. Only c
+        # has positive clothing evidence that conflicts with both anchors.
+        vectors={i:descriptor(0) for i in 'ab'}
+        vectors.update({i:descriptor({0:.65,1:.76},0,0) for i in 'cd'})
+        present={'state':'present'}
+        with patch('likely_shoots.clothing.classify',side_effect=[[present,present],[present,{'state':'limited'}]]):
+            _,features=review_similarities(np.stack(list(vectors.values())),list(vectors),vectors,'ab')
+        def rank(i):
+            return review_score(features[i],{'post'},i,index,anchors)
+        self.assertLess(rank('c'),FOCUSED_SCORE)
+        self.assertGreaterEqual(rank('d'),FOCUSED_SCORE)
+
     def test_new_and_cross_post_addition_require_independent_evidence(self):
         axes = {'a':0,'b':0,'c':0,'d':1,'e':1,'f':1}
         axes.update({str(n):n for n in range(2,11)})

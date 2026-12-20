@@ -27,6 +27,21 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/play
     await approve.waitFor();
     await dialog.locator('[data-pane="group"]').waitFor();
     const original=await page.evaluate(()=>data.sets.length);
+    // The first group has two unavailable matches. Group 2 has another
+    // complete unassigned group in the same outfit.
+    await page.locator('#matchQueue .match-queue-row').nth(1).click();
+    const checkGroup=page.locator('#matchRelated').getByRole('button',{name:/^Check all \d+$/}).first();
+    await checkGroup.waitFor();
+    const count=Number((await checkGroup.textContent()).split(' ').pop());
+    const initial=await dialog.locator('.likely-suggestions input:checked').count();
+    await checkGroup.click();
+    await dialog.getByRole('button',{name:'Checked ('+(initial+count)+')',exact:true}).waitFor();
+    assert.equal(await page.evaluate(()=>data.sets.length),original);
+    await dialog.getByRole('button',{name:/^Approve /}).first().click();
+    await page.waitForFunction(n=>data.sets.length===n+1&&!busy,original);
+    assert(await page.evaluate(n=>data.sets.some(s=>s.members.length===n),initial+count));
+    await dialog.getByRole('button',{name:'Undo last review'}).click();
+    await page.waitForFunction(n=>data.sets.length===n&&!busy,original);
     await approve.click();
     await page.waitForFunction(n=>data.sets.length===n+1&&!busy,original);
     await dialog.getByRole('button',{name:'Undo last review'}).click();

@@ -2,11 +2,12 @@
 from collections import defaultdict
 from math import exp
 import numpy as np
+from bulk import clothing
 
 from likely_sets import identities, proposal_key
 from set_matching import WEIGHTS, evidence_vectors, post_ids
 
-RULE = 'shoot-neighbors-v2'
+RULE = 'shoot-neighbors-v3'
 SETTING_FLOOR = .4
 MAX_SHOOT = 80
 
@@ -135,6 +136,16 @@ def needs_review(members, positions, vectors):
     return bool((settings @ settings.T).min() < SETTING_FLOOR * WEIGHTS[2])
 
 
+def outfit_warning(members, vectors):
+    """A possible outfit switch needs manual checks, even in a single post."""
+    if len(members)<3:
+        return False
+    outfits = np.stack([vectors[i][:768] for i in members]) / np.sqrt(WEIGHTS[0])
+    # Don't use absent or ambiguous clothing to split a shoot.
+    dressed = outfits[[r['state']=='present' for r in clothing.classify(outfits)]]
+    return bool(len(dressed)>=3 and (dressed @ dressed.T).min()<.70)
+
+
 def suggestions(items, vectors, free, mixed, dismissed, index, families=None, reserved=None):
     valid = evidence_vectors({i: items[i] for i in free}, vectors)
     ids, sources, known = [], [], set()
@@ -170,8 +181,10 @@ def suggestions(items, vectors, free, mixed, dismissed, index, families=None, re
             positions = {i: index.positions[p][i]+1 for i,p in origins.items() if p}
             reason = ('Shared post and similar clothing or setting. Check for changes of shoot.'
                       if post else 'Visual match only. Some photos have no source post to check.')
+            conflict = outfit_warning(members, valid)
             rows.append(dict(key=key, members=members, posts=origins, positions=positions,
-                             check_individually=partial and needs_review(members, positions, valid),
+                             outfit_warning=conflict,
+                             check_individually=conflict or (partial and needs_review(members, positions, valid)),
                              target=None, alternatives=[], references=[], source_links=[],
                              reference_evidence={}, rule_version=RULE, run_reason=reason,
                              strength=round(float(score), 5)))

@@ -10,7 +10,7 @@ from suggested_shoots import MAX_SHOOT, neighborhoods
 
 PAIR = 'two-photo-post-v1'
 SCATTERED = 'scattered-post-v1'
-INDEPENDENT = 'separate-source-neighbors-v1'
+INDEPENDENT = 'separate-source-neighbors-v2'
 PAIR_RULES = (PAIR, SCATTERED, INDEPENDENT)
 
 
@@ -94,7 +94,11 @@ def separate_sources(items, valid, index, families, mixed, dismissed, used):
             row[best]=-np.inf
             nearest.append((best,score,score-float(row.max())))
     for n,(m,score,gap) in enumerate(nearest):
-        if n>=m or nearest[m][0]!=n or score<.90 or min(gap,nearest[m][2])<.025:
+        lead = min(gap,nearest[m][2])
+        # A pair isolated from every alternative can survive a moderate
+        # pose change. Keep these suggestions after stronger existing pairs.
+        if n>=m or nearest[m][0]!=n or not (
+                (score>=.90 and lead>=.025) or (score>=.85 and lead>=.065)):
             continue
         i,j=pair=[ids[n],ids[m]]
         # A shared post belongs to the sequence/receipt rules, even if incomplete.
@@ -111,7 +115,7 @@ def separate_sources(items, valid, index, families, mixed, dismissed, used):
                    check_individually=False,target=None,alternatives=[],references=[],source_links=[],
                    reference_evidence={},rule_version=INDEPENDENT,
                    run_reason='Closest visual match without a shared post. Check the outfit and setting.',
-                   neighbor_margin=round(min(gap,nearest[m][2]),6),strength=round(score,6))
+                   neighbor_margin=round(lead,6),strength=round(score,6))
 
 
 def find(items, vectors, index, families, mixed, dismissed, receipts, reserved, *, warnings_only=False):

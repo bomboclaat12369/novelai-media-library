@@ -15,7 +15,7 @@ import video_outfits
 import download_posts
 import library_discards
 import organizer_auto_sets
-from likely_shoots import appearance_scores, review_score, review_similarities
+from likely_shoots import FOCUSED_SCORE, FRAGMENT_SCORE, appearance_scores, review_score, review_similarities, source_anchors
 import organizer_finish_shoot
 import organizer_likely_sets
 import post_filmstrip
@@ -1034,11 +1034,13 @@ class Organizer:
             evidence=self.state().get('post_evidence',{})
             outfit=body.get('suggestion_mode')=='outfit'
             focus=review and not outfit
-            if focus and len(evidence_ids)>1:
+            group_review=focus and len(evidence_ids)>1
+            if group_review:
                 visual,strength=review_similarities(self.matrix,self.vector_ids,self.vector_by_id,evidence_ids)
+                index=self.finish_shoots.source.result()
+                anchors=source_anchors(index,self.catalog,evidence_ids)
             else:
                 visual=self.scores(evidence_ids,outfit=True) if outfit else self.scores(evidence_ids)
-                strength=visual
             selected=set(seeds)|set(evidence_ids);sources={s for i in evidence_ids for s in self.catalog[i]['sources'] if s in self.posts and not self.is_mixed(s,evidence)}
             with self.db() as db:
                 rejected={r[0] for r in db.execute('SELECT id FROM rejected WHERE scope=? AND context=?',(self.scope,context))}
@@ -1053,10 +1055,11 @@ class Organizer:
                 if ident in selected or ident in rejected or ident in self.discarded or ident in assigned or item.get('quarantine_only') or (held and self.hashes(ident)&held):continue
                 shared=set() if outfit else sources & item['sources'].keys();v=visual.get(ident,0)
                 if not shared and v<.60:continue
-                # Keep the original visual rank when a post is missing on either side.
-                if focus and sources and item['sources']:
+                if group_review:
+                    score=review_score(strength.get(ident),shared,ident,index,anchors)
+                elif focus and sources and item['sources']:
                     size=min((len(self.posts[s]['ids']) for s in shared),default=0)
-                    score=review_score(strength.get(ident,v),size)
+                    score=v+(.19 if 0<size<=16 else .055 if 0<size<=80 else .012 if size else 0.)
                 else:
                     source_score=sum(1/(max(1,len(self.posts[s]['ids']))**.5) for s in shared)
                     score=min(.35,.3*source_score)+v
@@ -1074,10 +1077,13 @@ class Organizer:
             counts={}
             if focus:
                 # Only a presentation boundary. The wider list remains accessible.
-                strong=sum(score>=.82 for score,_,_ in ranked)
+                cutoff=FOCUSED_SCORE if group_review else .82
+                strong=next((n for n,(score,_,_) in enumerate(ranked) if score<cutoff),len(ranked))
                 counts=dict(strong=strong,available_total=len(ranked))
+                if group_review and body.get('focused') and not body.get('offset'):
+                    counts['fragment_candidates']=[i for score,i,_ in ranked[:min(strong,30)] if score>=FRAGMENT_SCORE]
                 if body.get('focused'):
-                    ranked=ranked[:strong or 3]
+                    ranked=ranked[:strong]
             offset=min(max(0,int(body.get('offset',0))),max(0,(len(ranked)-1)//30*30));sets=[];labels={}
             for g in allsets.values():
                 members=set(g['members']);overlap=len(selected & members)

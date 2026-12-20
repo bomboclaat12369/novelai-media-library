@@ -502,6 +502,9 @@ async function openLikelyGroups(breadth='started',at,focusPost){
    const area=zones.size===2?'upper and lower garments':zones.has('upper')?'upper garments':'lower garments';
    const warning=el('p','Possible outfit change. The colors of the '+area+' differ across posts. Check each shoot before saving.');
    warning.setAttribute('role','note');suggestions.append(warning);
+  }else if(page.outfit_warning&&!discarding){
+   const warning=el('p','Possible outfit change. Check one outfit at a time. Photos with layers removed can stay together.');
+   warning.setAttribute('role','note');suggestions.append(warning);
   }else if(page.check_individually&&!discarding){
    body.append(el('p','Possible mixed shoots. The setting varies or the post has gaps. Check the photos that belong together.'));
   }else if(page.outfit_check?.available===false&&!discarding){
@@ -946,6 +949,10 @@ async function openLikelyGroups(breadth='started',at,focusPost){
    sendDiscard.disabled=!state.discards?.size;
   }
   sideControls=groupRelatedPanel({request:{job,scope,session,key:groupKey},state,updatePosts,current:()=>!closed&&comparison.isConnected,
+   checkFragment:discarding||state.splitting?null:photos=>{
+    for(const photo of photos)state.selected.add(photo.id);
+    updateSelection();
+   },
    tile:(photo,list)=>photoChoice(photo,list,photo.source_key,true),preview:(p,list)=>photoFigure(p,list,'',state.target,state.name),useSet:chooseTarget,openPost});
   invalidateSide=sideControls.dispose;
   likelyViewerActions={state,choose:id=>{
@@ -980,7 +987,7 @@ async function openLikelyGroups(breadth='started',at,focusPost){
   const wording=breadth==='started'?(mode==='outfit'?'These suggestions use clothing similarity across all sources. Post order and scene scores do not affect the ranking.':'These suggestions use clothing, scene details and shared posts across Library Sets and Workbench drafts.'):breadth==='partial'?'Suggestions come from a single post with photos already in the same Set. Each suggested photo has at least two visual matches in that Set.':cal.adapted?'Workbench tuned outfit and setting weights using confirmed Sets. On '+cal.held_out_sets+
    ' separate Sets, the first cross-post reference matched the shoot '+Math.round(100*cal.baseline)+'% before tuning and '+
    Math.round(100*cal.candidate)+'% after tuning, averaged per Set.':'Workbench is using the standard outfit and setting weights. It checks possible adjustments using confirmed Sets from different posts.';
-  const how=breadth==='shoots'?'Workbench looks for clusters of similar photos within each post. Photos with missing post information need strong visual matches. Check the group before saving it as a Set.':wording;
+  const how=breadth==='shoots'?'Photoshoot compares clothing, surroundings and the original upload order. A different outfit starts a new Set. Removed layers can stay together. If every photo in another group is a strong match, you can check them together before saving.':wording;
   explanation.append(el('p',how));if(page.source_reason)explanation.append(el('p',page.source_reason));suggestions.append(explanation);
   async function mergePost(){
    const serial=request, payload={session,key:groupKey,source_post:postPicker.value,ids:[...state.selected],

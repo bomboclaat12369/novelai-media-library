@@ -14,6 +14,24 @@ from suggested_shoots import needs_review, suggestions
 
 
 class ShootTests(unittest.TestCase):
+    def test_same_setting_outfit_change_requires_review_but_removed_layer_does_not(self):
+        from unittest.mock import patch
+        from suggested_shoots import outfit_warning
+        from test_auto_sets import descriptor
+        vectors={'a':descriptor(0),'b':descriptor(0),'c':descriptor(1,0,0)}
+        present={'state':'present'}
+        for state,expected in [('present',True),('limited',False),('uncertain',False)]:
+            with patch('suggested_shoots.clothing.classify',return_value=[present,present,{'state':state}]):
+                self.assertEqual(outfit_warning('abc',vectors),expected)
+
+    def test_only_complete_visible_groups_get_a_shortcut(self):
+        from organizer_likely_sets import related_fragments
+        current=dict(members=['a','b'])
+        rows=[current,dict(members=['c','d']),dict(members=['e','f'],check_individually=True),
+              dict(members=['g','h'],parent_group='prior'),dict(members=['j','k'])]
+        self.assertEqual(related_fragments(rows,current,list('abcdefghj')),[dict(number=2,ids=['c','d'])])
+        self.assertFalse(related_fragments(rows,current,['c','e','f']))
+
     def setUp(self):
         self.items = {}
         self.vectors = {}

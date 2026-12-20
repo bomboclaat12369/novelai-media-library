@@ -169,13 +169,29 @@ function paintRelatedResults(area,r,actions){
  if(actions.inline){area.append(additions,matches)}else{additions.id='additionArea';area.append(matches,additions)}
  if(actions.preview)return actions.preview();
  const heading=el('div',undefined,'row');
- const label=r.strong===0&&r.total?'Weaker matches':actions.focused&&r.strong?'Best matches':'Suggested additions';
+ const label=actions.focused&&r.available_total?'Best matches':'Suggested additions';
  heading.append(el('div',label+' · '+r.total+(actions.only?' · unassigned only':''),'section-title'));
- if(actions.expand&&r.available_total>(r.strong||3)){
+ if(actions.expand&&r.available_total>r.strong){
   heading.append(button(actions.focused?'Show all ('+r.available_total+')':'Show best',actions.expand,'small'));
  }
  additions.append(heading);
- const grid=el('div',undefined,'suggest-grid related-photo-grid');grid.append(...r.images.map(i=>actions.tile(i,r.images)));additions.append(grid);
+ function grid(photos){
+  const node=el('div',undefined,'suggest-grid related-photo-grid');
+  node.append(...photos.map(i=>actions.tile(i,photos)));additions.append(node);
+ }
+ const grouped=new Set();
+ if(actions.checkFragment)for(const fragment of r.fragments||[]){
+  const photos=r.images.filter(p=>fragment.ids.includes(p.id)&&!p.unavailable_reason&&!grouped.has(p.id));
+  if(photos.length!==fragment.ids.length)continue;
+  const row=el('div',undefined,'row');
+  row.append(el('strong','Group '+fragment.number),
+   button('Check all '+photos.length,()=>actions.checkFragment(photos),'small'));
+  additions.append(row);grid(photos);
+  for(const photo of photos)grouped.add(photo.id);
+ }
+ const remaining=r.images.filter(p=>!grouped.has(p.id));
+ if(grouped.size&&remaining.length)additions.append(el('div','Other matches','section-title'));
+ if(remaining.length)grid(remaining);
  if(r.total>30){
   const row=el('div',undefined,'row');
   for(const [label,delta] of [['Previous',-30],['Next',30]]){
@@ -183,7 +199,8 @@ function paintRelatedResults(area,r,actions){
   }
   additions.append(row);
  }
- if(!r.total)additions.append(el('p',actions.only?'No unassigned suggestions. Turn off '+(hideAssigned?'Hide photos already in Sets':'Unassigned only')+' to include Set members.':'No further suggestions with current source connections and saved visual analysis.','muted'));
+ if(!r.total&&r.available_total)additions.append(el('p','No strong matches. Show all to check weaker suggestions.','muted'));
+ else if(!r.total)additions.append(el('p',actions.only?'No unassigned suggestions. Turn off '+(hideAssigned?'Hide photos already in Sets':'Unassigned only')+' to include Set members.':'No further suggestions with current source connections and saved visual analysis.','muted'));
 }
 
 const matchLayout=el('style');
@@ -316,7 +333,7 @@ function groupRelatedPanel(context){
     if(!current(n))return;
     context.updatePosts(r.shoot_posts||[]);
     offset=r.offset||0;status.textContent='';
-    paintRelatedResults(list,r,{inline:true,only:only.checked,focused:params.focused,
+    paintRelatedResults(list,r,{inline:true,only:only.checked,focused:params.focused,checkFragment:context.checkFragment,
      expand:()=>{context.state.showAll=params.focused;list.scrollTop=0;schedule()},
      disableUse:g=>g.in_purgatory||g.id===context.state.target,
      tile:(item,items)=>context.tile(item,items),goPage:at=>{offset=at;schedule(true);list.scrollTop=0},

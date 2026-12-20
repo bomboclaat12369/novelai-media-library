@@ -1,9 +1,11 @@
 """Review suggestions from the original post sequence, including single-post shoots."""
+from bisect import bisect_left
 from collections import defaultdict
 from itertools import groupby
 
 import numpy as np
 import video_outfits
+from bulk import clothing
 
 from likely_sets import identities, proposal_key
 from organizer_finish_shoot import MAX_UPLOAD_HINT, explicit_duplicate, independent
@@ -18,7 +20,24 @@ def appearance_scores(matrix, references, outfit):
     return matrix @ references.T
 
 
-PHOTO_REVIEW_RULE = 'shoot-review-outer-scene-v1'
+PHOTO_REVIEW_RULE = 'shoot-review-outfit-series-v2'
+FOCUSED_SCORE = .80
+FRAGMENT_SCORE = .84
+
+
+def source_anchors(index, catalog, seeds):
+    anchors = {}
+    for ident in seeds:
+        for post in catalog[ident]['sources']:
+            if ident in index.positions.get(post, {}):
+                positions, series = anchors.setdefault(post, ([], set()))
+                positions.append(index.positions[post][ident])
+                upload = index.uploads.get((post, ident))
+                if upload:
+                    series.add(upload)
+    for positions, _ in anchors.values():
+        positions.sort()
+    return anchors
 
 
 def review_similarities(matrix, ids, vectors, seeds):
@@ -31,20 +50,64 @@ def review_similarities(matrix, ids, vectors, seeds):
     chosen = np.stack([refs[i] for i in np.union1d(sample(12), sample(48))])
     overall = matrix @ chosen.T
     peak = overall.max(axis=1)
-    support = np.partition(overall,-2,axis=1)[:,-2] if len(chosen)>1 else peak
-    # The outer frame helps distinguish similar poses in different settings.
-    # Compare each setting with its own outfit, never the best from two photos.
-    outer = (matrix[:,1536:] @ chosen[:,1536:].T) / WEIGHTS[2]
-    scene = (matrix[:,768:1536] @ chosen[:,768:1536].T) / WEIGHTS[1]
-    strength = (overall + .30*(outer-scene)).max(axis=1) - .25*(peak-support)
-    return dict(zip(ids,peak.tolist())),dict(zip(ids,strength.tolist()))
+    # Compare clothing and surroundings against the SAME view. A matching
+    # room from one reference cannot complete an outfit from another.
+    best = overall.argmax(axis=1)
+    at = (np.arange(len(ids)), best)
+    clothes = (matrix[:,:768] @ chosen[:,:768].T) / WEIGHTS[0]
+    garment = clothes[at]
+    outer = (matrix[:,1536:] @ chosen[:,1536:].T)[at] / WEIGHTS[2]
+    scene = (peak - WEIGHTS[0]*garment - WEIGHTS[2]*outer) / WEIGHTS[1]
+    # Discount views that look similar to much of this collection.
+    margin = 0.
+    if len(matrix) >= 20:
+        typical = np.partition(overall, -20, axis=0)[-20]
+        margin = np.clip(peak - typical[best], -.1, .12)
+    # Rounded logistic ranking weights from local saved Set comparisons.
+    # The whole scene overlaps both other channels. Subtract that shared
+    # signal and reward support from the group. Scores are not probabilities.
+    rank = (-18.93 + 17.08*garment - 7.69*scene + 11.03*outer
+            - 9.96*(peak-overall.mean(axis=1)) + 20.17*margin)
+    # Only compare clearly clothed views. A removed layer or missing view
+    # is not evidence for a different outfit. Reuse cached visual features.
+    scale = np.sqrt(WEIGHTS[0])
+    dressed = [r['state']=='present' for r in clothing.classify(chosen[:,:768]/scale)]
+    conflict = np.zeros(len(ids), dtype=bool)
+    if sum(dressed) >= 2:
+        check = np.flatnonzero((peak>=.60) & (clothes[:,dressed].max(axis=1)<.75))
+        if len(check):
+            states = clothing.classify(matrix[check,:768]/scale)
+            conflict[check] = [r['state']=='present' for r in states]
+    features = zip(rank.tolist(), garment.tolist(), outer.tolist(), conflict.tolist())
+    return dict(zip(ids,peak.tolist())),dict(zip(ids,features))
 
 
-def review_score(strength, post_size):
-    # A small shared post helps. A large compilation is very weak evidence.
-    if not post_size:
-        return strength
-    return strength + (.19 if post_size<=16 else .055 if post_size<=80 else .012)
+def review_score(features, shared, ident, index, anchors):
+    """Post order and upload identifiers are hints for human review only."""
+    if features is None:
+        return 0.
+    rank, garment, outer, conflict = features
+    if conflict or garment < .55 or outer < .40:
+        return min(.70, .82 + .04*rank)
+    bonus = 0.
+    for post in shared:
+        positions = index.positions.get(post, {})
+        if ident not in positions or not anchors.get(post):
+            continue
+        size = len(positions)
+        order, series = anchors[post]
+        pos = positions[ident]
+        at = bisect_left(order, pos)
+        distance = min(abs(pos-other) for other in order[max(0,at-1):at+1])
+        upload = index.uploads.get((post, ident))
+        source = 1.95 if size <= 16 else 1.01 if size <= 80 else 0.
+        source += 3.86 if distance <= 1 else 3.39 if distance <= 4 else 2.56 if distance <= 12 else 0.
+        if upload and series:
+            source += 3.14 if upload in series else -1.
+        bonus = max(bonus, source)
+    # A different outfit can occupy the same room and upload. Partial
+    # changes still get the benefit of nearby frames. Always keep Show all.
+    return .82 + .04*(rank + bonus)
 
 
 RULE = 'likely-shoot-completion-v3'

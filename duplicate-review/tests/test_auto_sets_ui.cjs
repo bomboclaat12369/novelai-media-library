@@ -36,6 +36,10 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/play
     await queue.first().click();
     await review.getByRole('heading',{name:'Shoot 001'}).waitFor();
     const candidate=page.locator('#matchRelated input[data-candidate]:enabled').first();
+    const expand=page.locator('#matchRelated').getByRole('button',{name:/^Show all \(/});
+    await page.locator('#matchRelated').getByText(/^No strong matches/).waitFor();
+    assert.equal(await candidate.count(),0);
+    await expand.click();
     await candidate.waitFor();
     assert(!await candidate.isChecked());
     await candidate.check();
@@ -48,6 +52,8 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/play
     await page.waitForFunction(()=>!busy&&data.sets.some(s=>s.name==='Shoot 001'&&s.members.length===7));
     await review.getByRole('button',{name:'Undo last review'}).click();
     await page.waitForFunction(()=>!busy&&data.sets.some(s=>s.name==='Shoot 001'&&s.members.length===6));
+    await candidate.or(expand).first().waitFor();
+    if(await expand.isVisible())await expand.click();
     await candidate.check();
     await review.getByRole('button',{name:'Keep + add 1 & next',exact:true}).click();
     await review.getByRole('heading',{name:'Shoot 002'}).waitFor();

@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "id": "workbench-set-first-2.0.149",
+  "id": "workbench-outfit-boundaries-2.0.150",
   "components": ["workbench"],
-  "workbench_notes": "Start Auto-match directly after duplicate review. Review new Sets first, keep the displayed matches and selected additions together, or return an untouched draft. Each action supports Undo. Photoshoot ranks related images using clothing and setting, with a broader list on demand. Photo pairs can surface strong matches across posts. Automatic assignment remains strict and Main selection stays manual.",
+  "workbench_notes": "Photoshoot ranks suggestions using outfit, setting and original upload order. Possible outfit changes in Suggested shoots need individual checks. Check a whole matching group together before saving or use Show all for weaker candidates. More isolated cross-post pairs are available for review. Strict automatic assignment and duplicate sensitivity are unchanged.",
   "publish": true
 }

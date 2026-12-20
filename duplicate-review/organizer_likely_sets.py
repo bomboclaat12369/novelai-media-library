@@ -262,6 +262,7 @@ def remainder(organizer, row, members, breadth, placed=()):
     return {'key': 'remaining:' + proposal_key(organizer.catalog, members, None),
             'parent_group': row.get('parent_group') or row['key'], 'members': members,
             'check_individually': bool(row.get('check_individually')),
+            'outfit_warning': bool(row.get('outfit_warning')),
             'posts': posts, 'positions': {i: row['positions'][i] for i in members if i in row['positions']},
             'matching_sources': sources, 'breadth': breadth, 'placed_sets': list(dict.fromkeys(placed or row.get('placed_sets', ()))),
             'target': None, 'alternatives': [], 'references': [], 'reference_evidence': {}, 'source_links': [],
@@ -406,6 +407,21 @@ def photo_memberships(organizer, groups, ids):
     return result
 
 
+def related_fragments(rows, current, candidates):
+    """Only offer a shortcut when the whole other group is visible and eligible."""
+    if len(candidates)<2:
+        return []
+    positions={i:n for n,i in enumerate(candidates)}
+    fragments=[]
+    for number,other in enumerate(rows,1):
+        members=other['members']
+        if (other is current or other.get('check_individually') or other.get('parent_group')
+                or other.get('target') or not 2<=len(members)<=12 or not set(members)<=positions.keys()):
+            continue
+        fragments.append(dict(number=number,ids=members))
+    return sorted(fragments,key=lambda g:min(positions[i] for i in g['ids']))
+
+
 def related_page(organizer, review, body, state):
     """Use the Posts ranker, keeping manual picks scoped to this review offer."""
     row = next((r for r in review.rows if r['key'] == body.get('key')), None)
@@ -451,6 +467,15 @@ def related_page(organizer, review, body, state):
             seen[ident].update(ranking_rule=PHOTO_REVIEW_RULE,focused=bool(body.get('focused')))
         if review.breadth == 'matched':
             seen[ident]['seed_hashes'] = seed_hashes
+    candidates=result.pop('fragment_candidates',[])
+    if (review.breadth=='shoots' and candidates and not destination and not row.get('check_individually')
+            and set(row['members'])==set(body.get('ids',()))):
+        eligible={p['id'] for p in result['images'] if not p['unavailable_reason']}
+        result['fragments']=related_fragments(review.rows,row,[i for i in candidates if i in eligible])
+        for fragment in result['fragments']:
+            sibling=review.rows[fragment['number']-1]
+            for ident in fragment['ids']:
+                seen[ident].update(suggested_group=sibling['key'],group_rule=sibling.get('rule_version'))
     return result
 
 
@@ -640,6 +665,7 @@ def page(organizer, review, body, state):
         answer['visual_only'] = all(hit.get('visual') for hit in row.get('seeded_hits', {}).values())
     if review.breadth == 'shoots':
         answer['check_individually'] = bool(row.get('check_individually'))
+        answer['outfit_warning'] = bool(row.get('outfit_warning'))
         answer['pair'] = row['rule_version'] in post_pairs.PAIR_RULES
     if review.breadth == 'closest' and not row.get('target') and len(row['members'])>=4:
         if 'outfit_check' in row:
@@ -736,7 +762,7 @@ def validate(organizer, action, body, state, db):
     completion.update(set(ids) - set(row['members']))
     if completion and eligible_additions(organizer, state, completion, groups) != completion:
         raise ValueError('A suggested photo is already queued or assigned. Refresh the group to check the available photos.')
-    if unposted_offers(organizer, row).intersection(ids):
+    if unposted_offers(organizer, row).intersection(ids) or (review.breadth=='shoots' and set(ids)-set(row['members'])):
         families = eligible_families(organizer, state, set(ids), groups)
         all_hashes = [sha for hashes in families.values() for sha in hashes]
         if len(families) != len(ids) or len(all_hashes) != len(set(all_hashes)):
