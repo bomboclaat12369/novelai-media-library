@@ -17,8 +17,10 @@ class Checkpoints:
         self.root=engine.state_dir/'checkpoints';self.root.mkdir(exist_ok=True)
         self.journal=engine.state_dir/'checkpoint-restore-pending.json'
 
-    def ready(self):
-        if self.engine.status['running'] or self.organizer.job['running'] or (self.bulk.current or {}).get('running'):
+    def ready(self,*,creating=False):
+        # The organizer lock holds vector writes between images throughout a snapshot.
+        analyzing=self.organizer.job['running'] and not (creating and self.organizer.background_analysis())
+        if self.engine.status['running'] or analyzing or (self.bulk.current or {}).get('running'):
             raise ValueError('Pause scans and analysis before creating or restoring a checkpoint.')
 
     def snapshot_databases(self,directory):
@@ -34,7 +36,7 @@ class Checkpoints:
 
     def create(self,body):
         with self.engine.lock,self.organizer.lock,self.bulk.lock:
-            self.ready();self.organizer.bind()
+            self.ready(creating=True);self.organizer.bind()
             companion=self.engine.library.request('/api/checkpoints/create',{'label':body.get('label','Complete project checkpoint'),'include_media':bool(body.get('include_media'))})
             ident=companion['id'];directory=self.root/ident;directory.mkdir(exist_ok=False)
             try:

@@ -622,7 +622,7 @@ def make_server(engine, port=0, token=None):
                 elif path == '/api/organizer/finish-shoot':
                     result=organizer_finish_shoot.load(organizer,body)
                 elif path == '/api/organizer/index':
-                    result=organizer.index(body.get('ids'),match_request=body if body.get('for_set_matching') else None)
+                    result=organizer.index(body.get('ids'),match_request=body if body.get('for_set_matching') else None,request=body)
                 elif path == '/api/organizer/clip-list':
                     result=video_review.listing(body)
                 elif path == '/api/organizer/clip-scan':
@@ -649,7 +649,7 @@ def make_server(engine, port=0, token=None):
                 elif path in ('/api/organizer/video-step','/api/organizer/video-frame'):
                     result=organizer.video_action(path.rsplit('-',1)[-1],body)
                 elif path == '/api/organizer/pause':
-                    organizer.cancel.set();result={'paused':True}
+                    result=organizer.pause_analysis(body)
                 elif path in ('/api/organizer/load_categories','/api/organizer/create_category'):
                     result=organizer.category_action(path.rsplit('/',1)[-1],body)
                 elif path.startswith('/api/organizer/'):

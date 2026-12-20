@@ -94,7 +94,7 @@ function paintRelatedResults(area,r,actions){
 const matchLayout=el('style');
 matchLayout.textContent=`
  #matchNavigation,#matchRelated,#matchWorkspace[hidden]{display:none}
- #workspace.matching>nav>:not(.tabs):not(#matchNavigation):not(.shoot-mobile-close),
+ #workspace.matching>nav>:not(.tabs):not(#matchNavigation):not(.shoot-mobile-close):not(.progressbox.analyzing),
  #workspace.matching>main>:not(#matchWorkspace),
  #workspace.matching>#relatedSidebar>:not(#sidebarResize):not(#matchRelated){display:none!important}
  #workspace.matching #matchNavigation{display:block}

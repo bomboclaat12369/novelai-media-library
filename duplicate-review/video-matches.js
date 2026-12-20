@@ -312,7 +312,7 @@ async function openVideoQueue(){
   if(referenceImage)images.set(referenceImage.id,referenceImage);
   const src=referenceImage?.sources.find(id=>data.posts.some(p=>p.id===id));
   if(src)await open('post',src,0,true,r.id);
-  const p=await api('index',{ids:[r.id]});data.progress=p;progress(p);schedulePoll();await related();
+  const p=await api('index',{job:data.job,scope:data.scope,ids:[r.id]});data.progress=p;progress(p);schedulePoll();await related();
   toast('Saved a matching frame. Saving a Set attaches the video.');
  }));
  manual.append(button('← Frame',()=>step(-1)),button('Frame →',()=>step(1)),compare,use);

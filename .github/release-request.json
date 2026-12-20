@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "id": "post-filmstrip-2.0.145",
+  "id": "background-analysis-2.0.146",
   "components": ["workbench"],
-  "workbench_notes": "In Auto-match Sets, use Post filmstrip to compare adjacent photos, split and join shoots, or leave out individual photos. Batch review saves several checked groups as draft Sets with one Undo. Suggested shoots can also offer visual matches without a post. Downloads shows pending duplicate checks. Confirmed imports now show a receipt before refreshing.",
+  "workbench_notes": "Switch collections while Analyze missing images runs. Browse photos and save Sets in another profile. The sidebar names the collection being analyzed and lets you pause it from any profile. One visual analysis runs at a time.",
   "publish": true
 }

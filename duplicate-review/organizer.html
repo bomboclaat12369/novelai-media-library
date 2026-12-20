@@ -69,8 +69,17 @@ try{navigation=JSON.parse(sessionStorage.getItem('organizer-back')||'[]');if(!Ar
 const api=organizerRequest;
 function el(tag,text,cls){const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e}function button(text,fn,cls='small'){const b=el('button',text,cls);b.onclick=fn;return b}function toast(s){$('notice').textContent=s;$('notice').classList.remove('hidden');clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('notice').classList.add('hidden'),7000)}
 function imageURL(id,size=1000,context){return '/api/organizer/image?'+new URLSearchParams({id,size,token:TOKEN,v:data?.image_revision||'',...context})}
-async function task(fn){if(busy)return;busy=true;controls();try{await fn()}catch(e){toast(e.message)}finally{busy=false;controls()}}
-function controls(){$('postSuggestionMode').disabled=busy;$('unassignedOnly').disabled=busy;$('collectionPicker').disabled=busy||!!data?.progress.running||!!data?.inventory_running;$('assignCollection').classList.toggle('hidden',!!data?.section_id||!data?.job);$('assignCollection').disabled=busy||!!data?.inventory_running||!!data?.progress.running;$('collectionFolders').disabled=busy||!data?.section_id||!!data?.progress.running||!!data?.inventory_running;$('refreshGirls').disabled=busy||!!data?.progress.running||!!data?.inventory_running;renderReference();membershipHint();evidenceControls();$('setInstagram').classList.toggle('hidden',currentKind!=='set'||!data?.sets.find(g=>g.id===currentId)?.instagram);$('editSetColors').classList.toggle('hidden',currentKind!=='set');$('editSetColors').disabled=busy||!view;$('draftSetColors').disabled=busy||!data;$('back').disabled=busy||!navigation.length;$('discardSelected').disabled=busy||!selection.size;$('unsortSelected').disabled=busy||!selection.size||currentKind!=='post';$('unsortRemaining').classList.toggle('hidden',currentKind!=='post');$('unsortRemaining').disabled=busy||!view||!data?.posts.find(p=>p.id===currentId)?.remaining;$('restoreUnsorted').classList.toggle('hidden',currentKind!=='unsorted');$('restoreUnsorted').disabled=busy||!selection.size;const group=data?.sets.find(g=>g.id===currentId),library=!!group?.library_id,pending=new Set(group?.auto_pending||[]);$('remove').classList.toggle('hidden',currentKind!=='set'||(library&&!pending.size));$('remove').disabled=busy||!selection.size||(library&&[...selection].some(i=>!pending.has(i)));for(const id of ['save','undo','reviewed','defer','selectAll','selectPage'])$(id).disabled=busy||!data;$('save').disabled||=!selection.size;$('undo').disabled||=!data?.state.undo;$('reviewed').disabled||=currentKind!=='post'||!view;$('defer').disabled||=currentKind!=='post'||!view;$('selectAll').disabled||=!view;$('selectPage').disabled||=!view;}
+let followingAnalysis=false,queuedCollection='';
+async function task(fn){
+ if(busy)return;
+ busy=true;controls();
+ try{await fn()}catch(e){toast(e.message)}
+ finally{
+  busy=false;controls();
+  if(queuedCollection){const id=queuedCollection;queuedCollection='';switchCollection(id)}
+ }
+}
+function controls(){$('postSuggestionMode').disabled=busy;$('unassignedOnly').disabled=busy;$('collectionPicker').disabled=(busy&&!followingAnalysis)||!!queuedCollection||!!data?.inventory_running||!!(data?.progress.running&&!data.progress.analysis_id);$('assignCollection').classList.toggle('hidden',!!data?.section_id||!data?.job);$('assignCollection').disabled=busy||!!data?.inventory_running||!!data?.progress.running;$('collectionFolders').disabled=busy||!data?.section_id||!!data?.progress.running||!!data?.inventory_running;$('refreshGirls').disabled=busy||!!data?.progress.running||!!data?.inventory_running;renderReference();membershipHint();evidenceControls();$('setInstagram').classList.toggle('hidden',currentKind!=='set'||!data?.sets.find(g=>g.id===currentId)?.instagram);$('editSetColors').classList.toggle('hidden',currentKind!=='set');$('editSetColors').disabled=busy||!view;$('draftSetColors').disabled=busy||!data;$('back').disabled=busy||!navigation.length;$('discardSelected').disabled=busy||!selection.size;$('unsortSelected').disabled=busy||!selection.size||currentKind!=='post';$('unsortRemaining').classList.toggle('hidden',currentKind!=='post');$('unsortRemaining').disabled=busy||!view||!data?.posts.find(p=>p.id===currentId)?.remaining;$('restoreUnsorted').classList.toggle('hidden',currentKind!=='unsorted');$('restoreUnsorted').disabled=busy||!selection.size;const group=data?.sets.find(g=>g.id===currentId),library=!!group?.library_id,pending=new Set(group?.auto_pending||[]);$('remove').classList.toggle('hidden',currentKind!=='set'||(library&&!pending.size));$('remove').disabled=busy||!selection.size||(library&&[...selection].some(i=>!pending.has(i)));for(const id of ['save','undo','reviewed','defer','selectAll','selectPage'])$(id).disabled=busy||!data;$('save').disabled||=!selection.size;$('undo').disabled||=!data?.state.undo;$('reviewed').disabled||=currentKind!=='post'||!view;$('defer').disabled||=currentKind!=='post'||!view;$('selectAll').disabled||=!view;$('selectPage').disabled||=!view;}
 function suggestionModeKey(){return 'workbench-suggestion-mode:'+(data.section_id||data.scope||data.job)}
 function suggestionMode(){return localStorage.getItem(suggestionModeKey())==='outfit'?'outfit':'photoshoot'}
 function setSuggestionMode(mode){
@@ -110,7 +119,28 @@ resizeHandle.ondblclick=resetSidebarWidth;
 resizeHandle.onkeydown=e=>{if(!['ArrowLeft','ArrowRight','Home'].includes(e.key))return;e.preventDefault();if(e.key==='Home')resetSidebarWidth();else applySidebarWidth($('relatedSidebar').getBoundingClientRect().width+(e.key==='ArrowLeft'?24:-24),true)};
 addEventListener('resize',()=>applySidebarWidth());applySidebarWidth();
 function duration(s){if(s==null)return 'Estimating…';if(s<60)return Math.ceil(s)+'s';if(s<3600)return Math.ceil(s/60)+'m';return Math.floor(s/3600)+'h '+Math.ceil(s%3600/60)+'m'}
-function progress(p){$('indexInfo').textContent=p.running?p.phase:data.indexed.toLocaleString()+' / '+data.images.toLocaleString()+' images have saved outfit/scene analysis';$('indexProgress').classList.toggle('hidden',!p.running);$('indexProgress').max=p.total||1;if(p.total)$('indexProgress').value=p.done||0;else $('indexProgress').removeAttribute('value');$('index').classList.toggle('hidden',!!p.running);$('pause').classList.toggle('hidden',!p.running);$('index').disabled=data.indexed>=data.images||!data.images;$('eta').textContent=p.running?`${p.total?(p.done||0)+' / '+p.total:(p.done||0)+' checked'} · ${duration(p.elapsed_seconds||0)} elapsed · ${p.eta_seconds==null?'Estimating remaining time…':'~'+duration(p.eta_seconds)+' remaining in this stage'}`:(p.issues?.length?p.issues.length+' images could not be analyzed. Open original files to check them.':'Saved across updates and restarts.');}
+const analysisBox=$('indexInfo').parentElement,analysisHome=analysisBox.nextElementSibling;
+function progress(p){
+ const running=!!p.running,visual=running&&!!p.analysis_id;
+ const elsewhere=p.owner_scope&&p.owner_scope!==data.scope;
+ if(visual!==analysisBox.classList.contains('analyzing')){
+  analysisBox.classList.toggle('analyzing',visual);
+  if(visual)document.querySelector('.workspace>nav .tabs').after(analysisBox);
+  else analysisHome.before(analysisBox);
+ }
+ analysisBox.querySelector('strong').textContent=visual?p.owner_name+' · Visual analysis':'Visual suggestions';
+ $('indexInfo').textContent=running?p.phase:data.indexed.toLocaleString()+' / '+data.images.toLocaleString()+' images have saved outfit/scene analysis';
+ const meter=$('indexProgress');
+ meter.classList.toggle('hidden',!running);
+ meter.setAttribute('aria-label',visual?'Visual analysis for '+p.owner_name:'Visual analysis');
+ meter.max=p.total||1;
+ if(p.total)meter.value=p.done||0;else meter.removeAttribute('value');
+ $('index').classList.toggle('hidden',running);
+ $('pause').classList.toggle('hidden',!running);
+ $('pause').textContent=visual&&elsewhere?'Pause '+p.owner_name:'Pause analysis';
+ $('index').disabled=data.indexed>=data.images||!data.images;
+ $('eta').textContent=running?`${p.total?(p.done||0)+' / '+p.total:(p.done||0)+' checked'} · ${duration(p.elapsed_seconds||0)} elapsed · ${p.eta_seconds==null?'Estimating remaining time…':'~'+duration(p.eta_seconds)+' remaining in this stage'}`:(!elsewhere&&p.issues?.length?p.issues.length+' images could not be analyzed. Open original files to check them.':'Saved across updates and restarts.');
+}
 async function refresh(initial=false){const navScroll=document.querySelector('.workspace>nav').scrollTop;const next=await api('state');if(data&&!initial&&(next.job!==data.job||next.scope!==data.scope))throw Error('The active collection changed. Reopen this Workbench collection to continue.');if(data&&!initial&&next.state.revision<data.state.revision)return;data=next;$('postSuggestionMode').value=suggestionMode();syncBatchSources();renderCollections();if(initial){$('setName').value=data.state.new_name||'';suggestionReference=data.state.suggestion_reference||'';referenceImage=data.reference_image;if(referenceImage)images.set(referenceImage.id,referenceImage);draftColors=data.state.new_colors||[];draftCategories=data.state.new_categories||[];draftFavorite=!!data.state.new_favorite;selection=new Set(data.state.selection||[]);if(data.state.view){currentKind=data.state.view.kind;currentId=data.state.view.id;offset=data.state.view.offset||0;$('order').value=data.state.view.order||'similar'}}$('totals').textContent=data.images.toLocaleString()+' images · '+data.posts.length.toLocaleString()+' posts · '+data.unresolved+' unresolved';renderList();renderSets(initial?data.state.target:undefined);renderCounts();progress(data.progress);controls();schedulePoll();if(!initial)document.querySelector('.workspace>nav').scrollTop=navScroll;}
 function renderSets(target){const prior=target??$('target').value;$('target').replaceChildren(new Option('New set…',''));data.sets.slice().sort((a,b)=>a.name.localeCompare(b.name)).forEach(g=>$('target').append(new Option((g.favorite?'★ ':'')+g.name+' ('+g.count+')'+(g.instagram?' · Instagram':'')+(g.library_id?' · library':''),g.id)));if(prior&&!data.sets.some(g=>g.id===prior))$('target').append(new Option('Destination unavailable · choose a Set',prior));$('target').value=prior;targetChanged(false)}
 function syncBatchSources(){
@@ -259,11 +289,71 @@ async function previewSet(id,page=0){sidebarSet=id;sidebarOffset=page;const seri
 async function disposition(action,ids,remaining=false){if(action==='discard'&&!confirm('Discard '+ids.length+' image(s) everywhere in this organizer? They will be hidden from posts, sets and suggestions. Originals stay saved and can be restored from Discarded.'))return;await mutate(action,{ids,post:currentId,remaining,batch:currentKind==='post'?batchNumber():0,include_existing:$('sourceFilter').value.startsWith('mixed:')});if(view)await open(currentKind,currentId,offset,false);await related();toast(action==='discard'?'Discarded everywhere in the organizer. Undo or Discarded can restore.':action==='unsort'?'Moved to Unsorted. Original post connections are preserved.':'Images restored. Undo is available.')}
 $('discardSelected').onclick=()=>task(()=>disposition('discard',[...selection]));$('unsortSelected').onclick=()=>task(()=>disposition('unsort',[...selection]));$('unsortRemaining').onclick=()=>task(()=>disposition('unsort',[],true));$('restoreUnsorted').onclick=()=>task(()=>disposition('restore_unsorted',[...selection]));$('unsorted').onclick=()=>task(()=>open('unsorted','unsorted'));$('discarded').onclick=()=>task(()=>open('discarded','discarded'));
 $('viewerDiscard').onclick=()=>task(async()=>{const i=images.get(viewerIds[viewerAt]);if(!i)return;closeViewer();await disposition(i.discarded?'restore_discard':'discard',[i.id])});
-$('index').onclick=()=>$('details').showModal();$('closeDetails').onclick=()=>$('details').close();$('startIndex').onclick=()=>task(async()=>{$('details').close();await api('index',{});await refresh()});$('pause').onclick=()=>task(async()=>{await api('pause',{});toast('Pausing after the current image. Completed analysis stays saved.')});
-function schedulePoll(){clearTimeout(pollTimer);if(data?.progress.running&&!document.hidden)pollTimer=setTimeout(async()=>{try{const p=await api('progress');data.progress=p;progress(p);if(!p.running){await refresh();if(view)await open(currentKind,currentId,offset);await related()}else schedulePoll()}catch(e){toast(e.message)}},1200)}document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!busy&&!pendingSetSave&&!selectionDialog.open)refresh().catch(e=>toast(e.message))});
+$('index').onclick=()=>$('details').showModal();$('closeDetails').onclick=()=>$('details').close();
+$('startIndex').onclick=()=>task(async()=>{$('details').close();await api('index',{job:data.job,scope:data.scope});await refresh()});
+$('pause').onclick=async()=>{
+ if(!data.progress.running)return;
+ try{await api('pause',{analysis_id:data.progress.analysis_id});toast('Pausing after the current image. Completed analysis stays saved.')}
+ catch(e){toast(e.message)}
+};
+async function followAnalysis(p,active,report){
+ if(!p.running)return p;
+ followingAnalysis=true;clearTimeout(pollTimer);
+ try{
+  while(p.running&&active()){
+   data.progress=p;progress(p);controls();report(p);
+   await new Promise(resolve=>setTimeout(resolve,850));
+   if(!active())break;
+   const next=await api('progress');
+   if(next.analysis_id!==p.analysis_id)throw Error('Analysis changed. Reopen Auto-match Sets.');
+   p=next;
+  }
+  return p;
+ }finally{
+  followingAnalysis=false;data.progress=p;progress(p);controls();schedulePoll();
+ }
+}
+function schedulePoll(){
+ clearTimeout(pollTimer);
+ if(!data?.progress.running||document.hidden||followingAnalysis)return;
+ const watched=data.progress.analysis_id,job=data.job;
+ const current=()=>!followingAnalysis&&data.job===job&&data.progress.running&&data.progress.analysis_id===watched;
+ pollTimer=setTimeout(async()=>{
+  try{
+   const p=await api('progress');
+   if(!current())return;
+   if(busy&&!p.running){schedulePoll();return}
+   data.progress=p;progress(p);
+   if(p.running){schedulePoll();return}
+   controls();
+   if(p.owner_scope&&p.owner_scope!==data.scope){
+    toast(p.owner_name+' · '+p.phase);
+    return;
+   }
+   await refresh();if(view)await open(currentKind,currentId,offset);await related();
+  }catch(e){toast(e.message);if(current())schedulePoll()}
+ },1200);
+}
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!busy&&!pendingSetSave&&!selectionDialog.open)refresh().catch(e=>toast(e.message))});
 $('export').onclick=()=>task(async()=>{await saveDraft();const d=await api('export'),a=el('a'),url=URL.createObjectURL(new Blob([JSON.stringify(d,null,2)],{type:'application/json'}));a.href=url;a.download='folder-organizer-'+data.job+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)});
 function renderCollections(){const picker=$('collectionPicker');picker.replaceChildren(...(data.collections||[]).map(c=>{const option=new Option(c.name,c.id);option.title=c.roots.join('\n');return option}));picker.value=data.section_id||data.job||'';picker.title=(data.collections||[]).find(c=>c.id===(data.section_id||data.job))?.roots.join('\n')||'Choose a saved organizer collection';}
-$('collectionPicker').onchange=()=>{const id=$('collectionPicker').value;task(async()=>{try{clearTimeout(relatedTimer);clearTimeout(pollTimer);++loadSerial;++relatedSerial;++sidebarSerial;await saveDraft();await saveSession();sessionReady=false;await api('switch',{job:data.job,id});sessionStorage.removeItem('organizer-back');location.reload()}catch(e){sessionReady=true;renderCollections();throw e}})};
+$('collectionPicker').onchange=()=>{
+ const id=$('collectionPicker').value;
+ if(followingAnalysis){
+  queuedCollection=id;matchWorkspace.leave();controls();return;
+ }
+ switchCollection(id);
+};
+function switchCollection(id){
+ task(async()=>{
+  try{
+   clearTimeout(relatedTimer);clearTimeout(pollTimer);++loadSerial;++relatedSerial;++sidebarSerial;
+   await saveDraft();await saveSession();sessionReady=false;
+   await api('switch',{job:data.job,id});
+   sessionStorage.removeItem('organizer-back');location.reload();
+  }catch(e){sessionReady=true;renderCollections();schedulePoll();throw e}
+ });
+}
 
 $('assignCollection').onclick=()=>{$('assignGirl').replaceChildren(...data.collections.filter(c=>c.character_id).map(c=>new Option(c.name,c.id)));$('assignDialog').showModal()};
 $('closeAssignment').onclick=()=>$('assignDialog').close();

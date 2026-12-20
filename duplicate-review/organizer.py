@@ -127,7 +127,7 @@ class Organizer:
         signature=tuple(sorted((mid,r['sha'],r['path'],r['stamp']) for mid,r in library_relinks.items()))
         key=(*base,self.intake_revision,signature)
         if self.bound==key:return
-        if self.job['running']:return
+        if self.job['running'] and not self.job.get('analysis_id'):return
         if self.match_preparation:
             self.match_preparation.cancel.set()
             self.match_preparation=None
@@ -335,10 +335,7 @@ class Organizer:
 
     def switch_collection(self,body):
         with self.engine.lock,self.lock,self.bulk.lock:
-            if self.engine.status['running'] or self.job['running'] or (self.bulk.current or {}).get('running'):
-                raise ValueError('Finish or pause the current scan or analysis before switching collections.')
-            if body.get('job')!=(self.bulk.current or {}).get('id'):
-                raise ValueError('Collection changed in another window. Reload before switching.')
+            self.check_collection_idle(body,switching=True)
             ident=str(body.get('id',''))
             if ident not in {c['id'] for c in self.bulk.collections()}:
                 raise ValueError('Choose an available saved collection.')
@@ -349,7 +346,8 @@ class Organizer:
         if ident.startswith('girl:'):self.bulk.sections.activate(ident,validate)
         else:self.bulk.activate(ident,validate)
         self.bound=None
-        self.job={'running':False,'phase':'Saved inventory ready','done':0,'total':0,'eta_seconds':None}
+        if not self.job['running']:
+            self.job={'running':False,'phase':'Saved inventory ready','done':0,'total':0,'eta_seconds':None}
 
     def open_source_post(self,body):
         with self.engine.lock,self.lock,self.bulk.lock:
@@ -399,8 +397,13 @@ class Organizer:
                 if rows:self.bulk.sections.activate(rows[0]['id']);self.bound=None
             return result
 
-    def check_collection_idle(self,body):
-        if self.engine.status['running'] or self.job['running'] or (self.bulk.current or {}).get('running'):
+    def background_analysis(self):
+        return bool(self.job['running'] and self.job.get('analysis_id') and self.job['owner_scope']!=self.scope)
+
+    def check_collection_idle(self,body,*,switching=False):
+        blocked=self.job['running'] and not self.background_analysis()
+        if switching and self.job.get('analysis_id'):blocked=False
+        if self.engine.status['running'] or blocked or (self.bulk.current or {}).get('running'):
             raise ValueError('Finish or pause the current scan or analysis first.')
         if body.get('job')!=(self.bulk.current or {}).get('id'):
             raise ValueError('Collection changed in another window. Reload before continuing.')
@@ -1824,9 +1827,20 @@ class Organizer:
             if body.get('job')!=self.bound[0]:raise ValueError('Collection changed. Reopen match review.')
             return organizer_auto_sets.review_page(self,body)
 
-    def index(self,only=None,match_request=None):
+    def pause_analysis(self,body):
+        with self.lock:
+            if body.get('analysis_id')!=self.job.get('analysis_id'):
+                raise ValueError('Analysis changed. Refresh before pausing.')
+            self.cancel.set()
+            return {'paused':True}
+
+    def index(self,only=None,match_request=None,*,request=None):
         with self.lock,self.bulk.lock:
             self.bind()
+            if request and not match_request and 'job' in request:
+                self.check_selection_scope(request['job'],request.get('scope'))
+            if self.job['running'] and self.job.get('analysis_id'):
+                raise ValueError('Visual analysis is running for '+self.job['owner_name']+'. Pause it or wait for it to finish.')
             if match_request is not None:
                 self.check_collection_idle(match_request)
                 if match_request.get('revision')!=self.state().get('revision',0):
@@ -1837,10 +1851,20 @@ class Organizer:
             if only is not None:
                 requested=set(self.valid_ids(only));todo=[r for r in todo if r['id'] in requested]
             if not todo:return dict(self.job)|{'phase':'All saved images already indexed','remaining':0}
-            self.cancel.clear();self.job={'running':True,'phase':'Preparing visual matching','done':0,'total':len(todo),'eta_seconds':None,'elapsed_seconds':0,'reused':len(self.vector_by_id),'issues':[]}
-            self.thread=threading.Thread(target=self.run_index,args=(todo,),daemon=True);self.thread.start();return dict(self.job)
+            # Save every worker input before releasing the lock. The open catalog can change.
+            current=self.bulk.current
+            ident=current.get('section_id') or current['id']
+            name=next((c['name'] for c in self.bulk.collections() if c['id']==ident),'Saved collection')
+            root=Path(current.get('model_root') or self.engine.state_dir/'bulk-models')
+            self.cancel.clear()
+            self.job=dict(running=True,phase='Preparing visual matching',done=0,total=len(todo),eta_seconds=None,
+                          elapsed_seconds=0,reused=len(self.vector_by_id),issues=[],analysis_id=uuid.uuid4().hex,
+                          owner_scope=self.scope,owner_name=name)
+            self.thread=threading.Thread(target=self.run_index,args=(todo,root,self.recipe),daemon=True)
+            self.thread.start()
+            return dict(self.job)
 
-    def run_index(self,todo):
+    def run_index(self,todo,root,recipe):
         owner=self;base=self.model();started=time.monotonic()
         class Encoder(base):
             stage_started=time.monotonic()
@@ -1855,8 +1879,8 @@ class Organizer:
                     owner.job.update(elapsed_seconds=round(elapsed),eta_seconds=round(elapsed/done*max(0,total-done)) if done and total else None)
             def _check_cancel(self,ident):
                 if owner.cancel.is_set():raise InterruptedError('Paused. Completed visual analysis is saved.')
-        encoder=Encoder(SimpleNamespace(root=Path((self.bulk.current or {}).get('model_root') or self.engine.state_dir/'bulk-models'),_hash_file=sha256))
         try:
+            encoder=Encoder(SimpleNamespace(root=root,_hash_file=sha256))
             encoder._prepare('organizer');encoder._prepare_scene('organizer');started=time.monotonic()
             with self.lock:self.job.update(phase='Analyzing missing images',done=0,total=len(todo),elapsed_seconds=0,eta_seconds=None)
             for at,item in enumerate(todo):
@@ -1868,7 +1892,7 @@ class Organizer:
                     value=np.concatenate((encoder._encode(search_path),encoder._encode_scene(search_path).reshape(-1))).astype(np.float32)
                     if value.size!=2304 or not np.isfinite(value).all():raise ValueError('Invalid visual analysis')
                     if stat_key(path)!=item['stamp'] and not self.engine.recovered_original(item):raise ValueError('File changed during analysis.')
-                    with self.bulk.db() as db:db.execute('INSERT OR REPLACE INTO vectors VALUES (?,?,?)',(item.get('analysis_sha',item['sha']),self.recipe,value.tobytes()))
+                    with self.lock,self.bulk.db() as db:db.execute('INSERT OR REPLACE INTO vectors VALUES (?,?,?)',(item.get('analysis_sha',item['sha']),recipe,value.tobytes()))
                 except InterruptedError:raise
                 except Exception as e:
                     with self.lock:self.job['issues'].append({'path':item['path'],'message':str(e)})
@@ -1878,7 +1902,9 @@ class Organizer:
         except Exception as e:
             with self.lock:self.job.update(phase=str(e),eta_seconds=None)
         finally:
-            with self.lock:self.load_vectors();self.job['running']=False
+            with self.lock:
+                self.job['running']=False
+                if self.scope==self.job['owner_scope']:self.load_vectors()
 
     def readable_source(self, item):
         path = Path(item['path'])
@@ -1991,7 +2017,7 @@ class Organizer:
         with self.lock,self.bulk.lock:
             self.bind()
             if body.get('job')!=self.bound[0]:raise ValueError('Collection changed. Preview again.')
-            if self.job['running'] or self.engine.status['running'] or (self.bulk.current or {}).get('running'):
+            if (self.job['running'] and not self.background_analysis()) or self.engine.status['running'] or (self.bulk.current or {}).get('running'):
                 raise ValueError('Pause analysis before applying drafts.')
             if action=='preview':
                 self.transfer_plan={}

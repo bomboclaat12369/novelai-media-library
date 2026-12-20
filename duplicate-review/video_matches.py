@@ -406,6 +406,8 @@ def start(org, body, helpers):
     with org.lock, org.bulk.lock:
         org.bind()
         org.check_collection_idle(body)
+        if org.job['running']:
+            raise ValueError('Pause visual analysis before starting video matching.')
         if body.get('scope') != org.scope:
             raise ValueError('Reopen videos for the current collection.')
         requested = body.get('ids')

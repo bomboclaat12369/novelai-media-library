@@ -274,7 +274,23 @@ with tempfile.TemporaryDirectory() as temp:
             if route=='/api/tracking/status':return {'instance':'disposable'}
             raise ValueError('Offline test library.')
         engine.library.request=stub_library
+    if '--background-analysis' in sys.argv:
+        import numpy as np
+        def offline(*args,**kwargs):raise ValueError('Offline test library.')
+        engine.library.request=offline
+        with bulk.db() as db:db.execute('DELETE FROM vectors')
     server=make_server(engine)
+    if '--background-analysis' in sys.argv:
+        class ControlledEncoder:
+            def __init__(self,store):pass
+            def _prepare(self,ident):pass
+            def _prepare_scene(self,ident):pass
+            def _encode(self,path):
+                server.organizer.cancel.wait(45)
+                return np.ones(768,np.float32)
+            def _encode_scene(self,path):return np.ones((2,768),np.float32)
+        server.organizer.model()
+        server.organizer.encoder_type=ControlledEncoder
     print(json.dumps({'url':f'http://127.0.0.1:{server.server_port}/organizer','ids':ids,**info}),flush=True)
     if any(flag in sys.argv for flag in ('--source-post','--selection-review','--download-preview')):
         import threading

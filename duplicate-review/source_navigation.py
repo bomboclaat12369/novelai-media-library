@@ -99,7 +99,7 @@ def locate(organizer, body):
     if collection not in (organizer.collection_id, current.get('collection_id')):
         target = saved_destination(organizer.bulk, collection, post, photo)
         if target != current.get('id'):
-            organizer.check_collection_idle(body)
+            organizer.check_collection_idle(body,switching=True)
             organizer.activate_collection(target, lambda job: validate_snapshot(organizer, job, post, photo))
             organizer.bind()
     members = organizer.post_ids(post) if post in organizer.posts else []

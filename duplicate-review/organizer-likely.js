@@ -334,12 +334,10 @@ async function openLikelyGroups(breadth='started',at,focusPost){
  }
  async function analyze(){
   try{
-   let progress=await api('index',{job,revision:data.state.revision,for_set_matching:true});
-   while(progress.running&&!closed){
-    status.textContent=progress.phase+' · '+progress.done+' / '+progress.total;
-    await new Promise(resolve=>setTimeout(resolve,750));
-    if(!closed)progress=await api('progress');
-   }
+   const started=await api('index',{job,revision:data.state.revision,for_set_matching:true});
+   const progress=await followAnalysis(started,()=>!closed,p=>{
+    status.textContent=p.phase+' · '+p.done+' / '+p.total;
+   });
    if(closed)return;
    if(progress.phase!=='Visual analysis saved'&&!progress.phase.startsWith('All saved images already indexed')){
     throw Error(progress.phase);

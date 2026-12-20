@@ -355,13 +355,10 @@ async function openAutoSets(start='started',focusPost){
   try{
    await saveDraft();
    if(analyze){
-    let progress=await api('index',{job:sourceJob,revision,for_set_matching:true});
-    while(progress.running&&matchWorkspace.active&&!closed){
-     stage(progress);status.textContent=progress.phase+(progress.total?' · '+(progress.done||0)+' / '+progress.total:'…');
-     await new Promise(resolve=>setTimeout(resolve,1000));
-     if(!matchWorkspace.active||closed)return;
-     progress=await api('progress');
-    }
+    const started=await api('index',{job:sourceJob,revision,for_set_matching:true});
+    const progress=await followAnalysis(started,()=>matchWorkspace.active&&!closed,p=>{
+     stage(p);status.textContent=p.phase+(p.total?' · '+(p.done||0)+' / '+p.total:'…');
+    });
     if(!matchWorkspace.active||closed)return;
     if(progress.phase!=='Visual analysis saved'&&!progress.phase.startsWith('All saved images already indexed')){
      throw Error(progress.phase+' Reopen Auto-match Sets to use the finished analysis.');
