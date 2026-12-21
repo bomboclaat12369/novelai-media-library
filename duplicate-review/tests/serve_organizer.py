@@ -14,6 +14,9 @@ with tempfile.TemporaryDirectory() as temp:
     engine.library.request=offline
     if '--unsourced' not in sys.argv:
         add_instagram(bulk,ids)
+    if '--reference-dates' in sys.argv:
+        from test_reference_dates import dates_fixture
+        dates_fixture(org,bulk,ids)
     selection_info={}
     if '--partial-outfit' in sys.argv:
         from test_suggested_shoots import partial_outfit

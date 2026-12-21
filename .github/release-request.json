@@ -1,10 +1,9 @@
 {
   "schema": 1,
-  "id": "photo-filename-estimates-2.7.105",
+  "id": "workbench-reference-dates-2.0.161",
   "components": [
-    "runtime",
     "workbench"
   ],
-  "workbench_notes": "Includes the companion update for estimated dates on indexed Instagram and X download filenames. Estimates are labeled separately from recorded dates.",
+  "workbench_notes": "Open Reference dates to browse the whole photo inventory oldest first, including discarded photos. Jump to a month, enlarge nearby photos and preview a cutoff without changing the collection.",
   "publish": true
 }

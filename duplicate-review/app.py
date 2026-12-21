@@ -180,7 +180,7 @@ def make_server(engine, port=0, token=None):
     organizer_html = organizer_html.replace('__ORGANIZER_WORKFLOW__',(Path(__file__).parent/'missing-files.js').read_text(encoding='utf-8')+'\n'+(Path(__file__).parent/'organizer-match-workspace.js').read_text(encoding='utf-8')+'\n'+(Path(__file__).parent/'video-matches.js').read_text(encoding='utf-8')+'\n'+(Path(__file__).parent/'organizer-workflow.js').read_text(encoding='utf-8')+'\n'+(Path(__file__).parent/'organizer-search.js').read_text(encoding='utf-8'))
     review_scripts = ('organizer-session.js', 'organizer-commit.js', 'organizer-selection.js', 'archive-post-review.js','download-video-review.js','organizer-downloads.js',
                       'organizer-match-review.js', 'organizer-filmstrip.js', 'organizer-likely.js', 'organizer-splits.js',
-                      'organizer-set-decisions.js', 'organizer-finish-shoot.js',
+                      'organizer-set-decisions.js', 'reference-dates.js', 'organizer-finish-shoot.js',
                       'organizer-photo-actions.js', 'organizer-videos.js')
     review_js = '\n'.join((Path(__file__).parent/name).read_text(encoding='utf-8') for name in review_scripts)
     # A gallery request from either entry point belongs to the collection shown in its tab.
@@ -553,6 +553,9 @@ def make_server(engine, port=0, token=None):
                     return self.send(200, downloads.start(current['id'], roots, collection, body.get('url'), body.get('archives', []),
                                                           whole_thread=path.endswith('-thread'), no_archive=body.get('no_archive'),
                                                           catalog=current.get('source_catalog')))
+                if path == '/api/organizer/reference-dates':
+                    from reference_dates import inventory
+                    return self.send(200,inventory(organizer,body))
                 if path == '/api/organizer/selection-images':
                     return self.send(200,organizer.selection_images(body))
                 if path == '/api/organizer/download-version':

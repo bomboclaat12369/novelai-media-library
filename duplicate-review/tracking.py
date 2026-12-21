@@ -4,8 +4,11 @@ from pathlib import Path,PureWindowsPath
 import copy,hashlib,json,runpy
 
 @lru_cache(maxsize=1)
+def runtime():
+    return runpy.run_path(str(Path(__file__).resolve().parents[1]/'runtime-src'/'companion-runtime.pyw'))
+
 def journal():
-    return runpy.run_path(str(Path(__file__).resolve().parents[1]/'runtime-src'/'companion-runtime.pyw'))['TrackingJournal']
+    return runtime()['TrackingJournal']
 
 def configure(db):
     journal().configure(db)

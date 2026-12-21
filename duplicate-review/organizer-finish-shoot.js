@@ -368,7 +368,7 @@ const openFinishShoot=(()=>{
   originalParents.clear();workbenchTools.open=false;
   if(!phone.matches)toggleBrowse(false);
   const keep=new Set(['collectionPicker','collectionLabel','profileSearch','totals','browseVideos','applyDrafts']);
-  if(!phone.matches)for(const id of ['openDownloads','undo','manualFind','programUpdate'])keep.add(id);
+  if(!phone.matches)for(const id of ['openDownloads','undo','manualFind','referenceDates','programUpdate'])keep.add(id);
   if(!narrowHeader.matches)for(const id of ['collectionFolders','assignCollection'])keep.add(id);
   for(const node of [...row.children]){
    if(node===workbenchTools||keep.has(node.id))continue;
