@@ -3637,6 +3637,14 @@ def photo_filename(name,known):
         if key.isdecimal() and len(key)==19 and int(key)>=2200000000000000000 and name.startswith(key+'_'):
             stamp=photo_day(datetime.fromtimestamp(((int(key)>>23)+1314220021721)/1000,timezone.utc).date().isoformat())
             if stamp:return stamp,'Possible Instagram ID',True
+        # Require a platform-shaped ID plus an export index. A random basename is insufficient.
+        if re.fullmatch(r'[BCD][A-Za-z0-9_-]{10}_\d{1,3}\.\w+',name):
+            stamp=inferred_post_day('instagram',key)
+            if stamp:return stamp,'Possible Instagram ID',True
+    x=re.fullmatch(r'([12][0-9]{18})_\d{1,3}_[A-Za-z0-9_-]{15}\.(?:jpe?g|webp|png|avif)',name,re.I)
+    if x:
+        stamp=inferred_post_day('x',x[1])
+        if stamp:return stamp,'Possible X ID',True
     dates={photo_day('-'.join(parts)) for parts in re.findall(
         r'(?<!\d)(20[012]\d)[-_.]?(0[1-9]|1[0-2])[-_.]?([0-3]\d)(?!\d)',name)}
     dates.discard(None)

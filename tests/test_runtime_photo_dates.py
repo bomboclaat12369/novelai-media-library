@@ -60,5 +60,11 @@ class PhotoDateTests(unittest.TestCase):
         self.assertTrue(runtime['photo_origin'](dict(kind='x',post_id='1500000000000000000'))[2])
         for label in ('2024-02-31 - Post 42','2024-02-01 - Post 45','2100-10-04 - Post 42'):
             self.assertIsNone(runtime['photo_origin'](dict(kind='forum',post_id='42',label=label)))
-        for name in ('img0001.jpg','20231001-20241001.png','20220230.jpg'):
+        for name,source in (('C0000000000_1.jpg','Possible Instagram ID'),
+                            ('1500000000000000000_2_abcdefghijklmn0.png','Possible X ID')):
+            inferred = runtime['photo_filename'](name,{})
+            self.assertEqual(inferred[1:], (source,True))
+            graph.record(dict(sha=h, original_name=name))
+            self.assertEqual(graph.decisions([h],{})[h]['display']['day'], '2025-04-11')
+        for name in ('C0000000000.jpg','1500000000000000000.jpg','img0001.jpg','20231001-20241001.png','20220230.jpg'):
             self.assertIsNone(runtime['photo_filename'](name,{}))

@@ -1,11 +1,10 @@
 {
   "schema": 1,
-  "id": "library-photo-dates-2.9.77",
+  "id": "photo-filename-estimates-2.7.105",
   "components": [
-    "standalone",
     "runtime",
     "workbench"
   ],
-  "workbench_notes": "Includes the companion update for local photo date search and sorting in Media Library. Workbench decisions and files are unchanged.",
+  "workbench_notes": "Includes the companion update for estimated dates on indexed Instagram and X download filenames. Estimates are labeled separately from recorded dates.",
   "publish": true
 }
