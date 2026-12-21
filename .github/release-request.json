@@ -1,7 +1,11 @@
 {
   "schema": 1,
-  "id": "workbench-set-completion-2.0.158",
-  "components": ["workbench"],
-  "workbench_notes": "In Suggested shoots, review several related groups together without losing your checks. Extra comparisons use support from both groups and require individual photo selection. Draft and approval rules are unchanged.",
+  "id": "library-photo-dates-2.9.77",
+  "components": [
+    "standalone",
+    "runtime",
+    "workbench"
+  ],
+  "workbench_notes": "Includes the companion update for local photo date search and sorting in Media Library. Workbench decisions and files are unchanged.",
   "publish": true
 }

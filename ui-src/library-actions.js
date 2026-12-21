@@ -69,13 +69,15 @@
   button(tools,'naiSearchHelp','Search help',()=>{
     const body=info('Search photos');
     add(body,'p','Search within the current image view or open Set. Combine words and filters to narrow the results.');
-    for(const s of ['old:yes','set:"Blue Hour" old:no','category:"Summer" main:no','category:none replacement:yes','width:>2000 height:>=1500'])add(body,'div',s);
+    add(body,'p','Sort by Photo date to browse oldest first. A tilde (~) marks an estimate. Sets use their earliest dated photo. Date searches match any member and never assign a date to the rest.');
+    for(const s of ['date:2022','date:2022-11','before:2023','from:2022-11 to:2023-01','date:unknown','date:estimated','date:post','old:yes','set:"Blue Hour" old:no','category:"Summer" main:no','category:none replacement:yes','width:>2000 height:>=1500'])add(body,'div',s);
     add(body,'p','Use Tag Old to exclude photos from character references. Marking a Set applies to all its current photos, even when search hides some.');
     add(body,'p','Use yes or no for flags. All shows Main photos only. For Sets, use Filters to find Sets without Main photos or with a specific image category.');
   });
   root.naiSearchTerms=(q,lib)=>{
-    const tests=[];
-    const rest=q.toLowerCase().replace(/(?:^|\s)(main|favorite|replacement|old|category|set|width|height):("[^"]+"|\S+)/g,(term,key,raw)=>{
+    const dates=root.naiDateSearch?.(q);
+    const tests=dates?[dates.match]:[];
+    const rest=(dates?dates.rest:q).toLowerCase().replace(/(?:^|\s)(main|favorite|replacement|old|category|set|width|height):("[^"]+"|\S+)/g,(term,key,raw)=>{
       const val=raw.replace(/^"|"$/g,'');
       if(key==='set'){
         const ids=matchingSets(lib,val);

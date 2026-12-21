@@ -33,6 +33,17 @@ with tempfile.TemporaryDirectory() as directory:
         data=io.BytesIO();Image.new('RGB',size,['#4182be','#f29463','#7a97bf'][i]).save(data,'PNG')
         items.append(store.import_bytes(data.getvalue(),f'Image {i}.png',owner['id'],[],{},'image/png')[0])
     store.create_set(owner['id'],'Blue dress',[items[0]['id'],items[1]['id']],preserve_placement=True)
+    if os.environ.get('NAI_PHOTO_DATES_FIXTURE'):
+        os.environ['LOCALAPPDATA']=directory
+        store.media_item(items[0]['id'])['source']={'kind':'forum','post_id':'42','label':'2022-11-04 - Post 42'}
+        store.media_item(items[1]['id'])['source']={'kind':'instagram','post_id':'example','post_date':'2024-01-10'}
+        blob=io.BytesIO()
+        Image.new('RGB',(640,800),'gray').save(blob,'PNG')
+        extra=store.import_bytes(blob.getvalue(),'IMG_20230101.png',owner['id'],[],{},'image/png')[0]
+        store.create_set(owner['id'],'Orange dress',[extra['id']],preserve_placement=True)
+        store.media_item(extra['id'])['in_all']=False
+        store.save()
+        store.add_character('Second fixture')
     if os.environ.get('NAI_POST_HISTORY_FIXTURE'):
         from test_runtime_post_history import add_fixture
         add_fixture(store, owner['id'], items, Path(directory) / 'original-post')

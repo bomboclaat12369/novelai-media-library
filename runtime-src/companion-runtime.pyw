@@ -3558,6 +3558,422 @@ def _body_crop_worker_main(deps, model):
             print(json.dumps({'poses': poses}, separators=(',', ':'), allow_nan=False), flush=True)
 
 
+# BEGIN shared photo dates
+from collections import defaultdict
+from contextlib import contextmanager
+from datetime import date
+from functools import lru_cache
+import sqlite3
+import struct
+
+def day(value):
+    if isinstance(value,str) and re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}',value):
+        try:
+            return date.fromisoformat(value)
+        except ValueError:
+            pass
+    return None
+
+def photo_day(value):
+    stamp=day(value)
+    if stamp and date(1990,1,1)<=stamp<=date.today():
+        return value
+    return None
+
+def inferred_post_day(kind,post):
+    # UTC ID timestamps are estimates only. Prefer a recorded post date.
+    if kind=='instagram' and re.fullmatch(r'[A-Za-z0-9_-]{10,11}',post):
+        letters='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
+        n=0
+        for char in post:n=n*64+letters.index(char)
+        ms=(n>>23)+1314220021721
+    elif kind in ('twitter','x') and re.fullmatch(r'[1-9][0-9]{16,18}',post):
+        ms=(int(post)>>22)+1288834974657
+    else:return None
+    return photo_day(datetime.fromtimestamp(ms/1000,timezone.utc).date().isoformat())
+
+def photo_origin(origin):
+    if not isinstance(origin,dict):return None
+    post=str(origin.get('post_id') or '')
+    kind=str(origin.get('kind') or '').lower()
+    if not post or not post.strip():return None
+    source={'twitter':'X','x':'X','instagram':'Instagram','forum':'Forum'}.get(kind,'Post')
+    when=photo_day(origin.get('post_date'))
+    if when:return when,source,False
+    if kind=='forum' and post.isdecimal():
+        # Older Workbench imports stored the dated post directory as a label.
+        match=re.fullmatch(r'(\d{4}-\d\d-\d\d)\s*[-–—·]\s*Post\s+#?(\d+)\s*',str(origin.get('label','')),re.I)
+        if match and match[2]==post and photo_day(match[1]):return match[1],'Forum label',False
+    when=inferred_post_day(kind,post)
+    if when:return when,source+' ID',True
+    return None
+
+@lru_cache(maxsize=25000)
+def photo_header_date(path,size,mtime,sha):
+    if Image is None:return None
+    try:
+        with Image.open(path) as im:
+            tags=im.getexif()
+            if not tags:return None
+            nested=tags.get_ifd(34665) if 34665 in tags else {}
+            for key,label in ((36867,'EXIF original'),(36868,'EXIF digitized')):
+                raw=str(nested.get(key) or tags.get(key) or '').strip(' \x00')
+                if re.fullmatch(r'\d{4}:\d{2}:\d{2} \d{2}:\d{2}:\d{2}',raw):
+                    stamp=photo_day(raw[:10].replace(':','-'))
+                    if stamp:return stamp,label,True
+    except (OSError,ValueError,TypeError,KeyError,OverflowError,struct.error,SyntaxError,IndexError,Image.DecompressionBombError):
+        pass
+    return None
+
+def photo_filename(name,known):
+    if not isinstance(name,str):return None
+    name=re.split(r'[/\\]',name)[-1]
+    match=re.fullmatch(r'([0-9]{19}|[A-Za-z0-9_-]{11})(?:_\d{1,3})?\.(?:jpe?g|webp|png|avif)',name,re.I)
+    if match:
+        key=match[1]
+        if key in known:
+            stamp,label=known[key]
+            return stamp,label+' filename',True
+        if key.isdecimal() and len(key)==19 and int(key)>=2200000000000000000 and name.startswith(key+'_'):
+            stamp=photo_day(datetime.fromtimestamp(((int(key)>>23)+1314220021721)/1000,timezone.utc).date().isoformat())
+            if stamp:return stamp,'Possible Instagram ID',True
+    dates={photo_day('-'.join(parts)) for parts in re.findall(
+        r'(?<!\d)(20[012]\d)[-_.]?(0[1-9]|1[0-2])[-_.]?([0-3]\d)(?!\d)',name)}
+    dates.discard(None)
+    if len(dates)==1:return dates.pop(),'Filename',True
+    return None
+
+def photo_headers(root,media,records,progress=None):
+    root=root.resolve()
+    base=root/'media'
+    for i,m in enumerate(media,1):
+        if progress:progress(i,len(media))
+        rel=m.get('stored_rel')
+        if not rel:continue
+        try:
+            path=root/rel
+            if not path.is_relative_to(base) or path.resolve()!=path:continue
+            st=path.stat()
+            if m.get('file_bytes') and st.st_size!=m['file_bytes']:continue
+            info=photo_header_date(path,st.st_size,st.st_mtime_ns,m['sha256'])
+            if info:records.add_date(m['sha256'],info)
+        except (OSError,RuntimeError,ValueError):
+            continue
+
+def decide(rule, sha, dates, marked=False):
+    """A post establishes an upper bound on capture date, never proof of current appearance."""
+    known = [d for raw in dates if (d:=day(raw)) and d <= date.today()]
+    first = min(known).isoformat() if known else None
+    if marked or sha in rule.get('old', []):
+        return 'manual-old', first
+    cutoff = rule.get('from')
+    if cutoff and first and first < cutoff:
+        return 'date-old', first
+    if cutoff and not first and sha not in rule.get('confirmed', []):
+        return 'date-review', None
+    return 'eligible', first
+
+@contextmanager
+def readonly(path):
+    """Read committed state without creating SQLite sidecars on an idle WAL database."""
+    if path.resolve() != path or not path.is_file():
+        raise ValueError('Check local database path')
+    def stamp():
+        st = path.stat()
+        return st.st_size, st.st_mtime_ns, st.st_ino
+    def sidecars():
+        return {ext for ext in ('-wal', '-shm', '-journal') if Path(str(path) + ext).exists()}
+    before, active = stamp(), sidecars()
+    if active and active != {'-wal', '-shm'}:
+        raise ValueError('Retry after the local database finishes its transaction')
+    # immutable is safe only for the quiescent case. Discard reads on any change.
+    suffix = '?mode=ro' if active else '?mode=ro&immutable=1'
+    with closing(sqlite3.connect(path.as_uri() + suffix, uri=True)) as db:
+        db.execute('pragma query_only=on')
+        db.execute('begin')
+        yield db
+    if stamp() != before or sidecars() != active:
+        raise ValueError('Source changed during read. Refresh the inventory.')
+
+
+def post_days(db):
+    # Exact bytes can recur in different posts under different media keys.
+    days=defaultdict(list)
+    for sha,post,when in db.execute("""select m.digest,o.post_id,o.post_date
+            from occurrences o join media m using(media_key)
+            where m.status='complete' and m.digest is not null"""):
+        if post:
+            days[sha].append(when)
+    return days
+
+def _hash(value):
+    return isinstance(value,str) and re.fullmatch('[0-9a-f]{64}',value)
+
+class Copies:
+    """Only retained decisions count. Keep separate and pending records out of positive evidence."""
+    def __init__(self):
+        self.links=defaultdict(set)
+        self.different=set()
+        self.days=defaultdict(list)
+        self.sources=defaultdict(set)
+        self.names=defaultdict(set)
+        self.post_ids={}
+        self.id_estimates=defaultdict(set)
+        self.saved_posts=set()
+        self.marked=set()
+        self.foreign=set()
+
+    def link(self,a,b,kind):
+        if a==b or not (_hash(a) and _hash(b)):
+            return
+        if kind=='different':
+            self.different.add(tuple(sorted((a,b))))
+        else:
+            self.links[a].add((b,kind))
+            self.links[b].add((a,kind))
+
+    def add_date(self,h,info):
+        if not info:return
+        stamp,source,estimated=info
+        self.sources[h].add(info)
+        if not estimated:self.days[h].append(stamp)
+
+    def add_origin(self,h,origin):
+        info=photo_origin(origin)
+        if not info:return None
+        token=(str(origin.get('kind','')).lower(),str(origin.get('post_id')))
+        if info[2]:
+            self.id_estimates[h].add((token,info))
+        else:
+            self.saved_posts.add((h,token))
+            self.add_date(h,info)
+        return info
+
+    def record(self,item):
+        h=item.get('sha256') or item.get('sha')
+        if not _hash(h):return
+        if item.get('reference_old'):self.marked.add(h)
+        if isinstance(item.get('original_name'),str):self.names[h].add(item['original_name'])
+        origins=item.get('origins') or (item.get('source') or {}).get('origins',[])
+        self.days.setdefault(h,[])
+        for origin in origins:self.add_origin(h,origin)
+        self.add_origin(h,item.get('source'))
+
+    def library(self,owner,data):
+        by_id={m['id']:m for m in [*data['media'],*data.get('rapid_queue',[])]
+               if m.get('id') and m.get('media_type','image')=='image'}
+        cleanups=[op for op in data.get('duplicate_cleanups',{}).values() if op.get('state')=='removed']
+        for op in cleanups:
+            for record in op['records']:
+                m=record['media']
+                by_id.setdefault(m['id'],m)
+        own={i for i,m in by_id.items() if m.get('character_id')==owner}
+        self.foreign={m.get('sha256') for i,m in by_id.items() if i not in own}
+        self.foreign.difference_update(by_id[i].get('sha256') for i in own)
+        old_ids={cat['id'] for c in data.get('characters',[]) if c['id']==owner
+                 for cat in c.get('categories',[]) if cat.get('name','').casefold()=='old'}
+        lineage=defaultdict(set)
+        for i in own:
+            m=by_id[i]
+            lineage[i].add(m.get('sha256'))
+            self.record(m)
+            if old_ids.intersection(m.get('categories') or []):self.marked.add(m.get('sha256'))
+        # Only walk applied changes that still terminate at the current original.
+        history=defaultdict(list)
+        for op in data.get('duplicate_replacements',{}).values():
+            if op.get('state')=='applied' and op.get('media_id') in own:
+                history[op['media_id'],op['after']['sha256']].append(op)
+        for i in own:
+            stack=list(lineage[i])
+            while stack:
+                h=stack.pop()
+                for op in history.get((i,h),()):
+                    before=op['before']['sha256']
+                    self.link(before,h,'library-replacement')
+                    self.record(op['before'])
+                    self.record(op['after'])
+                    if before not in lineage[i]:
+                        lineage[i].add(before)
+                        stack.append(before)
+        for op in cleanups:
+            for pair in op['selection']:
+                if all(pair[k+'_sha'] in lineage.get(pair[k],()) for k in ('target','keeper')):
+                    self.link(pair['target_sha'],pair['keeper_sha'],'library-cleanup')
+
+    def decisions(self,keys,rule):
+        keys=set(keys)
+        result={}
+        marked=self.marked | set(rule.get('old',[]))
+        for h in sorted(keys):
+            if h in result:continue
+            group={h}
+            stack=[h]
+            proof=set()
+            while stack:
+                current=stack.pop()
+                for other,kind in self.links.get(current,()):
+                    if other in self.foreign or current in self.foreign:continue
+                    if (min(current,other),max(current,other)) in self.different:continue
+                    proof.add((min(current,other),max(current,other),kind))
+                    if other not in group:
+                        group.add(other)
+                        stack.append(other)
+            conflict=any(a in group and b in group for a,b in self.different) if proof else False
+            days=[d for member in group for d in self.days.get(member,())]
+            for sha in group & keys:
+                status,first=decide(rule,sha,days,bool(marked & group))
+                # Only exclusions transfer. A late repost cannot certify an undated original.
+                if proof and status=='eligible' and rule.get('from'):
+                    status,_=decide(rule,sha,self.days.get(sha,()))
+                if conflict:
+                    # Never infer Old across a disputed link, or silently pick one side.
+                    status,first=decide(rule,sha,self.days.get(sha,()),sha in marked)
+                    if status not in ('date-old','manual-old'):status='duplicate-review'
+                observed=group if not conflict else {sha}
+                choices=[(stamp,weak,member!=sha,source) for member in observed
+                         for stamp,source,weak in self.sources.get(member,())]
+                for member in observed:
+                    for token,(stamp,source,_) in self.id_estimates.get(member,()):
+                        if not any((other,token) in self.saved_posts for other in observed):
+                            choices.append((stamp,True,member!=sha,source))
+                # Avoid displacing a real post or camera date with a filename guess.
+                if not choices:
+                    for member in observed:
+                        for name in self.names.get(member,()):
+                            info=photo_filename(name,self.post_ids)
+                            if info:choices.append((info[0],True,member!=sha,info[1]))
+                row=dict(status=status,earliest=first)
+                if choices:
+                    stamp,weak,related,source=min(choices)
+                    row['display']=dict(day=stamp,source=source,estimate=weak,copy=related,post=first)
+                    if (weak and rule.get('from') and stamp<rule['from'] and
+                            status in ('eligible','date-review') and sha not in rule.get('confirmed',[])):
+                        row['status']='estimated-old'
+                if proof:
+                    row.update(family=sorted(group),evidence=sorted([list(x) for x in proof]),conflict=conflict)
+                result[sha]=row
+        return result
+
+
+def _tables(db):
+    return {r[0] for r in db.execute("select name from sqlite_master where type='table'")}
+
+def _review_edges(db,collection,copies):
+    tables=_tables(db)
+    if 'separations' in tables:
+        for a,b in db.execute('select a,b from separations'):copies.link(a,b,'different')
+    if 'moves' in tables:
+        for a,b in db.execute("select sha,keeper_sha from moves where state='moved' and keeper_sha is not null"):
+            copies.link(a,b,'keeper')
+        if 'exact_cleanup' in tables:
+            for a,b in db.execute("""select m.sha,json_extract(e.previous,'$.keeper_sha') from exact_cleanup e
+                    join moves m using(id) where m.state='moved'"""):
+                copies.link(a,b,'prior-keeper')
+    if collection and 'download_version_choices' in tables:
+        for payload, in db.execute('select evidence from download_version_choices where collection=?',(collection,)):
+            record=json.loads(payload)
+            files=record['files']
+            keeper=record['preferred']
+            if record.get('collection')!=collection or keeper not in {f['sha'] for f in files}:continue
+            for f in files:
+                copies.record(f)
+                copies.link(keeper,f['sha'],'version-choice')
+
+def _download_edges(db,copies):
+    tables=_tables(db)
+    if 'auto_pairs' in tables:
+        for a,b,decision,keeper in db.execute('select a,b,decision,chosen from auto_pairs where decision is not null'):
+            if decision=='different':
+                copies.link(a,b,'different')
+            elif ((decision=='first' and keeper==a) or (decision=='second' and keeper==b)
+                  or (decision=='replace' and keeper in (a,b))):
+                copies.link(a,b,'download-'+decision)
+    if 'source_replacements' in tables:
+        for a,b in db.execute('select original,preferred from source_replacements'):
+            copies.link(a,b,'source-replacement')
+
+def workbench(owner,data,library_root,workspace,copies):
+    def key_hash(b):
+        return hashlib.sha256(b).hexdigest()
+    with readonly(library_root/'tracking.sqlite3') as db:
+        info=dict(db.execute("select key,value from tracking_meta where key in ('instance','store')"))
+    if info['store']!=data['_tracking_store']:
+        raise ValueError('Library store changed')
+    key='girl:'+key_hash((info['instance']+':'+owner).encode())[:32]
+    with readonly(workspace/'bulk-preparation.sqlite3') as db:
+        record=db.execute('select data from character_sections where id=?',(key,)).fetchone()
+        if 'confirmed_origins' in _tables(db):
+            for a,b in db.execute('select target,keeper from confirmed_origins'):
+                copies.link(a,b,'confirmed-origin')
+    section=json.loads(record[0]) if record else {}
+    if record and (section['id'],section['character_id'],section['library_instance'])!=(key,owner,info['instance']):
+        raise ValueError('Recheck collection identity')
+    if section.get('scope'):
+        with readonly(workspace/'organizer.sqlite3') as db:
+            for sha,payload in db.execute('select sha,data from individual_imports where scope=?',(section['scope'],)):
+                row=json.loads(payload)
+                if not row.get('applied_at') and row.get('options',{}).get('reference_old'):
+                    copies.marked.add(sha)
+    collection=key_hash(section['collection_id'].encode()) if section.get('collection_id') else None
+    if (workspace/'review.sqlite3').is_file():
+        with readonly(workspace/'review.sqlite3') as db:
+            _review_edges(db,collection,copies)
+    if not collection:return
+    path=workspace/'download-intake'/collection/'downloads.sqlite3'
+    if path.is_file():
+        with readonly(path) as db:
+            if 'source_details' in _tables(db):
+                for post,stamp,url,h in db.execute("""select distinct o.post_id,o.post_date,s.entry_url,m.digest
+                        from occurrences o join source_details s using(media_key) join media m using(media_key)
+                        where m.status='complete' and m.digest is not null"""):
+                    kind='instagram' if str(url).startswith('https://www.instagram.com/') else (
+                        'twitter' if str(url).startswith(('https://x.com/','https://twitter.com/')) else 'forum')
+                    info=copies.add_origin(h,dict(post_id=post,post_date=stamp,kind=kind))
+                    if not info:continue
+                    if info[2] or kind=='forum':continue
+                    post=str(post)
+                    copies.post_ids[post]=info[:2]
+                    if kind=='instagram' and re.fullmatch(r'[A-Za-z0-9_-]{11}',post):
+                        number=0
+                        for char in post:number=64*number+'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'.index(char)
+                        copies.post_ids[str(number)]=info[:2]
+            for h,days in post_days(db).items():
+                for stamp in days:
+                    if photo_day(stamp) and stamp not in copies.days[h]:copies.add_date(h,(stamp,'Workbench',False))
+            _download_edges(db,copies)
+
+def evidence(owner,data,library_root=None,workspace=None):
+    copies=Copies()
+    copies.library(owner,data)
+    if library_root and workspace:
+        workbench(owner,data,library_root,workspace,copies)
+    return copies
+
+
+def library_photo_dates(data,owner,library_root,workspace,progress=None):
+    media=[m for m in data['media'] if m.get('character_id')==owner and m.get('media_type')=='image' and m.get('sha256')]
+    records=Copies()
+    records.library(owner,data)
+    incomplete=False
+    if (library_root/'tracking.sqlite3').is_file() and (workspace/'bulk-preparation.sqlite3').is_file():
+        try:
+            workbench(owner,data,library_root,workspace,records)
+        except (OSError,ValueError,KeyError,TypeError,sqlite3.Error):
+            # Never use a partial or mismatched Workbench graph.
+            records=Copies()
+            records.library(owner,data)
+            incomplete=True
+    photo_headers(library_root,media,records,progress)
+    results=records.decisions({m['sha256'] for m in media},{})
+    out={}
+    for item in media:
+        decision=results[item['sha256']]
+        if decision.get('display'):
+            out[item['id']]=decision['display']
+    return dict(version=1,owner=owner,photos=out,total=len(media),partial=incomplete)
+# END shared photo dates
+
+
 class LibraryStore:
     def __init__(self, root: Path):
         self.root = root
@@ -6245,6 +6661,20 @@ class LibraryStore:
                    '_wardrobe', '_wardrobe_initialized', 'workbench_discards'}
         return {**{k:v for k,v in self.data.items() if k not in private},
                 'sets':[self._public_set(g) for g in self.data.get('sets', [])], 'revision':self.revision}
+
+    def photo_dates(self, owner):
+        with self.lock:
+            if not owner or not any(c['id']==owner for c in self.data.get('characters',[])):
+                raise ValueError('Select a character')
+            revision=self.revision
+            snapshot=copy.deepcopy({key:self.data[key] for key in
+                ('characters','media','rapid_queue','duplicate_cleanups','duplicate_replacements','_tracking_store')
+                if key in self.data})
+        workspace=Path(os.environ.get('LOCALAPPDATA') or Path.home()/'AppData/Local')/'LocalDuplicateReview'
+        result=library_photo_dates(snapshot,owner,self.root,workspace)
+        with self.lock:
+            if self.revision!=revision:raise ValueError('Library changed. Refresh photo dates.')
+        return dict(result,revision=revision)
 
     def public_library(self) -> dict[str, Any]:
         with self.lock:
@@ -9763,6 +10193,13 @@ class MediaHandler(BaseHTTPRequestHandler):
                 self._send_json(200,self.store.tracking.diagnostics());return
             if path == "/api/library":
                 self._send_json_bytes(200, self.store.public_library_bytes())
+                return
+            if path == "/api/photo-dates":
+                if not self._wardrobe_origin():
+                    self._send_json(403, {'error':'Local Library only'})
+                    return
+                query=urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+                self._send_json(200,self.store.photo_dates(query.get('character_id',[''])[0]))
                 return
             if path == "/api/media/metadata-index":
                 self._send_json(200, self.store.metadata_index_status())
