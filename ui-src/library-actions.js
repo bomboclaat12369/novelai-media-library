@@ -70,14 +70,14 @@
     const body=info('Search photos');
     add(body,'p','Search within the current image view or open Set. Combine words and filters to narrow the results.');
     add(body,'p','Sort by Photo date to browse oldest first. A tilde (~) marks an estimate. Sets use their earliest dated photo. Date searches match any member and never assign a date to the rest.');
-    for(const s of ['date:2022','date:2022-11','before:2023','from:2022-11 to:2023-01','date:unknown','date:estimated','date:post','old:yes','set:"Blue Hour" old:no','category:"Summer" main:no','category:none replacement:yes','width:>2000 height:>=1500'])add(body,'div',s);
-    add(body,'p','Use Tag Old to exclude photos from character references. Marking a Set applies to all its current photos, even when search hides some.');
+    for(const s of ['date:2022','date:2022-11','before:2023','from:2022-11 to:2023-01','date:unknown','date:estimated','date:post','excluded:yes','set:"Blue Hour" excluded:no','category:"Summer" main:no','category:none replacement:yes','width:>2000 height:>=1500'])add(body,'div',s);
+    add(body,'p','Reference exclusions are manual flags. They are separate from date rules and categories. Use category:"Old" to search your Old category. A Set button changes all its current photos.');
     add(body,'p','Use yes or no for flags. All shows Main photos only. For Sets, use Filters to find Sets without Main photos or with a specific image category.');
   });
   root.naiSearchTerms=(q,lib)=>{
     const dates=root.naiDateSearch?.(q);
     const tests=dates?[dates.match]:[];
-    const rest=(dates?dates.rest:q).toLowerCase().replace(/(?:^|\s)(main|favorite|replacement|old|category|set|width|height):("[^"]+"|\S+)/g,(term,key,raw)=>{
+    const rest=(dates?dates.rest:q).toLowerCase().replace(/(?:^|\s)(main|favorite|replacement|excluded|old|category|set|width|height):("[^"]+"|\S+)/g,(term,key,raw)=>{
       const val=raw.replace(/^"|"$/g,'');
       if(key==='set'){
         const ids=matchingSets(lib,val);
@@ -93,7 +93,7 @@
         tests.push(m=>m[key]>0 && (op==='>'?m[key]>+n:op==='<'?m[key]<+n:op==='>='?m[key]>=+n:op==='<='?m[key]<=+n:m[key]===+n));
       }else{
         if(!['yes','no'].includes(val))return term;
-        if(key==='old')tests.push(m=>m.media_type==='image'&&!!m.reference_old===(val==='yes'));
+        if(key==='excluded'||key==='old')tests.push(m=>m.media_type==='image'&&!!m.reference_old===(val==='yes'));
         else tests.push(m=>(key==='main'?m.in_all!==false:!!m[key==='favorite'?'favorite':'needs_replacement'])===(val==='yes'));
       }
       return ' ';
@@ -113,7 +113,7 @@
   const bar=document.createElement('div');bar.hidden=true;bar.id='naiBulk';grid.before(bar);
   const count=add(bar,'strong'),action=add(bar,'select'),category=add(bar,'select');
   action.setAttribute('aria-label','Image action');category.setAttribute('aria-label','Image category');
-  for(const [key,on,off] of [['main','Add to Main','Remove from Main'],['reference_old','Mark Old','Clear Old'],['favorite','Favorite','Unfavorite'],['needs_replacement','Needs replacement','Clear replacement flag'],['category','Add category','Remove category']]){
+  for(const [key,on,off] of [['main','Add to Main','Remove from Main'],['reference_old','Exclude from references','Clear exclusion'],['favorite','Favorite','Unfavorite'],['needs_replacement','Needs replacement','Clear replacement flag'],['category','Add category','Remove category']]){
     action.append(new Option(on,key+'+'),new Option(off,key+'-'));
   }
   action.onchange=()=>category.hidden=!action.value.startsWith('category');
@@ -240,19 +240,20 @@
     #naiOldBar[hidden], #grid:not(.tagOld) .naiOldChip:not(.isOld),
     #grid .naiSetSelect~.naiOldChip, #grid .naiPicked .naiOldChip {display:none!important}
     #naiOldBar {display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:6px 10px;font-size:12px;color:var(--ink,#eee)}
-    #naiOldBar span {flex:1;min-width:110px}
+    #naiOldBar span {order:1;flex-basis:100%}
+    #naiOldBar small {margin-left:auto}
     .app #grid button.naiOldChip {position:absolute;z-index:6;top:34px;left:4px;background:#24232ced;
       color:#fff;border:1px solid #ffffff60;padding:4px 7px!important;border-radius:6px;font:600 11px/1.1 system-ui;min-width:0;width:auto;height:auto}
     .app #grid button.naiOldChip.isOld {color:#281f0d;background:#f2d39b;border-color:#ffe9bd}
     .app #grid:not(.tagOld) button.naiOldChip {pointer-events:none;top:28px;font-size:9px;padding:2px 4px!important;max-width:calc(100% - 8px);overflow:hidden;white-space:nowrap}
     .app #grid.tagOld .naiSetTile :is(.naiSetCoverStatus,.naiSetReminders) {visibility:hidden}
-    .app #grid.tagOld .naiSetTile button.naiOldChip {top:4px;left:auto;right:4px;max-width:calc(100% - 32px);padding:4px!important;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .app #grid.tagOld .naiSetTile button.naiOldChip {top:4px;left:auto;right:4px;max-width:calc(100% - 30px);padding:3px!important;font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
     .app #grid.tagOld .tile button.naiOldChip {top:auto;bottom:5px;padding:4px!important}
     .app #grid.tagOld button.naiOldChip:hover {outline:2px solid white}
   `;
   const oldBar=add(grid.parentNode,'div');oldBar.id='naiOldBar';oldBar.hidden=true;grid.before(oldBar);
-  add(oldBar,'strong','Tag Old');
-  add(oldBar,'span','Old excludes photos from character references. A Set button changes all current photos.');
+  add(oldBar,'strong','Reference exclusions');
+  add(oldBar,'span','Set buttons affect every photo in the Set. Categories stay unchanged.');
   const feedback=add(oldBar,'small');feedback.setAttribute('role','status');
   button(oldBar,'naiFinishOld','Done',()=>setTagging(false));
   function setTagging(active){
@@ -263,7 +264,7 @@
     for(const chip of grid.querySelectorAll('.naiOldChip'))chip.tabIndex=active?0:-1;
   }
   root.naiToggleOld=()=>setTagging(oldBar.hidden);
-  button(tools,'naiOldTools','Tag Old photos',()=>setTagging(true));
+  button(tools,'naiOldTools','Reference exclusions',()=>setTagging(true));
   id('characterSelect').addEventListener('change',()=>setTagging(false));
   root.naiOldPhotos=groups=>[...new Set(groups.flatMap(g=>g.media_ids||[]))].map(item).filter(m=>m?.media_type==='image');
   let oldWrites=Promise.resolve(),pendingOld=0;
@@ -281,17 +282,17 @@
         character_id:owner(),revision:snapshot.revision,ids:photos.map(m=>m.id),field:'reference_old',value,partial:true});
       done?.();
       await root.naiApplyLibraryPatch(result);
-      feedback.textContent=result.changed+(value?' marked Old':' cleared');
+      feedback.textContent=result.changed+(value?' excluded from references':' cleared');
     }catch(e){feedback.textContent='';alert(e.message)}
     finally{if(--pendingOld)feedback.textContent='Saving · '+pendingOld}
   }
   root.naiOldChip=(tile,photos)=>{
     if(!photos.length||tile.querySelector('.naiOldChip'))return;
     const n=photos.filter(m=>m.reference_old).length,all=n===photos.length;
-    const chip=add(tile,'button',all?'✓ Old':n?'Mixed':'+ Old');
+    const chip=add(tile,'button',all?'Excluded':n?'Mixed':'Exclude');
     chip.type='button';chip.className='naiOldChip'+(n?' isOld':'');
     chip.setAttribute('aria-pressed',all?'true':n?'mixed':'false');
-    chip.title=(all?'Clear Old on ':'Mark Old on ')+photos.length+(photos.length===1?' photo':' photos')+' · '+n+' currently Old · Character references only';
+    chip.title=(all?'Clear reference exclusion on ':'Exclude from references · ')+photos.length+(photos.length===1?' photo':' photos')+' · '+n+' manually excluded';
     chip.tabIndex=oldBar.hidden?-1:0;
     chip.onclick=e=>{e.preventDefault();e.stopPropagation();if(!oldBar.hidden)root.naiSaveOld(photos,!all)};
   };

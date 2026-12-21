@@ -1,9 +1,11 @@
 {
   "schema": 1,
-  "id": "workbench-reference-dates-2.0.161",
+  "id": "reference-exclusions-2.9.78",
   "components": [
+    "standalone",
+    "runtime",
     "workbench"
   ],
-  "workbench_notes": "Open Reference dates to browse the whole photo inventory oldest first, including discarded photos. Jump to a month, enlarge nearby photos and preview a cutoff without changing the collection.",
+  "workbench_notes": "Exclude from references is a separate manual flag. Categories stay independent and previously saved flags keep working.",
   "publish": true
 }

@@ -2105,7 +2105,7 @@ class Organizer:
                 draft['state']={'duplicate_choices':{h:v for h,v in self.state().get('duplicate_choices',{}).items() if h in hashes}}
                 result=self.engine.library.request('/api/organizer/preview',{'character_id':owner,'draft':draft})
                 if any(r['options'].get('reference_old') for r in draft['individuals']) and result.get('reference_flags') != 1:
-                    raise ValueError('Update and restart the Library companion to import Old photos.')
+                    raise ValueError('Update and restart the Library companion to import reference exclusions.')
                 review_transfer=reconcile_only or any(g.get('under_review') or g.get('library_review_id') for g in draft['sets'])
                 if review_transfer and result.get('review_set_transfer')!=1:
                     raise ValueError('Update and restart the Media Library companion to transfer Sets under review. Nothing has been imported.')
@@ -2149,7 +2149,7 @@ class Organizer:
                 request={'token':body['token'],'conflicts':body.get('conflicts','move')}
                 if body.get('old_photos'):
                     if plan.get('reference_flags') != 1:
-                        raise ValueError('Update the Library companion before marking Old photos.')
+                        raise ValueError('Update the Library companion before excluding photos from references.')
                     request['old_photos'] = body['old_photos']
                 result=self.engine.library.request('/api/organizer/apply',request)
                 if plan['review_transfer'] and result.get('review_set_transfer')!=1:

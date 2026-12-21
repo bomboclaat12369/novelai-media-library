@@ -3778,14 +3778,11 @@ class Copies:
         own={i for i,m in by_id.items() if m.get('character_id')==owner}
         self.foreign={m.get('sha256') for i,m in by_id.items() if i not in own}
         self.foreign.difference_update(by_id[i].get('sha256') for i in own)
-        old_ids={cat['id'] for c in data.get('characters',[]) if c['id']==owner
-                 for cat in c.get('categories',[]) if cat.get('name','').casefold()=='old'}
         lineage=defaultdict(set)
         for i in own:
             m=by_id[i]
             lineage[i].add(m.get('sha256'))
             self.record(m)
-            if old_ids.intersection(m.get('categories') or []):self.marked.add(m.get('sha256'))
         # Only walk applied changes that still terminate at the current original.
         history=defaultdict(list)
         for op in data.get('duplicate_replacements',{}).values():
@@ -4808,7 +4805,7 @@ class LibraryStore:
                 for change in plan:
                     self.media_item(change['id']).update(copy.deepcopy(change['after']))
                 self._save_undo(dict(kind='bulk_images', media_id=plan[0]['id'], changes=plan,
-                                     label='Edit '+str(len(plan))+' images · '+('Old' if field=='reference_old' else field.replace('_',' '))))
+                                     label='Edit '+str(len(plan))+' images · '+('Reference exclusions' if field=='reference_old' else field.replace('_',' '))))
             result = {'changed':len(plan)}
             if body.get('partial'):
                 changed = previews | {change['id'] for change in plan}
@@ -5328,7 +5325,7 @@ class LibraryStore:
             if type(flag) is not bool:raise ValueError('Invalid import flag.')
             result[key]=flag
         if type(value.get('reference_old', False)) is not bool:
-            raise ValueError('Invalid Old flag.')
+            raise ValueError('Invalid reference exclusion flag.')
         if value.get('reference_old'):
             result['reference_old'] = True
         return result
@@ -5867,7 +5864,7 @@ class LibraryStore:
             allowed = {i for g in pending_groups if g.get('review_mode') != 'reconcile'
                        for i in g['source_members'] if catalog[i].get('media_type','image') == 'image'}
             if not isinstance(requested, list) or any(not isinstance(i,str) or i not in allowed for i in requested):
-                raise ValueError('Choose Old photos from the current Set import preview.')
+                raise ValueError('Choose reference exclusions from the current Set import preview.')
             for ident in set_members|set(solo):
                 media=self.media_item(mapping.get(ident,'')) or pending_by_id.get(mapping.get(ident,''))
                 if not media or media['character_id']!=owner or media['sha256']!=session.get('resolutions',{}).get(ident,{}).get('expected_sha',catalog[ident]['sha']):raise ValueError('Imports are incomplete or changed. Preview again to resume.')
@@ -5977,7 +5974,7 @@ class LibraryStore:
                     mid = mapping[ident]
                     item = self.media_item(mid) or pending_by_id.get(mid)
                     if not item or item.get('media_type') != 'image':
-                        raise ValueError('Old requires a photo in this transfer.')
+                        raise ValueError('Reference exclusions require a photo in this transfer.')
                     if not item.get('reference_old'):
                         item.update(reference_old=True, reference_change=uuid.uuid4().hex)
                         marked += 1

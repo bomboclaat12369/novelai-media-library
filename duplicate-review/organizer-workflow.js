@@ -122,8 +122,8 @@ async function previewTransfer(options={}){
 function oldPhotoPicker(parent,group,ids,picks,queued){
  const row=el('div',undefined,'row'),label=el('label'),all=el('input'),status=el('span'),buttons=[];
  const details=el('details'),summary=el('summary','Choose photos'),grid=el('div');
- all.type='checkbox';all.setAttribute('aria-label','Mark Set Old · '+group.name);
- label.append(all,document.createTextNode(' Old'),status);
+ all.type='checkbox';all.setAttribute('aria-label','Exclude Set from references · '+group.name);
+ label.append(all,document.createTextNode(' Exclude from references'),status);
  details.append(summary,grid);summary.style.cursor='pointer';
  row.append(label,details);parent.append(row);
  row.style.cssText='display:flex;align-items:baseline;gap:16px;flex-wrap:wrap;margin:-6px 0 12px';
@@ -143,12 +143,12 @@ function oldPhotoPicker(parent,group,ids,picks,queued){
   for(const [i,id] of ids.entries()){
    const tile=el('label'),img=el('img'),input=el('input');
    input.type='checkbox';input.disabled=queued.has(id);
-   input.setAttribute('aria-label',group.name+' · Old photo '+(i+1));
+   input.setAttribute('aria-label',group.name+' · Exclude photo '+(i+1));
    input.onchange=()=>{input.checked?picks.add(id):picks.delete(id);paint()};
    img.alt='';img.loading='lazy';img.src=imageURL(id,240);
    img.style.cssText='display:block;width:100%;height:112px;object-fit:contain;margin-bottom:5px';
    tile.style.cssText='border:2px solid;border-radius:8px;padding:5px;text-align:center;cursor:pointer';
-   tile.append(img,input,document.createTextNode(input.disabled?'Queued Old':'Old'));grid.append(tile);buttons.push(input);
+   tile.append(img,input,document.createTextNode(input.disabled?'Excluded':'Exclude'));grid.append(tile);buttons.push(input);
   }
   paint();
  };
@@ -175,8 +175,8 @@ async function showTransfer(plan){
  const list=el('div');list.style.cssText='max-height:40vh;overflow:auto';
  const queuedOld=new Set(individuals.filter(i=>i.options.reference_old).map(i=>i.id));
  const availableOld=new Set(plan.sets.flatMap(g=>g.reference_photos||[]));
- if(availableOld.size||queuedOld.size)list.append(el('p','Old photos stay in the Library but are excluded from all character references. Unchecked photos keep any existing flags.','muted'));
- if(queuedOld.size)list.append(el('p',queuedOld.size+' queued individually as Old'));
+ if(availableOld.size||queuedOld.size)list.append(el('p','Excluded photos stay in the Library. This flag applies only to character references. Unchecked photos keep any existing flags.','muted'));
+ if(queuedOld.size)list.append(el('p',queuedOld.size+' queued for reference exclusion'));
  for(const g of plan.sets){
   const action={reconcile:'Move to Sets under review',unchanged:'Up to date',promote:'Promote to regular Set'}[g.action]||
    (g.action==='create'?'Create':'Update')+(g.under_review?' under review':' regular Set');
@@ -227,7 +227,7 @@ async function showTransfer(plan){
    const moved=result.reconciled_sets||0,sent=(result.review_sets||0)-moved;
    const messages=[];
    if(result.sets)messages.push(setCount(result.sets,'regular Set')+' applied.');
-   if(result.marked_old)messages.push(imageCount(result.marked_old)+' marked Old.');
+   if(result.marked_old)messages.push(imageCount(result.marked_old)+' excluded from references.');
    if(sent>0)messages.push(setCount(sent)+' sent to Sets under review.');
    if(moved)messages.push(setCount(moved)+' moved to Sets under review.');
    if(outcomes.length)messages.push(imageCount(outcomes.length)+' processed.');
@@ -452,7 +452,7 @@ controls=function(){individualControls();const rows=data?.individuals||[],byId=n
  removeIndividuals.classList.toggle('hidden',currentKind!=='imports');removeIndividuals.disabled=busy||!selection.size;
  for(const c of document.querySelectorAll('.card')){
   let badge=c.querySelector('.individualBadge');const entry=byId.get(c.dataset.id);
-  if(entry){if(!badge){badge=el('div',undefined,'individualBadge muted');c.append(badge)}badge.textContent='Queued → '+({main:'Main',review:'Review first',categories:'Categories',purgatory:'Purgatory'}[entry.options.destination])+(entry.options.reference_old?' · Old':'');}
+  if(entry){if(!badge){badge=el('div',undefined,'individualBadge muted');c.append(badge)}badge.textContent='Queued → '+({main:'Main',review:'Review first',categories:'Categories',purgatory:'Purgatory'}[entry.options.destination])+(entry.options.reference_old?' · Excluded from references':'');}
   else badge?.remove();
  }
 };
@@ -470,7 +470,7 @@ async function editIndividualImports(owner='',ids=[...selection],queue=mutate){
  for(const category of catalog.categories){const label=el('label'),input=el('input');input.type='checkbox';input.value=category.id;input.checked=(preset.categories||[]).includes(category.id);label.append(input,document.createTextNode(' '+category.name+(category.ghost?' (ghost)':'')));categoryList.append(label)}
  if(!catalog.categories.length)categoryList.append(el('p','No image categories yet. You can assign them later in the library.','muted'));
  const flags=el('div');flags.className='row';const fields={};
- for(const [key,name] of [['favorite','Favorite'],['featured','Featured'],['needs_replacement','Needs replacement'],['reference_old','Old · exclude from character references']]){const label=el('label'),input=el('input');input.type='checkbox';input.checked=!!preset[key];input.setAttribute('aria-label',name);fields[key]=input;label.append(input,document.createTextNode(' '+name));flags.append(label)}
+ for(const [key,name] of [['favorite','Favorite'],['featured','Featured'],['needs_replacement','Needs replacement'],['reference_old','Exclude from references']]){const label=el('label'),input=el('input');input.type='checkbox';input.checked=!!preset[key];input.setAttribute('aria-label',name);fields[key]=input;label.append(input,document.createTextNode(' '+name));flags.append(label)}
  dialog.append(destination,el('h3','Image categories'),categoryList,flags,el('p','For existing library images, categories and checked flags are added; unchecked flags do not clear saved metadata. Review first and Purgatory only stage new images.','muted'));
  const createRow=el('div'),categoryName=el('input');createRow.className='row';categoryName.placeholder='New image category';categoryName.maxLength=100;categoryName.setAttribute('aria-label','New image category');
  const createCategory=button('Create category',()=>task(async()=>{

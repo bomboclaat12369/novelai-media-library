@@ -68,3 +68,14 @@ class PhotoDateTests(unittest.TestCase):
             self.assertEqual(graph.decisions([h],{})[h]['display']['day'], '2025-04-11')
         for name in ('C0000000000.jpg','1500000000000000000.jpg','img0001.jpg','20231001-20241001.png','20220230.jpg'):
             self.assertIsNone(runtime['photo_filename'](name,{}))
+
+    def test_category_does_not_exclude_photos(self):
+        graph = runtime['Copies']()
+        h = 'd'*64
+        item = dict(id='item',sha256=h,character_id='owner',categories=['category'])
+        data = dict(media=[item],characters=[dict(id='owner',categories=[dict(id='category',name='Old')])])
+        graph.library('owner',data)
+        self.assertEqual(graph.decisions([h],{})[h]['status'],'eligible')
+        item['reference_old'] = True
+        graph.library('owner',data)
+        self.assertEqual(graph.decisions([h],{})[h]['status'],'manual-old')

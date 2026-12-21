@@ -72,7 +72,7 @@
     const {images,videos,main}=collectionStats(s);
     const old=s.id===openSetId&&root.naiOldPhotos?root.naiOldPhotos([s]).filter(m=>m.reference_old).length:0;
     return [images && images+' image'+(images===1?'':'s'),images && main+' Main',
-      videos && videos+' video'+(videos===1?'':'s'),old&&old+' Old'].filter(Boolean).join(' · ') || 'Empty';
+      videos && videos+' video'+(videos===1?'':'s'),old&&old+' excluded'].filter(Boolean).join(' · ') || 'Empty';
   }
 
   const ALICE_CHARACTER_ID = '744a53a2ad5b4aa59696ea97e7c645f4';
@@ -1168,7 +1168,7 @@
     field('Main images','naiMainFilter',[['','Any number'],['no','No Main images'],['yes','Has Main images'],['eligible','Has unflagged Set-only photos']],mainChoice);
     field('Contains a photo in','naiMemberCategory',[['','Any image category'],...(currentCharacter()?.categories||[]).filter(c=>c.media_type!=='video').map(c=>[c.id,c.name])],imageCategory);
     field('Main shortlist','naiShortlistFilter',[['','Any shortlist'],['yes','Has shortlisted photos'],['switched','Has switched photos']],shortlistChoice);
-    field('Old photos','naiOldFilter',[['','Any'],['all','All Old'],['mixed','Mixed'],['none','None Old'],['any','Has Old photos']],oldChoice);
+    field('Reference exclusions','naiOldFilter',[['','Any'],['all','All excluded'],['mixed','Mixed'],['none','None excluded'],['any','Any excluded']],oldChoice);
     const apply=clear=>{[reviewChoice,mainChoice,imageCategory,shortlistChoice,oldChoice]=fields.map(f=>clear?'':f.value);renderSetsView();};
     for(const text of ['Apply filters','Clear filters']){
       const b=document.createElement('button');b.type='button';b.textContent=text;b.onclick=()=>apply(text==='Clear filters');popup.append(b);
@@ -1403,14 +1403,14 @@
     }
     action('naiSelectSets',selectingSets?'Done selecting':'Select Sets',()=>{selectingSets=!selectingSets;chosenSets.clear();renderSetsView();});
     if(root.naiToggleOld&&!selectingSets){
-      const toggle=action('naiTagOld','Tag Old',root.naiToggleOld);
-      toggle.title='Mark current photos on Set covers or individual photos inside a Set';
+      const toggle=action('naiTagOld','References',root.naiToggleOld);
+      toggle.title='Exclude all photos in a Set or individual photos from references';
       toggle.setAttribute('aria-pressed',String(grid.classList.contains('tagOld')));
     }
     if(selectingSets&&root.naiSaveOld){
       const photos=root.naiOldPhotos([...chosenSets].map(setById).filter(Boolean));
       for(const value of [true,false]){
-        const b=action(value?'naiMarkSetsOld':'naiClearSetsOld',value?'Mark Old':'Clear Old',()=>
+        const b=action(value?'naiMarkSetsOld':'naiClearSetsOld',value?'Exclude from references':'Clear exclusions',()=>
           root.naiSaveOld(photos,value,()=>{chosenSets.clear();selectingSets=false}));
         b.disabled=!photos.some(m=>!!m.reference_old!==value);
         b.title='Apply to all '+photos.length+' current photos in the selected Sets';
@@ -1530,10 +1530,10 @@
         for(const value of [true,false]){
           if(!photos.some(m=>!!m.reference_old!==value))continue;
           const b=document.createElement('button');
-          b.textContent=(value?'Mark Set Old':'Clear Old from Set')+' · '+photos.length+' photos';
+          b.textContent=(value?'Exclude Set from references':'Clear Set exclusions')+' · '+photos.length+' photos';
           b.onclick=()=>root.naiSaveOld(photos,value);popup.append(b);
         }
-        const tag=document.createElement('button');tag.textContent='Tag Old photos';
+        const tag=document.createElement('button');tag.textContent='Reference exclusions';
         tag.onclick=()=>{if(!grid.classList.contains('tagOld'))root.naiToggleOld()};popup.append(tag);
       }
       const remove=document.createElement('button');remove.type='button';remove.id='naiDeleteOpenSet';
