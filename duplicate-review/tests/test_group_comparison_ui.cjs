@@ -59,6 +59,43 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/play
     assert(await page.evaluate(()=>data.sets.some(s=>s.members.length===11)));
     await dialog.getByRole('button',{name:'Undo last review'}).click();
     await page.waitForFunction(n=>data.sets.length===n&&!busy,original);
+    // Split the disposable comparison into two sections. Both use real
+    // offered photo IDs, so selection, approval and undo still hit the server.
+    const splitSections=async route=>{
+      const request=route.request().postDataJSON();
+      if(!request.related||!request.focused)return route.continue();
+      const response=await route.fetch(),json=await response.json();
+      const part=json.comparisons?.[0];
+      if(part?.photos.length===6){
+        const section=(photos,number,individual)=>({...part,photos,number,individual,
+          key:'section-'+number,ids:photos.map(p=>p.id),strong:photos.map(p=>p.id)});
+        json.comparisons=[section(part.photos.slice(0,3),10,false),section(part.photos.slice(3),11,true)];
+      }
+      await route.fulfill({response,json});
+    };
+    await page.route('**/likely-groups',splitSections);
+    const queue=page.locator('#matchQueue .match-queue-row');
+    await queue.nth(1).click();
+    await page.waitForFunction(()=>document.querySelectorAll('#matchQueue .match-queue-row')[1]?.getAttribute('aria-current')==='true');
+    await queue.first().click();
+    const multi=related.getByRole('button',{name:'Review 2 related groups'});
+    await multi.click();
+    assert.equal(await photos.count(),6);
+    assert.equal(await related.getByRole('button',{name:/^Check .*strong/}).count(),1);
+    await related.getByRole('button',{name:'Check 3 strong in group 10'}).click();
+    await photos.nth(3).getByRole('checkbox').check();
+    await photos.nth(5).getByRole('checkbox').click({modifiers:['Shift']});
+    assert.equal(await photos.nth(4).getByRole('checkbox').isChecked(),false);
+    await checked.waitFor();
+    await related.getByRole('button',{name:'Back to matches'}).click();
+    await related.locator('.comparison-tools').waitFor({state:'detached'});
+    await checked.waitFor();
+    await page.unroute('**/likely-groups',splitSections);
+    await dialog.getByRole('button',{name:/^Approve /}).first().click();
+    await page.waitForFunction(n=>data.sets.length===n+1&&!busy,original);
+    assert(await page.evaluate(()=>data.sets.some(s=>s.members.length===11)));
+    await dialog.getByRole('button',{name:'Undo last review'}).click();
+    await page.waitForFunction(n=>data.sets.length===n&&!busy,original);
     // A conflict is still individually selectable, outside the main grid.
     await page.route('**/likely-groups',async route=>{
       const request=route.request().postDataJSON();

@@ -1086,7 +1086,7 @@ class Organizer:
                     counts['fragment_candidates']=[i for score,i,_ in ranked[:min(strong,30)] if score>=FRAGMENT_SCORE and i not in checks]
                     # Internal comparison evidence only. Leave pagination and the first page untouched.
                     if group_window is not None:
-                        group_window.update((i,score>=FRAGMENT_SCORE) for score,i,_ in ranked[:90] if i not in checks)
+                        group_window.update((i,score) for score,i,_ in ranked[:90] if i not in checks)
                 if body.get('focused'):
                     ranked=ranked[:strong]
             # Keep strong individual matches together without expanding the

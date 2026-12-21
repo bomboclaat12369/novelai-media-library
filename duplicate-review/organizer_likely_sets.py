@@ -9,7 +9,7 @@ import post_filmstrip
 import post_pairs
 import outfit_evidence
 import download_posts
-from likely_shoots import PHOTO_REVIEW_RULE
+from likely_shoots import PHOTO_REVIEW_RULE, FOCUSED_SCORE, FRAGMENT_SCORE
 from likely_sets import RULE, proposal_key, review_queue
 from likely_shoots import RULE as COMPLETION_RULE, ShootFinder, eligible_additions, eligible_families, without_post
 from organizer_auto_sets import REVIEWED_ADDITIONS, live_memberships, matching_inputs, remaining
@@ -468,6 +468,20 @@ def mutual_fragments(organizer, rows, current, fragments, mixed, dismissed, unas
     fragments.sort(key=lambda f:'join_key' not in f)
 
 
+def comparison_support(ids, scores):
+    """Keep bulk eligibility separate from evidence for individual review."""
+    strong = [i for i in ids if scores[i] >= FRAGMENT_SCORE]
+    if len(strong)*4 >= len(ids)*3:
+        return strong, 'strong'
+    # Require more than a single shared pose. Only compare entire groups
+    # from the bounded window, even if their other views are less similar.
+    focused = sum(scores[i] >= FOCUSED_SCORE for i in ids)
+    if (focused >= 2 and focused*2 >= len(ids)
+            and (len(strong) >= 3 or max(scores[i] for i in ids) >= .90)):
+        return strong, 'individual'
+    return strong, None
+
+
 def comparison_groups(organizer, rows, current, window, existing, available, mixed, dismissed, unassigned_only):
     """Find review-only siblings. A weak member never qualifies for a bulk check."""
     members = current['members']
@@ -483,17 +497,17 @@ def comparison_groups(organizer, rows, current, window, existing, available, mix
                 or other.get('target') or other.get('check_individually') or not 2 <= len(ids) <= 32
                 or not set(ids) <= window.keys() or not set(ids) <= available):
             continue
-        strong = [i for i in ids if window[i]]
-        if len(strong) * 4 < len(ids) * 3:
+        strong, mode = comparison_support(ids,window)
+        if not mode:
             continue
         combined = members + ids
         if (len(set(combined)) != len(combined)
                 or any(mixed.intersection(organizer.catalog[i]['sources']) for i in combined)
                 or proposal_key(organizer.catalog,combined,None) in dismissed):
             continue
-        options.append((-len(strong)/len(ids), min(positions[i] for i in strong), number, strong))
+        options.append((-len(strong)/len(ids), min(positions[i] for i in strong), number, strong, mode))
     result = []
-    for _,_,number,strong in sorted(options)[:3]:
+    for _,_,number,strong,mode in sorted(options)[:3]:
         other = rows[number-1]
         ids = other['members']
         if (not suggested_shoots.compatible_profiles(current,other,organizer.vector_by_id)
@@ -504,10 +518,15 @@ def comparison_groups(organizer, rows, current, window, existing, available, mix
                           review=True,group_window=reverse)
         if not set(members) <= reverse.keys():
             continue
-        support = sum(reverse[i] for i in members)
-        if support * 4 >= len(members) * 3:
-            result.append(dict(number=number,key=other['key'],ids=ids,strong=strong,
-                               reverse_count=support,reverse_total=len(members)))
+        back, reverse_mode = comparison_support(members,reverse)
+        if not reverse_mode:
+            continue
+        individual = 'individual' in (mode,reverse_mode)
+        if individual and not suggested_shoots.compatible_profiles(
+                current,other,organizer.vector_by_id,extended=True):
+            continue
+        result.append(dict(number=number,key=other['key'],ids=ids,strong=strong,
+                           individual=individual,reverse_count=len(back),reverse_total=len(members)))
     return result
 
 
@@ -591,7 +610,8 @@ def related_page(organizer, review, body, state):
     for part in comparisons:
         part['photos'] = [photos[i] for i in part['ids']]
         for i in part['ids']:
-            seen[i].update(comparison_group=part['key'],comparison_rule='group-review-90-v1',
+            seen[i].update(comparison_group=part['key'],
+                           comparison_rule='group-review-individual-v1' if part['individual'] else 'group-review-90-v1',
                            strong_member=i in part['strong'],reverse_count=part['reverse_count'],
                            reverse_total=part['reverse_total'])
     if comparisons:
@@ -608,6 +628,7 @@ def related_page(organizer, review, body, state):
             result['fragments'] = []
         for fragment in result['fragments']:
             sibling=review.rows[fragment['number']-1]
+            fragment['key']=sibling['key']
             for ident in fragment['ids']:
                 seen[ident].update(suggested_group=sibling['key'],group_rule=sibling.get('rule_version'))
                 if fragment.get('join_key'):

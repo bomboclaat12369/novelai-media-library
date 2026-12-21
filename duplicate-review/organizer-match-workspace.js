@@ -187,12 +187,13 @@ function paintRelatedResults(area,r,actions){
   const node=el('div',undefined,'suggest-grid related-photo-grid');
   node.append(...photos.map(i=>actions.tile(i,photos)));parent.append(node);
  }
- const grouped=new Set();
+ const grouped=new Set(), groups=[];
  if(actions.checkFragment)for(const fragment of r.fragments||[]){
   const photos=r.images.filter(p=>fragment.ids.includes(p.id)&&!p.unavailable_reason&&!grouped.has(p.id));
   if(photos.length!==fragment.ids.length)continue;
   const row=el('div',undefined,'row');
   const join=fragment.join_key&&actions.canJoin?.(fragment);
+  if(actions.canJoin?.(fragment))groups.push({...fragment,photos,strong:fragment.ids});
   row.append(el('strong','Group '+fragment.number+(join?' · Two-way match':'')),
    button('Check all '+photos.length,()=>actions.checkFragment(photos),'small'));
   const block=join?el('section',undefined,'mutual-group'):additions;
@@ -206,12 +207,20 @@ function paintRelatedResults(area,r,actions){
   }
   for(const photo of photos)grouped.add(photo.id);
  }
- if(actions.checkFragment&&actions.compare)for(const part of r.comparisons||[]){
-  if(!actions.canJoin?.(part))continue;
-  const label='Compare group '+part.number+' · '+part.strong.length+' of '+part.ids.length+' strong';
-  const compare=button(label,()=>actions.compare(part),'small compare-group');
-  compare.title='Review this group separately before adding any photos';
-  additions.append(compare);
+ if(actions.checkFragment&&actions.compare){
+  const comparisons=(r.comparisons||[]).filter(part=>actions.canJoin?.(part));
+  groups.push(...comparisons);
+  if(groups.length>1){
+   const review=button('Review '+groups.length+' related groups',()=>actions.compare(groups),'small compare-group');
+   review.title='Check photos from several groups without leaving this shoot';
+   heading.after(review);
+  }
+  for(const part of comparisons){
+   const label='Compare group '+part.number+' · '+(part.individual?'Check individually':part.strong.length+' of '+part.ids.length+' strong');
+   const compare=button(label,()=>actions.compare([part]),'small compare-group');
+   compare.title='Review this group separately before adding any photos';
+   additions.append(compare);
+  }
  }
  const remaining=r.images.filter(p=>!grouped.has(p.id)&&!p.check_outfit);
  const checks=r.images.filter(p=>p.check_outfit);
@@ -373,7 +382,7 @@ function groupRelatedPanel(context){
     context.updatePosts(r.shoot_posts||[]);
     offset=r.offset||0;status.textContent='';
     paintRelatedResults(list,r,{inline:true,only:only.checked,focused:params.focused,checkFragment:context.checkFragment,
-     compare:part=>{if(current(n)&&context.canJoin(part))compareGroup(part,params)},
+     compare:parts=>{if(current(n)&&parts.every(context.canJoin))compareGroups(parts,params)},
      canJoin:context.canJoin,join:fragment=>{if(current(n))context.join(fragment)},
      expand:()=>{context.state.showAll=params.focused;list.scrollTop=0;schedule()},
      disableUse:g=>g.in_purgatory||g.id===context.state.target,
@@ -386,23 +395,34 @@ function groupRelatedPanel(context){
    finally{if(current(n))list.inert=false}
   },160);
  }
- function compareGroup(part,params){
-  const allowed=new Set([...params.ids,...part.ids]), strong=new Set(part.strong);
+ function compareGroups(parts,params){
+  const allowed=new Set([...params.ids,...parts.flatMap(part=>part.ids)]);
   comparison={keep:next=>next.target===params.target&&next.focused===params.focused&&
    next.suggestion_mode===params.suggestion_mode&&next.unassigned_only===params.unassigned_only&&
    !next.suggestion_reference&&next.ids.every(i=>allowed.has(i))&&
    params.ids.every(i=>context.state.selected.has(i))};
-  const matches=part.photos.filter(p=>strong.has(p.id)), rest=part.photos.filter(p=>!strong.has(p.id));
   const tools=el('div',undefined,'comparison-tools');
   const back=button('Back to matches',()=>schedule(true),'small quiet');
-  tools.append(back,button('Check '+matches.length+' strong',()=>context.checkFragment(matches),'small'));
-  list.replaceChildren(tools,el('h3','Group '+part.number));
-  list.append(el('p',part.reverse_count+' of '+part.reverse_total+' photos in the open group also match. Your checks stay selected when you go back.','muted'));
-  for(const [label,photos] of [['Strong matches',matches],['Check individually',rest]]){
-   if(!photos.length)continue;
-   const grid=el('div',undefined,'suggest-grid related-photo-grid');
-   for(const photo of photos)grid.append(context.tile(photo,photos));
-   list.append(el('div',label+' · '+photos.length,'section-title'),grid);
+  tools.append(back);
+  list.replaceChildren(tools,el('p','Your checks stay selected when you go back.','muted'));
+  for(const part of parts){
+   const strong=new Set(part.individual?[]:part.strong);
+   const matches=part.photos.filter(p=>strong.has(p.id)), rest=part.photos.filter(p=>!strong.has(p.id));
+   const row=el('div',undefined,'row');
+   row.append(el('h3','Group '+part.number));
+   if(matches.length){
+    const check=button('Check '+matches.length+' strong',()=>context.checkFragment(matches),'small');
+    if(parts.length>1)check.setAttribute('aria-label',check.textContent+' in group '+part.number);
+    (parts.length===1?tools:row).append(check);
+   }
+   list.append(row);
+   if(part.reverse_total)list.append(el('p',part.reverse_count+' of '+part.reverse_total+' photos in the open group also match.','muted'));
+   for(const [label,photos] of [['Strong matches',matches],['Check individually',rest]]){
+    if(!photos.length)continue;
+    const grid=el('div',undefined,'suggest-grid related-photo-grid');
+    for(const photo of photos)grid.append(context.tile(photo,part.individual?[photo]:photos));
+    list.append(el('div',label+' · '+photos.length,'section-title'),grid);
+   }
   }
   list.scrollTop=0;back.focus({preventScroll:true});
  }

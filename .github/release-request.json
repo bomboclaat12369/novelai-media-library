@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "id": "workbench-group-colors-2.0.157",
+  "id": "workbench-set-completion-2.0.158",
   "components": ["workbench"],
-  "workbench_notes": "Suggested shoots can flag conflicting clothing colors using both groups. Photo pairs from large compilation posts need stronger support before Check all appears. Individual suggestions remain available for manual review.",
+  "workbench_notes": "In Suggested shoots, review several related groups together without losing your checks. Extra comparisons use support from both groups and require individual photo selection. Draft and approval rules are unchanged.",
   "publish": true
 }

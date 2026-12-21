@@ -28,6 +28,24 @@ def partial_outfit(bulk,org,ids):
 
 
 class ShootTests(unittest.TestCase):
+    def test_extra_comparisons_guard_type_and_color_but_allow_layer_changes(self):
+        from unittest.mock import patch
+        from suggested_shoots import compatible_profiles
+        from test_auto_sets import descriptor
+        first,second = dict(members=list('01')),dict(members=list('23'))
+        def fits(kind,color,extended=True):
+            v = {i:descriptor({0:.06,16:.06,100:1}) for i in '01'}
+            v.update({i:descriptor({kind:.06,color:.06,100:1}) for i in '23'})
+            return compatible_profiles(first,second,v,extended=extended)
+        with patch('suggested_shoots.clothing.detail_axes',return_value=np.eye(48,768)), \
+             patch('suggested_shoots.clothing.classify',return_value=[dict(state='present')]*2) as states:
+            self.assertFalse(fits(1,17))
+            self.assertTrue(fits(1,17,False))
+            self.assertTrue(fits(1,16))
+            self.assertTrue(fits(0,17))
+            states.side_effect = [[dict(state='present')]*2,[dict(state='limited')]*2]
+            self.assertTrue(fits(1,17))
+
     def test_group_color_check_needs_repeated_visible_evidence_on_both_sides(self):
         from unittest.mock import patch
         from suggested_shoots import group_outfit_checks
@@ -233,10 +251,10 @@ class ShootTests(unittest.TestCase):
         first = dict(key='a',members=['0','1','2','3'])
         second = dict(key='b',members=['4','5','6','7'])
         org = Mock(catalog=self.items,vector_by_id=self.vectors)
-        window = {f'other{i}':True for i in range(31)}
-        window.update(dict.fromkeys(second['members'],True))
-        window['7'] = False
-        reverse = dict.fromkeys(first['members'],True)
+        window = {f'other{i}':.92 for i in range(31)}
+        window.update(dict.fromkeys(second['members'],.85))
+        window['7'] = .70
+        reverse = dict.fromkeys(first['members'],.85)
         org.related.side_effect = lambda *a,group_window,**kw:group_window.update(reverse)
         def run(**kwargs):
             options = dict(existing=set(),available=set(self.items),mixed=set(),dismissed=set(),unassigned_only=True)
@@ -249,13 +267,26 @@ class ShootTests(unittest.TestCase):
         self.assertFalse(run(dismissed={proposal_key(self.items,first['members']+second['members'],None)}))
         reverse.pop('3')
         self.assertFalse(run())
-        reverse.update({'3':False,'2':False})
+        reverse.update({'3':.70,'2':.70})
         self.assertFalse(run())
-        reverse['2'] = True
+        reverse['2'] = .85
         self.assertEqual(run()[0]['reverse_count'],3)
-        window['6'] = False
+        window['6'] = .70
         self.assertFalse(run())
-        window['6'] = True
+        window['4'] = .91
+        self.assertTrue(run()[0]['individual'])
+        self.assertFalse(run(available=set(self.items)-{'6'}))
+        window['5'] = .79
+        self.assertFalse(run())
+        window['5'] = .81
+        reverse['2'] = .70
+        self.assertFalse(run())
+        reverse['0'] = .91
+        self.assertTrue(run()[0]['individual'])
+        from unittest.mock import patch
+        with patch('suggested_shoots.clothing.classify',side_effect=lambda a:[dict(state='limited')]*len(a)):
+            self.assertFalse(run())
+        window['6'] = .85
         second['check_individually'] = True
         self.assertFalse(run())
 
@@ -266,9 +297,9 @@ class ShootTests(unittest.TestCase):
         second = dict(key='b',members=[str(n) for n in range(2,34)])
         rows = [first,second]
         org = Mock(catalog=self.items,vector_by_id=dict.fromkeys(self.items,self.vectors['0']))
-        org.related.side_effect = lambda *a,group_window,**kw:group_window.update(dict.fromkeys(first['members'],True))
+        org.related.side_effect = lambda *a,group_window,**kw:group_window.update(dict.fromkeys(first['members'],.86))
         def run():
-            window = dict.fromkeys(second['members'],True)
+            window = dict.fromkeys(second['members'],.86)
             return comparison_groups(org,rows,first,window,set(),set(self.items),set(),set(),False)
         self.assertFalse(related_fragments(rows,first,second['members']))
         part, = run()

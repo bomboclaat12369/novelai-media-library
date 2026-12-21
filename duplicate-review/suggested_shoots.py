@@ -195,18 +195,34 @@ def outfit_partition(members, vectors):
     return [[i for i,keep in zip(members,side) if keep] for side in (mask,~mask)]
 
 
-def compatible_profiles(first, second, vectors):
-    """Avoid rebuilding a split through a different group in the same post."""
-    if not (first.get('outfit_parent') or second.get('outfit_parent')):
+def compatible_profiles(first, second, vectors, *, extended=False):
+    """Guard split groups and lower-confidence comparisons against outfit changes."""
+    if not (extended or first.get('outfit_parent') or second.get('outfit_parent')):
         return True
     if first.get('outfit_parent') and first['outfit_parent']==second.get('outfit_parent'):
         return False
-    def average(row):
-        return np.mean([vectors[i][:768] for i in row['members']],axis=0)
     if any(i not in vectors for row in (first,second) for i in row['members']):
         return False
-    difference = (average(first)-average(second)) / np.sqrt(WEIGHTS[0])
-    return np.linalg.norm(clothing.detail_axes()[16:29] @ difference)<.09
+    views = [np.stack([vectors[i][:768] for i in row['members']]) / np.sqrt(WEIGHTS[0])
+             for row in (first,second)]
+    a,b = [clothing.detail_axes() @ v.mean(axis=0) for v in views]
+    x,y = a[16:29],b[16:29]
+    distance = np.linalg.norm(x-y)
+    if distance >= .09:
+        return False
+    if extended:
+        # One side can lose layers. If neither side offers enough clothing
+        # evidence, keep the normal review routes for this pair of groups.
+        states = [[c['state'] for c in clothing.classify(v)] for v in views]
+        if all(s.count('limited')*2 > len(s) for s in states):
+            return False
+        # A different garment type alone may just be a removed layer.
+        p,q = x.argmax(),y.argmax()
+        if (all('present' in s for s in states) and a[:16].argmax()!=b[:16].argmax()
+                and distance>=.06 and min(x[p],y[q])>=.05
+                and p!=q and not clothing.adjacent_color(p,q,NEIGHBORS)):
+            return False
+    return True
 
 
 def separate_outfits(rows, items, vectors, dismissed):
