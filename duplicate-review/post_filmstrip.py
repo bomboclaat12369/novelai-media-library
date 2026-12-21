@@ -135,6 +135,7 @@ def page(organizer, review, body):
             return organizer.posts[p]['label']
         kind = runs[0]['evidence'].get('rule_version')
         label = {post_pairs.PAIR:'Two-photo posts',post_pairs.SCATTERED:'Visual pairs',
+                 post_pairs.POST_PARTNERS:'Visual pairs within posts',
                  post_pairs.INDEPENDENT:'Visual pairs across sources'}.get(kind,'Shoots')
         return f"{label} {runs[0]['number']}–{runs[-1]['number']}"
     if body.get('include_queue'):

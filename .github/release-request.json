@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "id": "workbench-garment-profiles-2.0.155",
+  "id": "workbench-post-partners-2.0.156",
   "components": ["workbench"],
-  "workbench_notes": "Suggested shoots now compares garment type, color and pattern across multiple photos. Strongly conflicting outfits get separate review groups. Check outfit keeps uncertain additions individually selectable. Saved Sets and automatic placement stay unchanged.",
+  "workbench_notes": "Suggested shoots finds more same-post pairs after larger groups, checks outfit differences and limits bulk suggestions when the larger Set is uncertain. Filter by Post pair or a post number and #photo. All placements still require review.",
   "publish": true
 }

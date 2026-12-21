@@ -60,7 +60,31 @@ def adjacent_color(first, second, neighbors):
     return any(hues==set(pair) for pair in neighbors)
 
 
-def distinct_outfits(details, states, neighbors):
+def repeated_contrast(details, states, neighbors):
+    """A vivid minority color can warrant a check, never a split on its own."""
+    scores = details[:,16:29]
+    votes = {}
+    for i,(row,state) in enumerate(zip(scores,states)):
+        if state['state']=='limited':
+            continue
+        second,best = row.argsort()[-2:]
+        if (_COLORS[best] in ('black','gray','white','brown','beige')
+                or row[best]<.06 or row[best]-row[second]<.015):
+            continue
+        votes.setdefault(best,[]).append(i)
+    for color,group in votes.items():
+        if len(group)<2:
+            continue
+        for other,indices in votes.items():
+            if color==other or adjacent_color(color,other,neighbors):
+                continue
+            # A garment with both colors in the same view is ambiguous.
+            if scores[group,other].max()<=.01 and scores[indices,color].min()<0:
+                return True
+    return False
+
+
+def distinct_outfits(details, states, neighbors, *, views=None):
     """Two repeated outfit profiles, with every view confidently on one side."""
     if len(details)<4 or any(s['state']=='limited' for s in states):
         return None
@@ -91,9 +115,23 @@ def distinct_outfits(details, states, neighbors):
     # Shape alone cannot distinguish a new outfit from a removed layer.
     x,y = left[16:29],right[16:29]
     p,q = x.argmax(),y.argmax()
-    if min(x[p],y[q])<.045 or min(x[p]-y[p],y[q]-x[q])<.04 or np.linalg.norm(x-y)<.11:
+    if p==q or adjacent_color(p,q,neighbors):
         return None
-    return None if adjacent_color(p,q,neighbors) else mask
+    signal = min(x[p],y[q])
+    lead = min(x[p]-y[p],y[q]-x[q])
+    difference = np.linalg.norm(x-y)
+    if signal>=.045 and lead>=.04 and difference>=.11:
+        return mask
+    # For subtler contrasts, each photo must have a substantially better
+    # partner on its side even when the full setting and pose are considered.
+    if views is None or signal<.04 or lead<.025 or difference<.095:
+        return None
+    same = mask[:,None]==mask[None,:]
+    similarity = views @ views.T
+    np.fill_diagonal(similarity,-np.inf)
+    within = np.where(same,similarity,-np.inf).max(axis=1)
+    across = np.where(same,-np.inf,similarity).max(axis=1)
+    return mask if np.all(within-across>=.05) else None
 
 
 def check_outfit(refs, candidates, neighbors):

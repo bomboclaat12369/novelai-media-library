@@ -28,6 +28,102 @@ def partial_outfit(bulk,org,ids):
 
 
 class ShootTests(unittest.TestCase):
+    def test_partner_bulk_check_requires_reverse_support_and_compatible_profiles(self):
+        import post_pairs
+        from unittest.mock import Mock, patch
+        from organizer_likely_sets import mutual_fragments
+        row = dict(key='group',members=list('0123'))
+        other = dict(key='pair',members=list('45'),rule_version=post_pairs.POST_PARTNERS)
+        org = Mock(catalog=self.items,vector_by_id=self.vectors)
+        def offer(visible,checks=()):
+            org.related.return_value = dict(images=[dict(id=i) for i in visible],outfit_checks=checks)
+            fragments = [dict(number=2,ids=other['members'])]
+            mutual_fragments(org,[row,other],row,fragments,set(),set(),False)
+            return fragments
+        self.assertFalse(offer('0'))
+        self.assertFalse(offer('01',['0']))
+        self.assertEqual(len(offer('01')),1)
+        other['outfit_parent']='split'
+        with patch('suggested_shoots.clothing.detail_axes',return_value=np.eye(48,768)):
+            self.vectors['4']=self.vectors['5']=np.roll(self.vectors['0'],17)
+            self.assertFalse(offer('0123'))
+
+    def test_post_partners_require_two_clear_first_choices_after_larger_groups(self):
+        from test_auto_sets import descriptor
+        from likely_sets import proposal_key
+        import post_pairs, post_filmstrip
+        index = SourceIndex(self.items,self.posts)
+        vectors = {i:descriptor(int(i)) for i in '01234'}
+        vectors['1'] = descriptor({0:.9,1:.436})
+        families = {i:{i} for i in vectors}
+        def run(reserved=(),dismissed=()):
+            return recover(self.items,vectors,index,families,set(),set(dismissed),set(reserved))
+        pair, = run()
+        self.assertEqual(pair['members'],['0','1'])
+        self.assertEqual(pair['rule_version'],post_pairs.POST_PARTNERS)
+        self.assertIn(pair['rule_version'],post_pairs.PAIR_RULES)
+        self.assertEqual(pair['positions'],{'0':1,'1':2})
+        self.assertTrue(post_filmstrip.batches([pair]))
+        self.assertFalse(run(dismissed=[pair['key']]))
+        self.assertFalse(run(reserved=['1']))
+        self.items['1']['copies'] = [{'sha':'0'}]
+        self.assertFalse(run())
+        self.items['1']['copies'] = []
+        post = 'forum:mix'
+        original = index.orders[post]
+        index.orders[post] = original[:2]
+        self.assertFalse(run())  # leave receipt checks to the two-photo post rule
+        index.orders[post] = original+['other']*120
+        index.positions[post]['1'] = 108
+        self.assertFalse(run())  # a matching room across a compilation is insufficient
+        index.positions[post]['1'] = 1
+        nearby, = run()
+        self.assertEqual(nearby['key'],pair['key'])
+        self.assertEqual(nearby['positions'],pair['positions'])
+        self.assertLess(nearby['strength'],pair['strength'])  # no compact-post bonus
+        index.orders[post] = original
+        vectors['2'] = descriptor({0:.89,2:.456})
+        self.assertFalse(any(r['rule_version']==post_pairs.POST_PARTNERS for r in run()))
+        vectors['2'] = vectors['1']
+        larger, = run()
+        self.assertEqual(len(larger['members']),3)
+        self.assertFalse(run(dismissed=[proposal_key(self.items,['0','1','2'],None)]))
+
+    def test_subtle_colors_need_independent_partner_support(self):
+        from bulk import clothing
+        from video_outfits import NEIGHBORS
+        details = np.zeros((4,48))
+        details[:2,16] = details[2:,18] = .071
+        details[:2,0] = details[2:,1] = .04
+        states = [{'state':'uncertain'}]*4
+        def split(views):
+            return clothing.distinct_outfits(details,states,NEIGHBORS,views=views)
+        self.assertIsNone(split(np.ones((4,1))))
+        views = np.repeat(np.eye(2),2,axis=0)
+        self.assertEqual(split(views).tolist(),[True,True,False,False])
+        views[1] = views[3]
+        self.assertIsNone(split(views))
+
+    def test_repeated_color_warning_is_neutral_on_layers_and_nearby_hues(self):
+        from bulk import clothing
+        from video_outfits import NEIGHBORS
+        rows = np.zeros((3,48))
+        rows[:2,16+8] = .08
+        rows[2,16+8] = -.02
+        states = [{'state':'uncertain'} for _ in rows]
+        def warning():
+            return clothing.repeated_contrast(rows,states,NEIGHBORS)
+        rows[2,16+9] = .08  # teal alongside blue
+        self.assertFalse(warning())
+        rows[2,16+9] = 0
+        rows[2,16+7] = .08
+        self.assertTrue(warning())
+        states[2]['state'] = 'limited'
+        self.assertFalse(warning())
+        states[2]['state'] = 'uncertain'
+        rows[0,16+7] = .04  # both colors in the same garment
+        self.assertFalse(warning())
+
     def test_repeated_outfit_profiles_preserve_order_and_dismissals(self):
         from unittest.mock import patch
         from suggested_shoots import separate_outfits

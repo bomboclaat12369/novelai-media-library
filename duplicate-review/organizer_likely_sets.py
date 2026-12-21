@@ -221,7 +221,8 @@ def load_snapshot(organizer, body):
         reserved.update(i for row in pairs for i in row['members'])
         suggestions.extend(suggested_shoots.recover(review.items, review.vectors, source_index,
                                                     families, mixed, dismissed, reserved))
-        review.shoot_counts = dict(shoots=len(suggestions), pairs=len(pairs),
+        review.shoot_counts = dict(shoots=len(suggestions),
+                                   pairs=sum(r['rule_version'] in post_pairs.PAIR_RULES for r in suggestions),
                                    batch=sum(not r['check_individually'] for r in suggestions))
         if breadth == 'batch':
             review.strips = post_filmstrip.batches(suggestions)
@@ -429,11 +430,15 @@ def related_fragments(rows, current, candidates):
 def mutual_fragments(organizer, rows, current, fragments, mixed, dismissed, unassigned_only):
     """Confirm a whole second group against the open one. Never follow a chain."""
     members = current['members']
-    if (current.get('parent_group') or current.get('target') or current.get('check_individually')
-            or not 2 <= len(members) <= 12):
-        return
+    can_join = (not current.get('parent_group') and not current.get('target')
+                and not current.get('check_individually') and 2 <= len(members) <= 12)
+    def needs_support(other):
+        return any(r.get('rule_version')==post_pairs.POST_PARTNERS for r in (current,other))
+    supported = set()
+    fragments[:] = [f for f in fragments if suggested_shoots.compatible_profiles(
+        current,rows[f['number']-1],organizer.vector_by_id)]
     # Bound reverse ranking to the best few fully visible groups, on demand only.
-    for fragment in fragments[:3]:
+    for fragment in (fragments[:3] if can_join else []):
         other = rows[fragment['number']-1]
         combined = members + other['members']
         if (len(set(combined)) != len(combined)
@@ -443,8 +448,17 @@ def mutual_fragments(organizer, rows, current, fragments, mixed, dismissed, unas
             continue
         reverse = organizer.related(dict(ids=other['members'],focused=True,
                                          unassigned_only=unassigned_only),review=True)
+        if needs_support(other):
+            visible = {p['id'] for p in reverse['images']} - set(reverse.get('outfit_checks',()))
+            if len(visible.intersection(members))*2<len(members):
+                continue
+            supported.add(fragment['number'])
         if set(members) <= set(reverse.get('fragment_candidates',())):
             fragment.update(join_key=other['key'],combined=len(combined))
+    # A pair can be internally convincing but unrelated to the open Set.
+    # The individual photos remain accessible when reverse support is weak.
+    fragments[:] = [f for f in fragments if f['number'] in supported
+                    or not needs_support(rows[f['number']-1])]
     fragments.sort(key=lambda f:'join_key' not in f)
 
 
@@ -476,7 +490,8 @@ def comparison_groups(organizer, rows, current, window, existing, available, mix
     for _,_,number,strong in sorted(options)[:3]:
         other = rows[number-1]
         ids = other['members']
-        if suggested_shoots.outfit_warning(members+ids,organizer.vector_by_id):
+        if (not suggested_shoots.compatible_profiles(current,other,organizer.vector_by_id)
+                or suggested_shoots.outfit_warning(members+ids,organizer.vector_by_id)):
             continue
         reverse = {}
         organizer.related(dict(ids=ids,focused=True,unassigned_only=unassigned_only),
@@ -576,6 +591,8 @@ def related_page(organizer, review, body, state):
         if result['fragments'] and set(row['members']) <= free:
             mutual_fragments(organizer,review.rows,row,result['fragments'],mixed,dismissed,
                              body.get('unassigned_only') is True)
+        elif result['fragments']:
+            result['fragments'] = []
         for fragment in result['fragments']:
             sibling=review.rows[fragment['number']-1]
             for ident in fragment['ids']:
@@ -703,6 +720,12 @@ def page(organizer, review, body, state):
                                 name=sets.get(r['target'], {}).get('name', ''),
                                 post=organizer.posts.get(r['posts'].get(r['members'][0]), {}).get('label', ''))
                            for r in rows]
+        if review.breadth=='shoots':
+            for entry,group in zip(answer['queue'],rows):
+                # Keep each position attached to its own post in multi-post groups.
+                entry['locations'] = [[organizer.posts.get(group['posts'].get(i),{}).get('label',''),
+                                       group['positions'].get(i)] for i in group['members']]
+                entry['post_pair'] = group['rule_version']==post_pairs.POST_PARTNERS
     if not rows:
         return answer
     row = rows[offset]

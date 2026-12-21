@@ -34,6 +34,18 @@ const {chromium}=require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/playwr
   await ready();
   await page.getByRole('combobox',{name:'Destination Set'}).waitFor();
   assert.equal(await page.locator('.likely-suggestions input[type=checkbox]').count(),2);
+  const search=page.getByRole('searchbox',{name:'Filter by post, group or #photo'});
+  const visible=page.locator('#matchQueue .match-queue-row:visible');
+  await search.fill('weekend archive #1');
+  assert.equal(await visible.count(),1);
+  const first=await visible.first().innerText();
+  await search.fill('Weekend archive #55');
+  assert.equal(await visible.count(),1);
+  assert.equal(await visible.first().innerText(),first);
+  await search.fill('Weekend archive #109');
+  assert.equal(await visible.count(),0);
+  await search.fill('');
+  assert(await visible.count()>8);
   await page.getByRole('combobox',{name:'Suggestion range'}).selectOption('closest');
   await ready();
   const warning=page.getByText(/^Possible outfit change/);

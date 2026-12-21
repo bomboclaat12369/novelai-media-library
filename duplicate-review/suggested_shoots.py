@@ -6,10 +6,11 @@ from video_outfits import NEIGHBORS, clothing_clash
 from bulk import clothing
 
 from likely_sets import identities, proposal_key
-from set_matching import WEIGHTS, channel_agreement, evidence_vectors, post_ids
+from set_matching import WEIGHTS, channel_agreement, evidence_vectors, independent_photos, post_ids
 
 RULE = 'shoot-neighbors-v4'
 RECOVERY = 'outfit-neighbors-v2'
+POST_PARTNERS = 'remaining-post-partners-v1'
 SETTING_FLOOR = .4
 MAX_SHOOT = 80
 
@@ -146,12 +147,27 @@ def outfit_colors(members, vectors):
 def outfit_partition(members, vectors):
     if len(members)<4:
         return None
-    outfits = np.stack([vectors[i][:768] for i in members]) / np.sqrt(WEIGHTS[0])
+    views = np.stack([vectors[i] for i in members])
+    outfits = views[:,:768] / np.sqrt(WEIGHTS[0])
     details = outfits @ clothing.detail_axes().T
-    mask = clothing.distinct_outfits(details,clothing.classify(outfits),NEIGHBORS)
+    mask = clothing.distinct_outfits(details,clothing.classify(outfits),NEIGHBORS,views=views)
     if mask is None:
         return None
     return [[i for i,keep in zip(members,side) if keep] for side in (mask,~mask)]
+
+
+def compatible_profiles(first, second, vectors):
+    """Avoid rebuilding a split through a different group in the same post."""
+    if not (first.get('outfit_parent') or second.get('outfit_parent')):
+        return True
+    if first.get('outfit_parent') and first['outfit_parent']==second.get('outfit_parent'):
+        return False
+    def average(row):
+        return np.mean([vectors[i][:768] for i in row['members']],axis=0)
+    if any(i not in vectors for row in (first,second) for i in row['members']):
+        return False
+    difference = (average(first)-average(second)) / np.sqrt(WEIGHTS[0])
+    return np.linalg.norm(clothing.detail_axes()[16:29] @ difference)<.09
 
 
 def separate_outfits(rows, items, vectors, dismissed):
@@ -167,7 +183,7 @@ def separate_outfits(rows, items, vectors, dismissed):
             if key in dismissed:
                 continue
             part = dict(row,key=key,members=members,outfit_parent=row['key'],
-                        parent_rule=row['rule_version'],rule_version='garment-split-v1',
+                        parent_rule=row['rule_version'],rule_version='garment-split-v2',
                         run_reason='Repeated differences in clothing and color suggest separate outfits.')
             for field in ('positions','posts'):
                 part[field] = {k:v for k,v in row[field].items() if k in members}
@@ -182,8 +198,11 @@ def outfit_warning(members, vectors):
     outfits = np.stack([vectors[i][:768] for i in members]) / np.sqrt(WEIGHTS[0])
     # Don't use absent or ambiguous clothing to split a shoot.
     states = clothing.classify(outfits)
-    colors = set(clothing.clear_colors(outfits @ clothing.detail_axes().T, states)) - {None}
+    details = outfits @ clothing.detail_axes().T
+    colors = set(clothing.clear_colors(details, states)) - {None}
     if any(clothing_clash(a,b) for a in colors for b in colors):
+        return True
+    if len(members)>=3 and clothing.repeated_contrast(details,states,NEIGHBORS):
         return True
     dressed = outfits[[r['state']=='present' for r in states]]
     return bool(len(dressed)>=3 and (dressed @ dressed.T).min()<.70)
@@ -197,6 +216,7 @@ def outfit_links(ids, matrix, sources, index):
     details = matrix[:,:768] @ clothing.detail_axes().T / np.sqrt(WEIGHTS[0])
     edges = defaultdict(dict)
     seeds = []
+    partners = []
     for i, ident in enumerate(ids):
         candidates = set(top[i])
         for post in sources[i]:
@@ -232,9 +252,19 @@ def outfit_links(ids, matrix, sources, index):
             if score < .80:
                 continue
             edges[i][j] = edges[j][i] = float(score)
+            # Compare against the runner-up on both sides before taking away
+            # larger groups. A missing competitor must not manufacture a pair.
+            if (shared and score>=.90 and visual>=.75 and garment>=.75 and outer>=.60
+                    and delta<=.12 and top[i][0]==j and top[j][0]==i
+                    and len(top[i])>=2 and len(top[j])>=2
+                    and all(len(index.orders[p])>2 for p in shared)):
+                lead = visual-max(float(matrix[i] @ matrix[top[i][1]]),
+                                  float(matrix[j] @ matrix[top[j][1]]))
+                if lead>=.025:
+                    partners.append((-float(score),i,j,lead))
             if score >= .94 and (same_upload or compact or (j in top[i][:10] and i in top[j][:10])):
                 seeds.append((-float(score),min(i,j),max(i,j)))
-    return sorted(seeds), edges
+    return sorted(seeds), edges, sorted(partners)
 
 
 def recover(items, vectors, index, families, mixed, dismissed, reserved):
@@ -255,7 +285,7 @@ def recover(items, vectors, index, families, mixed, dismissed, reserved):
     def origin(posts):
         return min(posts, key=lambda p:(len(index.orders[p]),p), default=None)
 
-    seeds, edges = outfit_links(ids, np.stack([valid[i] for i in ids]), sources, index)
+    seeds, edges, partners = outfit_links(ids, np.stack([valid[i] for i in ids]), sources, index)
     taken, rows = set(), []
     for _, i, j in seeds:
         if i in taken or j in taken:
@@ -305,7 +335,31 @@ def recover(items, vectors, index, families, mixed, dismissed, reserved):
                          reference_evidence={}, rule_version=RECOVERY,
                          run_reason='Similar outfit details and surroundings. Check that these photos belong together.',
                          strength=round(min(edges[a][b] for n,a in enumerate(group) for b in group[:n]),5)))
-    return separate_outfits(rows,items,valid,dismissed)
+    result = separate_outfits(rows,items,valid,dismissed)
+    # Mutual first choices are disjoint. Keep every earlier group, including
+    # dismissed groups, ahead of these last two-photo suggestions.
+    for score,i,j,lead in partners:
+        if i in taken or j in taken:
+            continue
+        # For compilations use the original positions, never gaps compressed
+        # by earlier approvals. A shared compilation alone is insufficient.
+        shared = sources[i] & sources[j]
+        post = origin({p for p in shared if len(index.orders[p])<=MAX_SHOOT or
+                       abs(index.positions[p][ids[i]]-index.positions[p][ids[j]])<=32})
+        if post is None:
+            continue
+        members = sorted([ids[i],ids[j]],key=index.positions[post].__getitem__)
+        key = proposal_key(items,members,None)
+        if key in dismissed or not independent_photos(items,members) or outfit_warning(members,valid):
+            continue
+        result.append(dict(key=key,members=members,posts=dict.fromkeys(members,post),
+                           positions={k:index.positions[post][k]+1 for k in members},
+                           outfit_warning=False,check_individually=False,
+                           target=None,alternatives=[],references=[],source_links=[],
+                           reference_evidence={},rule_version=POST_PARTNERS,
+                           run_reason='Closest remaining match in the same post. Check for a larger Set.',
+                           strength=round(-score,5),neighbor_margin=round(lead,6)))
+    return result
 
 
 def suggestions(items, vectors, free, mixed, dismissed, index, families=None, reserved=None):

@@ -6,12 +6,12 @@ import numpy as np
 import download_posts
 from likely_sets import proposal_key
 from set_matching import channel_agreement, evidence_vectors, independent_photos, post_ids
-from suggested_shoots import MAX_SHOOT, neighborhoods, outfit_warning
+from suggested_shoots import MAX_SHOOT, POST_PARTNERS, neighborhoods, outfit_warning
 
 PAIR = 'two-photo-post-v1'
 SCATTERED = 'scattered-post-v1'
 INDEPENDENT = 'separate-source-neighbors-v2'
-PAIR_RULES = (PAIR, SCATTERED, INDEPENDENT)
+PAIR_RULES = (PAIR, SCATTERED, INDEPENDENT, POST_PARTNERS)
 
 
 def complete_receipts(database, items, orders):

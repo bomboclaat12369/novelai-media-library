@@ -95,7 +95,9 @@ const matchWorkspace = (() => {
   const old=queue.querySelector('.review-rows');
   const scroll=changed?0:old?.scrollTop||0;
   const rail=el('div',undefined,'review-rows');
-  const search=el('input');search.type='search';search.placeholder=matched?'Find matched Set':'Filter this list';
+  const search=el('input');search.type='search';
+  search.placeholder=matched?'Find matched Set':list==='shoots'?'Filter by post, group or #photo':'Filter this list';
+  if(list==='shoots')search.title='Enter a post and photo number, like 12345 #7, or type Post pair';
   search.setAttribute('aria-label',search.placeholder);
   search.value=filter;
   queue.replaceChildren(range);
@@ -111,7 +113,7 @@ const matchWorkspace = (() => {
    const im=el('img');im.alt='';im.loading='lazy';im.src=imageURL(g.cover,120);
    const words=el('span');
    const note=matched?g.reviewed+' / '+g.count+' reviewed'+(g.under_review?' · On hold':''):
-    g.count+' photos'+(g.post?' · '+g.post:'');
+    (g.post_pair?'Post pair':g.count+' photos')+(g.post?' · '+g.post:'');
    words.append(el('strong',g.name||'Group '+(i+1)),el('small',note));
    item.title=words.firstChild.textContent+' · '+note;
    if(matched&&g.reviewed===g.count)item.classList.add('review-complete');
@@ -119,8 +121,14 @@ const matchWorkspace = (() => {
   }
   function applyFilter(){
    let shown=0;
-   for(const row of rail.children){
-    row.hidden=!row.title.toLowerCase().includes(filter.trim().toLowerCase());
+   const query=filter.trim().toLowerCase();
+   const photo=list==='shoots'&&query.match(/(?:^|\s)#(\d+)$/);
+   const post=photo?query.slice(0,photo.index).trim():query;
+   for(const [i,row] of [...rail.children].entries()){
+    const locations=queueRows[i].locations||[];
+    row.hidden=photo
+     ?!locations.some(([label,n])=>n===Number(photo[1])&&label.toLowerCase().includes(post))
+     :!row.title.toLowerCase().includes(query)&&!locations.some(([label])=>label.toLowerCase().includes(query));
     if(!row.hidden)shown++;
    }
    title.textContent=(shown===size?'':shown+' of ')+size+' '+unit;

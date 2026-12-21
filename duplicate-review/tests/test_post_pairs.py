@@ -43,6 +43,40 @@ def swatch(n):
 
 
 class Pairs(unittest.TestCase):
+    def test_post_partners_review_save_and_undo(self):
+        with tempfile.TemporaryDirectory() as d:
+            engine,bulk,org,ids=fixture(d)
+            try:
+                with bulk.db() as db:
+                    for n,i in enumerate(ids):
+                        raw = np.zeros((3,768),np.float32)
+                        raw[:,6 if n==7 else n] = 1.
+                        db.execute('INSERT OR REPLACE INTO vectors VALUES (?,?,?)',(i,org.recipe,raw.tobytes()))
+                org.bound=None
+                before=org.sets()
+                job=bulk.current['id']
+                page=load_page(org,dict(job=job,breadth='pairs',include_queue=True))
+                self.assertEqual(page['shoot_counts']['pairs'],1)
+                self.assertTrue(page['post_label'].startswith('Visual pairs within posts'))
+                row,=page['runs']
+                self.assertCountEqual(row['ids'],ids[6:8])
+                queue=load_page(org,dict(job=job,breadth='shoots',include_queue=True))['queue']
+                entry,=[r for r in queue if r['post_pair']]
+                self.assertEqual([n for label,n in entry['locations']],[1,2])
+                self.assertEqual(org.sets(),before)
+                req=dict(job=job,scope=org.scope,session=page['session'],revision=0,
+                         request_id=uuid.uuid4().hex,post=page['queue'][0]['key'],drafts=[dict(ids=row['ids'])])
+                saved=org.mutate('save_filmstrip',req)
+                self.assertEqual(len(org.sets()),len(before)+1)
+                with org.db() as db:
+                    event=json.loads(db.execute("SELECT payload FROM tracking_events WHERE kind='decision.save_filmstrip'").fetchone()[0])
+                    evidence=event['suggested'][0]['evidence']
+                    self.assertEqual(evidence['rule_version'],post_pairs.POST_PARTNERS)
+                    self.assertGreater(evidence['neighbor_margin'],0)
+                org.mutate('undo',dict(job=job,scope=org.scope,revision=saved['save_receipt']['revision']))
+                self.assertEqual(org.sets(),before)
+            finally:org.finish_shoots.close()
+
     def test_isolated_pair_requires_clear_lead_and_compatible_clothes(self):
         from organizer_finish_shoot import SourceIndex
         from test_auto_sets import descriptor
