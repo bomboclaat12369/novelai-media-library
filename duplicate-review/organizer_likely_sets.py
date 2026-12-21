@@ -452,6 +452,12 @@ def mutual_fragments(organizer, rows, current, fragments, mixed, dismissed, unas
             visible = {p['id'] for p in reverse['images']} - set(reverse.get('outfit_checks',()))
             if len(visible.intersection(members))*2<len(members):
                 continue
+            # In a compilation one shared pose can link two unrelated pairs.
+            if len(members)==len(other['members'])==2 and not set(members)<=visible:
+                shared = set(current.get('posts',{}).values()) & set(other.get('posts',{}).values())
+                if any(len(organizer.posts[p]['ids']) > suggested_shoots.MAX_SHOOT
+                       for p in shared if p in organizer.posts):
+                    continue
             supported.add(fragment['number'])
         if set(members) <= set(reverse.get('fragment_candidates',())):
             fragment.update(join_key=other['key'],combined=len(combined))
@@ -546,7 +552,15 @@ def related_page(organizer, review, body, state):
     result['shoot_posts'] = sorted(posts.values(), key=lambda p: (-p['shared'], p['label'], p['id']))
     connected.update((p['id'], p['anchor_id']) for p in [*result['posts'], *result['shoot_posts']])
     comparisons = []
+    checks = set(result.pop('outfit_checks',()))
     if window and set(row['members']) <= free:
+        visible = {p['id'] for p in result['images']} & window.keys()
+        conflicts = suggested_shoots.group_outfit_checks(row,review.rows,visible,organizer.vector_by_id)
+        if conflicts:
+            checks.update(conflicts)
+            for i in conflicts:
+                window.pop(i)
+            result['fragment_candidates'] = [i for i in result.get('fragment_candidates',()) if i not in conflicts]
         first = related_fragments(review.rows,row,[i for i in result.get('fragment_candidates',())
                                                    if i in available and i not in blocked])
         comparisons = comparison_groups(organizer,review.rows,row,window,{f['number'] for f in first},
@@ -557,7 +571,6 @@ def related_page(organizer, review, body, state):
             if i not in photos:
                 photos[i] = dict(organizer.image(i),reason='Group comparison',sets=[])
     memberships = photo_memberships(organizer, groups, set(photos))
-    checks = set(result.pop('outfit_checks',()))
     for photo in photos.values():
         ident = photo['id']
         photo.update(memberships[ident])

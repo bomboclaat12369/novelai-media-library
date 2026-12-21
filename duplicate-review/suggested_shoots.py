@@ -144,6 +144,45 @@ def outfit_colors(members, vectors):
     return clothing.clear_colors(outfits @ clothing.detail_axes().T, clothing.classify(outfits))
 
 
+def group_outfit_checks(current, rows, candidates, vectors):
+    """Use both groups' repeated color evidence only for focused review."""
+    def profile(row):
+        ids = row['members']
+        if not 2 <= len(ids) <= MAX_SHOOT or any(i not in vectors for i in ids):
+            return None
+        views = np.stack([vectors[i][:768] for i in ids]) / np.sqrt(WEIGHTS[0])
+        if any(c['state']=='limited' for c in clothing.classify(views)):
+            return None
+        return views @ clothing.detail_axes()[16:29].T
+
+    if not candidates:
+        return set()
+    left = profile(current)
+    if left is None:
+        return set()
+    x = left.mean(axis=0)
+    p = x.argmax()
+    checks = set()
+    for other in rows:
+        if (other is current or other.get('check_individually') or other.get('parent_group')
+                or other.get('target') or candidates.isdisjoint(other['members'])):
+            continue
+        right = profile(other)
+        if right is None:
+            continue
+        y = right.mean(axis=0)
+        q = y.argmax()
+        if p == q or clothing.adjacent_color(p,q,NEIGHBORS):
+            continue
+        # Compare each leading color to the competing one across poses.
+        # A single vivid view or a change of layers is weak evidence.
+        if (min(x[p],y[q]) >= .035 and min(x[p]-x[q],y[q]-y[p]) >= .02
+                and np.linalg.norm(x-y) >= .10
+                and min((left[:,p]>left[:,q]).mean(),(right[:,q]>right[:,p]).mean()) >= .8):
+            checks.update(candidates.intersection(other['members']))
+    return checks
+
+
 def outfit_partition(members, vectors):
     if len(members)<4:
         return None

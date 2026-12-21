@@ -20,7 +20,7 @@ def appearance_scores(matrix, references, outfit):
     return matrix @ references.T
 
 
-PHOTO_REVIEW_RULE = 'shoot-review-outfit-details-v5'
+PHOTO_REVIEW_RULE = 'shoot-review-outfit-details-v6'
 FOCUSED_SCORE = .80
 FRAGMENT_SCORE = .84
 

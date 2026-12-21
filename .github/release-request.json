@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "id": "workbench-post-partners-2.0.156",
+  "id": "workbench-group-colors-2.0.157",
   "components": ["workbench"],
-  "workbench_notes": "Suggested shoots finds more same-post pairs after larger groups, checks outfit differences and limits bulk suggestions when the larger Set is uncertain. Filter by Post pair or a post number and #photo. All placements still require review.",
+  "workbench_notes": "Suggested shoots can flag conflicting clothing colors using both groups. Photo pairs from large compilation posts need stronger support before Check all appears. Individual suggestions remain available for manual review.",
   "publish": true
 }

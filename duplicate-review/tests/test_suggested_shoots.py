@@ -28,6 +28,47 @@ def partial_outfit(bulk,org,ids):
 
 
 class ShootTests(unittest.TestCase):
+    def test_group_color_check_needs_repeated_visible_evidence_on_both_sides(self):
+        from unittest.mock import patch
+        from suggested_shoots import group_outfit_checks
+        from test_auto_sets import descriptor
+        left,right = dict(members=list('01')),dict(members=list('234'))
+        vectors = {i:descriptor(19 if i in '01' else 23) for i in '01234'}
+        def check():
+            return group_outfit_checks(left,[left,right],{'2'},vectors)
+        with patch('suggested_shoots.clothing.detail_axes',return_value=np.eye(48,768)), \
+             patch('suggested_shoots.clothing.classify',side_effect=lambda x:[dict(state='uncertain')]*len(x)):
+            self.assertEqual(check(),{'2'})
+            self.assertEqual(group_outfit_checks(right,[left,right],{'0'},vectors),{'0'})
+            with patch('suggested_shoots.clothing.classify',return_value=[dict(state='limited')]):
+                self.assertFalse(check())
+            right['check_individually'] = True
+            self.assertFalse(check())
+            right['check_individually'] = False
+            vectors['4'] = descriptor(19)
+            self.assertFalse(check())
+            vectors.update({i:descriptor(20) for i in '234'})  # Adjacent red and pink
+            self.assertFalse(check())
+            del vectors['4']
+            self.assertFalse(check())
+
+    def test_compilation_pair_needs_both_reverse_matches_for_bulk_selection(self):
+        from unittest.mock import Mock
+        from organizer_likely_sets import mutual_fragments
+        from suggested_shoots import MAX_SHOOT, POST_PARTNERS
+        row = dict(key='a',members=list('01'),posts={'0':'p','1':'p'},rule_version=POST_PARTNERS)
+        other = dict(key='b',members=list('23'),posts={'2':'p','3':'p'},rule_version=POST_PARTNERS)
+        org = Mock(catalog=self.items,vector_by_id=self.vectors)
+        def offer(count,visible):
+            org.posts = {'p':dict(ids=list(range(count)))}
+            org.related.return_value = dict(images=[dict(id=i) for i in visible])
+            fragments = [dict(number=2,ids=other['members'])]
+            mutual_fragments(org,[row,other],row,fragments,set(),set(),False)
+            return fragments
+        self.assertTrue(offer(MAX_SHOOT,'0'))
+        self.assertFalse(offer(MAX_SHOOT+1,'0'))
+        self.assertTrue(offer(MAX_SHOOT+1,'01'))
+
     def test_partner_bulk_check_requires_reverse_support_and_compatible_profiles(self):
         import post_pairs
         from unittest.mock import Mock, patch
@@ -251,6 +292,13 @@ class ShootTests(unittest.TestCase):
             self.assertNotIn('comparisons',related(ids=members[:-1]))
             self.assertNotIn('comparisons',related(suggestion_reference=members[0]))
             from unittest.mock import patch
+            with patch('suggested_shoots.group_outfit_checks',return_value={ids[12]}) as check:
+                cautious = related()
+                self.assertTrue(next(p for p in cautious['images'] if p['id']==ids[12])['check_outfit'])
+                self.assertNotIn('comparisons',cautious)
+                related(focused=False)
+                related(ids=members[:-1])
+                check.assert_called_once()
             with patch('likely_shoots.outfit_checks',return_value={ids[12]}):
                 cautious = related()
                 self.assertTrue(next(p for p in cautious['images'] if p['id']==ids[12])['check_outfit'])
