@@ -3,7 +3,7 @@
 - Walker’s standing instruction (2026-11-13) is to test, push, publish and
   verify requested updates in the same task. Honor an explicit instruction
   to hold publication. For new or revised card artwork, show the draft in
-  Media Library & Battles and wait for Walker to approve the final design.
+  Card Art and wait for Walker to approve the final design.
   A feature using already approved artwork follows the ordinary update rule.
   Follow Walker’s directions about sending work to other chats.
 - For any publishing work, read `tools/PUBLISHING.md` first. Use the source
