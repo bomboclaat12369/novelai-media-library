@@ -508,7 +508,7 @@
       autoUrl.focus();
       return;
     }
-    autoAction('auto-start',{urls:selectedUrls(),mode:autoMedia.value,full_scan:scanMode.value==='full'});
+    autoAction('auto-start',{urls:selectedUrls(),mode:autoMedia.value,full_scan:scanMode.value==='full',replace:resumeToken});
   },'primary');
   const autoResume=button('Resume',()=>autoAction('auto-start',{resume:resumeToken}),'primary');
   const autoPause=button('Pause',()=>autoAction('download-pause',{}));

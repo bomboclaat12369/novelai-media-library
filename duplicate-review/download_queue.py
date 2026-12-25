@@ -91,12 +91,16 @@ def confirmed_state(directory, record):
     return 'quarantined' if reviewed_move(directory,path,digest) else 'recovery'
 
 
+class WorkerBusy(ValueError):
+    exit_code = 75
+
+
 @contextmanager
-def single_worker(directory):
+def single_worker(directory, name="active.lock"):
     """The OS drops this lock if Workbench or its extractor exits unexpectedly."""
     root = Path(directory)
     root.mkdir(parents=True, exist_ok=True)
-    with (root / "active.lock").open("a+b") as lock:
+    with (root / name).open("a+b") as lock:
         lock.seek(0)
         try:
             if os.name == "nt":
@@ -106,8 +110,48 @@ def single_worker(directory):
                 import fcntl
                 fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError as error:
-            raise ValueError("A source pilot is already running for this collection.") from error
+            raise WorkerBusy("A source pilot is already running for this collection.") from error
+        yield lock
+
+
+@contextmanager
+def download_session(directory, token=None):
+    """Own the entire run, including gaps between independently locked extractors."""
+    with single_worker(directory, "session.lock") as lock:
+        # A previous version or an orphaned extractor may hold only active.lock.
+        with single_worker(directory):
+            # Windows locks byte zero. Leave the owner readable starting at byte one.
+            lock.truncate(1)
+            lock.seek(1)
+            lock.write((token or "busy").encode("ascii"))
+            lock.flush()
         yield
+
+
+def live_download(directory, candidates):
+    """Return (busy, pausable token). Stale lock files alone are never evidence."""
+    path = directory / "session.lock"
+    if not path.is_file() and not (directory / "active.lock").is_file():
+        return False, None
+    try:
+        # Keep this probe until the legacy probe ends so a new session cannot
+        # start between them and find its first extractor blocked by a reader.
+        with single_worker(directory, "session.lock"):
+            if not candidates:
+                return False, None
+            try:
+                with single_worker(directory):
+                    return False, None
+            except WorkerBusy:
+                # A legacy worker has no owner record. Never choose between runs.
+                token = next(iter(candidates)) if len(candidates) == 1 else None
+    except WorkerBusy:
+        with path.open("rb", buffering=0) as owner:
+            owner.seek(1)
+            token = owner.read(33).decode("ascii", errors="replace")
+    if token in candidates and isinstance(token, str) and re.fullmatch("[a-f0-9]{32}", token):
+        return True, token
+    return True, None
 
 
 def intake_name(state, path, digest):

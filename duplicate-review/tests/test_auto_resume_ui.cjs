@@ -6,7 +6,7 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES + '/pl
 
 (async () => {
   const fixture = spawn(process.env.WORKBENCH_PYTHON || 'python3',
-    ['-B','duplicate-review/tests/serve_organizer.py','--download-preview','--auto-download'], {stdio:['pipe','pipe','inherit']});
+    ['-B','duplicate-review/tests/serve_organizer.py','--download-preview','--auto-download','--separate-downloader'], {stdio:['pipe','pipe','inherit']});
   let browser;
   try {
     const lines = createInterface({input:fixture.stdout});
@@ -25,6 +25,11 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES + '/pl
     const meter=page.locator('.ad-source progress');
     await page.getByText(/9 of ≈25 posts checked/).waitFor({timeout:12000});
     assert.equal(await meter.getAttribute('value'),'36');
+    await page.reload();
+    await page.getByRole('button',{name:/^↓ X · \d+ checked/}).first().click({timeout:8000});
+    await page.getByText('Auto-download · Running',{exact:true}).waitFor({timeout:4000});
+    assert.equal(await page.getByRole('button',{name:'Resume',exact:true}).count(),0);
+    assert.equal(await page.getByText(/Interrupted/).count(),0);
     await page.getByRole('button',{name:'Pause',exact:true}).click();
     const resume=page.getByRole('button',{name:'Resume',exact:true});
     await resume.waitFor();

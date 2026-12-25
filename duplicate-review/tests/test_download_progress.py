@@ -2,6 +2,8 @@
 from contextlib import closing
 import json
 from pathlib import Path
+import subprocess
+import threading
 import sys, tempfile, time, unittest
 from unittest.mock import patch
 from PIL import Image
@@ -12,7 +14,7 @@ import auto_progress as progress
 import auto_sources as feeds
 import download_instagram as ig
 from download_pilot import DownloadPilot
-from download_queue import DownloadQueue
+from download_queue import DownloadQueue, WorkerBusy, download_session, single_worker
 from download_thread import ThreadIndex,page_posts,thread_status
 
 
@@ -36,6 +38,134 @@ class ProgressTests(unittest.TestCase):
         self.assertFalse(result['running'])
         self.assertNotIn('error',result)
         return result
+
+    def wait_for_stop(self):
+        for _ in range(500):
+            if not self.pilot.active:
+                return
+            time.sleep(.02)
+        self.fail("Download did not release the collection.")
+
+    def test_second_window_tracks_and_pauses_live_auto_without_resetting_progress(self):
+        auto.save(self.q,self.ig,[])
+        entered,release=threading.Event(),threading.Event()
+        def sync(queue,install,src,archives,mode,update,paused,token):
+            src.update(phase='Checking',checked=23,saved=21)
+            update()
+            with closing(queue.connect()) as db,db:
+                db.execute('INSERT INTO auto_positions VALUES(?,?,?)',(token,self.ig,'{}'))
+            entered.set()
+            release.wait(30)
+        other=DownloadPilot(self.root)
+        with patch.object(auto,'sync',sync):
+            try:
+                auto.start(self.pilot,{},'test',dict(url='all',mode='both'))
+                self.assertTrue(entered.wait(10))
+                state=other.status('test')
+                batch=state['auto']['batch']
+                self.assertTrue(state['running'] and state['can_pause'] and batch['running'])
+                self.assertFalse(state['threads'])
+                self.assertEqual(batch['rows'][0]['checked'],23)
+                self.assertNotIn('error',batch)
+                # Verify the OS lock and readable owner across real processes too.
+                code=("import json,sys;from download_pilot import DownloadPilot;"
+                      "s=DownloadPilot(sys.argv[1]).status('test');"
+                      "print(json.dumps([s['running'],s['can_pause'],s['auto']['batch']['running']]))")
+                result=subprocess.check_output([sys.executable,'-B','-c',code,self.root],
+                                               cwd=Path(auto.__file__).parent,timeout=15)
+                self.assertEqual(json.loads(result),[True,True,True])
+                paused=other.pause('test')
+                self.assertTrue(paused['auto']['batch']['pausing'])
+                for body in (dict(url='all',mode='photos'),dict(resume=batch['token'])):
+                    with self.assertRaisesRegex(ValueError,'already running'):
+                        auto.start(other,{},'test',body)
+                with self.assertRaisesRegex(ValueError,'already running'):
+                    auto.save(self.q,self.ig,[],remove=True)
+                self.assertTrue((self.q.directory/('pause-'+batch['token'])).exists())
+                self.assertEqual(auto.status(self.q.directory)['batch'],batch | {'pausing':False}
+                                 if False else {k:v for k,v in batch.items() if k!='pausing'})
+                with closing(self.q.connect()) as db:
+                    self.assertEqual(db.execute('SELECT token FROM auto_positions').fetchall(),[(batch['token'],)])
+            finally:
+                release.set()
+                self.wait_for_stop()
+        self.assertTrue(other.status('test')['auto']['batch']['paused'])
+        self.assertFalse(other.status('test')['running'])
+
+    def test_between_extractors_screening_and_final_persist_still_own_the_run(self):
+        import auto_duplicates
+        other=DownloadPilot(self.root)
+        checks=[]
+        def check(stage):
+            observed=other.status('test')
+            checks.append((stage,observed['running'],observed['auto']['batch']['running']))
+        def forum(queue,install,src,*args):
+            check('between')
+            src['phase']='Finished'
+        def screen(*args):
+            check('screen')
+        persist=auto.persist
+        def update(queue,batch):
+            if not batch['running']:
+                check('finish')
+            persist(queue,batch)
+        auto.save(self.q,'https://forums.socialmediagirls.com/threads/example.123/',[])
+        with patch.object(auto,'forum',forum),patch.object(auto_duplicates,'scan',screen),patch.object(auto,'persist',update):
+            self.run_sync(url='all',mode='photos')
+        self.assertEqual(checks,[(stage,True,True) for stage in ('between','screen','finish')])
+        self.assertFalse(other.status('test')['running'])
+
+    def test_orphaned_session_stale_token_and_legacy_worker(self):
+        auto.save(self.q,self.ig,[])
+        token='a'*32
+        auto.persist(self.q,dict(running=True,mode='both',token=token,rows=[]))
+        with download_session(self.q.directory,'b'*32):
+            state=self.pilot.pause('test')
+            self.assertTrue(state['running'])
+            self.assertFalse(state['can_pause'])
+            self.assertFalse(list(self.q.directory.glob('pause-*')))
+        with single_worker(self.q.directory):
+            self.assertTrue(self.pilot.status('test')['auto']['batch']['running'])
+            with self.assertRaisesRegex(ValueError,'already running'):
+                auto.start(self.pilot,{},'test',dict(resume=token))
+        stale=self.pilot.status('test')
+        self.assertFalse(stale['running'])
+        self.assertTrue(stale['auto']['batch']['paused'])
+        self.assertIn('Interrupted',stale['auto']['batch']['error'])
+        self.assertFalse(self.run_sync(resume=token)['paused'])
+
+    def test_interrupted_position_survives_stale_checks_and_worker_contention(self):
+        auto.save(self.q,self.ig,[])
+        token='c'*32
+        auto.persist(self.q,dict(running=True,mode='both',token=token,rows=[]))
+        with closing(self.q.connect()) as db,db:
+            db.execute('INSERT INTO auto_positions VALUES(?,?,?)',(token,self.ig,'{}'))
+        for body in (dict(check_only=True),dict(url='all'),dict(url='all',replace='a'*32)):
+            with self.assertRaisesRegex(ValueError,'saved download'):
+                auto.start(self.pilot,{},'test',dict(mode='photos',**body))
+        with patch.object(auto,'single_worker',side_effect=WorkerBusy()):
+            auto.start(self.pilot,{},'test',dict(resume=token))
+            self.wait_for_stop()
+        state=self.pilot.status('test')['auto']['batch']
+        self.assertTrue(state['paused'])
+        self.assertIn('Resume',state['error'])
+        self.assertEqual(state['token'],token)
+        with closing(self.q.connect()) as db:
+            self.assertEqual(db.execute('SELECT token FROM auto_positions').fetchall(),[(token,)])
+        with patch.object(auto,'sync'):
+            fresh=self.run_sync(url='all',mode='photos',replace=token)
+        self.assertNotEqual(fresh['token'],token)
+        with closing(self.q.connect()) as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM auto_positions').fetchone(),(0,))
+
+    def test_worker_start_failure_releases_both_locks(self):
+        with patch.object(threading.Thread,'start',side_effect=RuntimeError('thread unavailable')):
+            with self.assertRaisesRegex(RuntimeError,'thread unavailable'):
+                auto.start(self.pilot,{},'test',dict(mode='photos',check_only=True))
+        self.assertFalse(self.pilot.active)
+        state=self.pilot.status('test')
+        self.assertFalse(state['running'])
+        self.run_sync(resume=state['auto']['batch']['token'])
 
     def test_instagram_resume_after_reopen_and_no_replay_of_finished_source(self):
         auto.save(self.q,self.x,[])

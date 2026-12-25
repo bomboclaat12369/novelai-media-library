@@ -1,6 +1,6 @@
 """Run a bounded source test outside the organizer's UI thread."""
 from collections import Counter
-from contextlib import closing
+from contextlib import ExitStack, closing
 import json
 import os
 from pathlib import Path
@@ -12,7 +12,7 @@ import threading
 import uuid
 
 from download_post import FORUM_POST, FORUM_THREAD
-from download_queue import DownloadQueue, intake_directory, single_worker
+from download_queue import DownloadQueue, download_session, intake_directory, live_download
 from download_thread import thread_status, thread_url
 from imagepond_pacing import ImagePondPacing
 from source_relocation import SourceMove, installation
@@ -71,7 +71,27 @@ class DownloadPilot:
             (report_dir/('stop-'+uuid.UUID(result['token']).hex)).touch()
         return result
 
-    def status(self, collection):
+    def launch(self, collection, session, work):
+        def finish(message):
+            with self.lock:
+                session.close()
+                self.active = self.token = None
+                self.message[collection] = message
+
+        def run():
+            message = "The download stopped before completion."
+            try:
+                message = work() or ""
+            finally:
+                finish(message)
+
+        try:
+            threading.Thread(target=run, daemon=True).start()
+        except Exception:
+            finish("The download could not start.")
+            raise
+
+    def status(self, collection, *, request_pause=False):
         import auto_download
         with self.lock:
             running = self.active == collection
@@ -104,22 +124,22 @@ class DownloadPilot:
                                 row['reason']=explain(row)[1]
                         attempts.append({"post":url, "when":stamp, "outcomes":rows[:50], "count":len(rows),
                                          "counts":dict(Counter(r["status"] for r in rows))})
+        auto = auto_download.status(database.parent)
+        batch = auto.get('batch')
+        if not running:
+            candidates = {t["token"] for t in threads if t["phase"] == "running"}
+            if batch and batch['running']:
+                candidates.add(batch['token'])
+            running, token = live_download(database.parent, candidates)
+        if request_pause and token:
+            (database.parent / ("pause-" + uuid.UUID(token).hex)).touch()
         for thread in threads:
             saved_token = thread.pop("token")
             if thread["phase"] == "running" and saved_token != token:
-                # The UI can restart while the worker is still finishing a download.
-                try:
-                    with single_worker(database.parent):
-                        thread["phase"] = "interrupted"
-                except ValueError:
-                    if not running:
-                        token = saved_token
-                        running = True
-            if saved_token == token and (database.parent / ("pause-"+token)).exists():
+                thread["phase"] = "interrupted"
+            if token and saved_token == token and (database.parent / ("pause-"+token)).exists():
                 thread["phase"] = "pausing"
         location = database.parent / "files"
-        auto = auto_download.status(database.parent)
-        batch = auto.get('batch')
         if batch and batch['running'] and batch['token'] != token:
             batch.update(running=False,paused=True,error='Interrupted. Resume to continue from the last saved position.')
         if batch and token and batch.get('token')==token:
@@ -137,16 +157,7 @@ class DownloadPilot:
                 "excluded_count":excluded_count,"intake_folder":str(location) if location.is_dir() else None}
 
     def pause(self, collection):
-        with self.lock:
-            token = self.token if self.active == collection else None
-        directory = self.directory(collection)
-        if token is None and (directory / "downloads.sqlite3").exists():
-            with closing(sqlite3.connect((directory / "downloads.sqlite3").as_uri()+"?mode=ro",uri=True)) as db:
-                token = next((row["token"] for row in thread_status(db)+instagram.statuses(db) if row["phase"]=="running"), None)
-        if token:
-            directory.mkdir(parents=True,exist_ok=True)
-            (directory / ("pause-" + uuid.UUID(token).hex)).touch()
-        return self.status(collection)
+        return self.status(collection, request_pause=True)
 
     def start(self, job, roots, collection, url, archives, *, whole_thread=False, no_archive=False, catalog=None, recovery=None):
         ig_user = instagram.account(url)
@@ -165,17 +176,20 @@ class DownloadPilot:
             raise ValueError('Install FFmpeg and ffprobe before downloading Instagram media.')
         if not ig_user and (not python.is_file() or not cookies.is_file()):
             raise ValueError(f'The pilot needs the gallery-dl installation and forum session in {install}.')
-        with self.lock:
+        with self.lock, ExitStack() as pending:
             if self.active:
                 raise ValueError("A source pilot is already running.")
             states, located = self.archive_evidence(job,roots,archives,no_archive)
+            token = uuid.uuid4().hex if whole_thread else None
+            pending.enter_context(download_session(self.directory(collection), token))
             self.active = collection
-            token = self.token = uuid.uuid4().hex if whole_thread else None
+            self.token = token
             self.message[collection] = "Downloading thread…" if whole_thread else "Checking one post and up to three media items…"
             if ig_user:
                 self.message[collection] = "Downloading Instagram posts and reels…" if whole_thread else "Testing one post item and one reel…"
             if recovery:
                 self.message[collection] = f"Recovering {len(recovery['items'])} selected files…"
+            session = pending.pop_all()
         def work():
             message = "The source pilot stopped before completion."
             try:
@@ -216,10 +230,6 @@ class DownloadPilot:
                     message = "Selected recovery finished." if result.returncode==0 else "Some selected files still need review. Check the source results and recent attempts."
             except (OSError, subprocess.TimeoutExpired):
                 message = "The source pilot could not finish. Completed files remain in the intake."
-            finally:
-                with self.lock:
-                    self.active = None
-                    self.token = None
-                    self.message[collection] = message
-        threading.Thread(target=work, daemon=True).start()
+            return message
+        self.launch(collection, session, work)
         return self.status(collection)

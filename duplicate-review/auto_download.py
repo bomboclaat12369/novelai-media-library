@@ -1,12 +1,11 @@
 """User-started, per-collection sync. First and subsequent passes use the same ID gate."""
-from contextlib import closing
+from contextlib import ExitStack, closing
 from itertools import groupby
 import json
 from pathlib import Path
 import re
 import sqlite3
 import subprocess
-import threading
 import time
 import uuid
 from urllib.error import HTTPError
@@ -16,7 +15,7 @@ import auto_progress as progress
 import download_instagram as ig
 from download_intake import read_archive
 from download_post import validate_media, stop_on_storage_error
-from download_queue import DownloadQueue, single_worker, file_stamp, verified_file
+from download_queue import DownloadQueue, WorkerBusy, download_session, single_worker, file_stamp, verified_file
 from source_relocation import SourceMove, installation
 import tracking
 
@@ -55,6 +54,11 @@ def setup(queue):
 
 
 def save(queue,url,archives,remove=False):
+    with download_session(queue.directory):
+        return _save_source(queue,url,archives,remove)
+
+
+def _save_source(queue,url,archives,remove):
     _,url=feeds.source(url)
     if not remove:
         if not isinstance(archives,list) or len(archives)>500 or not all(isinstance(p,str) for p in archives):
@@ -527,6 +531,8 @@ def forum(queue,install,src,archives,mode,update,token,collection,current,contin
         args.append('--full-scan')
     result=subprocess.run(args,input=json.dumps(states),text=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
                           creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+    if result.returncode == WorkerBusy.exit_code:
+        raise WorkerBusy('Another worker is using this collection.')
     with closing(queue.connect()) as db:
         src['saved']+=db.execute('SELECT count(*) FROM auto_review WHERE url=?',(src['url'],)).fetchone()[0]-before
         for row in thread_status(db):
@@ -549,15 +555,23 @@ def start(pilot,current,collection,body):
     if mode not in ('photos','both'):
         raise ValueError('Choose photos or photos and videos.')
     check_only=body.get('check_only') is True and not resume
-    with pilot.lock:
+    if resume and (not isinstance(resume,str) or not re.fullmatch('[0-9a-f]{32}',resume)):
+        raise ValueError('Refresh Downloads to resume the last run.')
+    token=resume or uuid.uuid4().hex
+    with pilot.lock, ExitStack() as pending:
         if pilot.active:
             raise ValueError('A download is already running.')
+        pending.enter_context(download_session(directory,token))
         state=status(directory)
         sources=state.get('sources',[])
         previous=state.get('batch') or {}
+        if not resume and (previous.get('paused') or previous.get('running')):
+            if check_only or not previous.get('token') or body.get('replace')!=previous['token']:
+                raise ValueError('A saved download is waiting. Refresh Downloads to resume or confirm a new check.')
+        elif not resume and body.get('replace'):
+            raise ValueError('The saved download changed. Refresh Downloads before starting a new check.')
         if resume:
-            if (not isinstance(resume,str) or not re.fullmatch('[0-9a-f]{32}',resume)
-                    or previous.get('token')!=resume or not (previous.get('paused') or previous.get('running'))):
+            if previous.get('token')!=resume or not (previous.get('paused') or previous.get('running')):
                 raise ValueError('Refresh Downloads to resume the last run.')
             mode=previous['mode']
             check_only=previous.get('check_only',False)
@@ -581,7 +595,6 @@ def start(pilot,current,collection,body):
         install=installation(SourceMove.read(pilot.state)) if selected else None
         queue=DownloadQueue(directory,collection)
         setup(queue)
-        token=resume or uuid.uuid4().hex
         queue.auto_token=token
         marker=directory/('pause-'+token)
         if resume:
@@ -604,7 +617,9 @@ def start(pilot,current,collection,body):
         pilot.active=collection
         pilot.token=token
         pilot.message[collection]='Auto-download is checking saved sources.'
+        session=pending.pop_all()
     def work():
+        interrupted=False
         try:
             with single_worker(directory):
                 keepers={}
@@ -623,6 +638,8 @@ def start(pilot,current,collection,body):
                     else:
                         with single_worker(directory):
                             sync(queue,install,src,config['archives'],mode,update,marker.exists,token)
+                except WorkerBusy:
+                    raise
                 except Exception as exc:
                     stop_on_storage_error(exc)
                     issue='Source stopped unexpectedly ('+type(exc).__name__+'). Check the session or connection.'
@@ -652,19 +669,18 @@ def start(pilot,current,collection,body):
                         stop_on_storage_error(exc)
                         batch['screen']='Incomplete'
                         batch['screen_error']=str(exc)[:170] if isinstance(exc,ValueError) else 'Check the collection and Library connection. '+type(exc).__name__
+        except WorkerBusy:
+            interrupted=True
+            batch['error']='Another worker is using this collection. Resume when it finishes.'
         except Exception as exc:
+            interrupted=True
             batch['error']='Download stopped. Check storage and other active downloads. '+type(exc).__name__
         finally:
-            batch.update(running=False,paused=marker.exists())
-            try:
-                update()
-                if not batch['paused']:
-                    with closing(queue.connect()) as db,db:
-                        db.execute('DELETE FROM auto_positions WHERE token=?',(token,))
-                marker.unlink(missing_ok=True)
-            finally:
-                with pilot.lock:
-                    pilot.active=pilot.token=None
-                    pilot.message[collection]=''
-    threading.Thread(target=work,daemon=True).start()
+            batch.update(running=False,paused=interrupted or marker.exists())
+            update()
+            if not batch['paused']:
+                with closing(queue.connect()) as db,db:
+                    db.execute('DELETE FROM auto_positions WHERE token=?',(token,))
+            marker.unlink(missing_ok=True)
+    pilot.launch(collection,session,work)
     return pilot.status(collection)

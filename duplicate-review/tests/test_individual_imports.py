@@ -1,4 +1,4 @@
-import copy,json,tempfile,threading,unittest
+import copy,json,tempfile,threading,time,unittest
 from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
@@ -13,6 +13,7 @@ from app import make_server
 class IndividualQueueTests(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory();self.engine,self.bulk,self.org,self.ids=fixture(self.temp.name)
+        self.enterContext(patch.object(self.engine.library,'request',side_effect=ValueError('Offline test library.')))
         self.bulk.current['config']['character_id']='nikki';self.bulk.persist();self.org.bind()
     def tearDown(self):self.temp.cleanup()
     def call(self,action,**body):return self.org.mutate(action,{'job':self.bulk.current['id'],'revision':self.org.state().get('revision',0),**body})
@@ -47,6 +48,54 @@ class IndividualQueueTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'another girl'):self.queue()
         with self.assertRaisesRegex(ValueError,'another window'):self.org.mutate('queue_individuals',{'job':'other','revision':999,'ids':[self.ids[3]],'options':{}})
 
+    def test_slow_library_cache_starts_after_lookup_and_refreshes(self):
+        now=100
+        def offline(owner):
+            nonlocal now
+            now+=6
+            raise ValueError('Disconnected')
+        with patch('organizer.time',wraps=time) as clock, patch.object(self.engine.library,'catalog',side_effect=offline) as catalog:
+            clock.monotonic.side_effect=lambda:now
+            page=self.org.page('all_images','all_images')
+            self.assertEqual(len(page['images']),18)
+            self.assertTrue(all(photo['library_present'] is None for photo in page['images']))
+            self.assertEqual(catalog.call_count,1)
+            now+=4
+            self.org.page('post','post:1')
+            self.assertEqual(catalog.call_count,1)
+            now+=1
+            catalog.side_effect=None
+            catalog.return_value={'files':[{'sha':self.ids[3],'in_all':True}]}
+            self.assertTrue(self.org.image(self.ids[3])['in_main'])
+            self.assertEqual(catalog.call_count,2)
+            self.org.refresh_library_placement(force=True)
+            self.assertEqual(catalog.call_count,3)
+            catalog.side_effect=offline
+            self.org.refresh_library_placement(include_rapid=True)
+            self.org.refresh_library_placement(include_rapid=True)
+            self.assertEqual(catalog.call_count,4)
+            self.bulk.current['config']['character_id']='other'
+            self.assertIsNone(self.org.image(self.ids[3])['in_main'])
+            catalog.assert_called_with('other')
+
+    def test_slow_render_uses_one_placement_for_filter_and_badges(self):
+        now=100
+        original_name=self.org.original_name
+        def slow_name(*args):
+            nonlocal now
+            now+=6
+            return original_name(*args)
+        rows=[{'sha':self.ids[3],'in_all':True},{'sha':self.ids[4],'set_under_review':True}]
+        with patch('organizer.time',wraps=time) as clock, patch.object(self.org,'original_name',side_effect=slow_name), \
+                patch.object(self.engine.library,'catalog',return_value={'files':rows}) as catalog:
+            clock.monotonic.side_effect=lambda:now
+            page=self.org.page('all_images','all_images',hide_assigned=True)
+            self.assertNotIn(self.ids[4],page['ids'])
+            self.assertTrue(next(row for row in page['images'] if row['id']==self.ids[3])['in_main'])
+            self.assertEqual(catalog.call_count,1)
+            self.org.page('all_images','all_images')
+            self.assertEqual(catalog.call_count,2)
+
     def test_all_images_and_original_resolution_are_read_only(self):
         before=self.org.sets();page=self.org.page('all_images','all_images');self.assertEqual(len(page['ids']),18)
         path=self.org.original_path(self.ids[3]);self.assertEqual(path.read_bytes(),Path(self.org.catalog[self.ids[3]]['path']).read_bytes());self.assertEqual(self.org.sets(),before)
@@ -63,6 +112,180 @@ class IndividualQueueTests(unittest.TestCase):
         self.assertFalse(self.org.summary()['individuals']);self.queue();self.assertEqual(len(self.org.summary()['individuals']),1)
 
 class IndividualHTTPTests(unittest.TestCase):
+    def queued_transfer(self):
+        org=self.server.organizer
+        job=self.request('state')['job']
+        org.mutate('queue_individuals',dict(job=job,revision=org.state()['revision'],ids=self.ids[2:3],
+            options={'destination':'main'},character_id=self.owner['id']))
+        plan=org.transfer('preview',dict(job=job))
+        body=dict(job=job,token=plan['token'],conflicts='skip')
+        for row in plan['imports']:org.transfer('import',dict(body,id=row['id']))
+        return org,body
+
+    def test_changed_retry_cannot_replace_original_lost_intent(self):
+        org,body=self.queued_transfer()
+        request=self.engine.library.request
+        def lost(path,data=None,**kw):
+            result=request(path,data,**kw)
+            if path=='/api/organizer/apply':raise ValueError('Lost Library response')
+            return result
+        with patch.object(self.engine.library,'request',side_effect=lost) as calls:
+            with self.assertRaisesRegex(ValueError,'Lost Library response'):org.transfer('apply',body)
+            with self.assertRaises(ValueError):org.transfer('apply',dict(body,conflicts='move'))
+            with self.assertRaises(ValueError):org.transfer('apply',dict(body,character_id='other'))
+            recovered=org.transfer('receipt',body)['receipt']
+            self.assertIsNotNone(recovered)
+            self.assertEqual([c.args[0] for c in calls.call_args_list].count('/api/organizer/apply'),1)
+
+    def test_same_retry_recovers_pending_request_before_sending_anything(self):
+        org,body=self.queued_transfer()
+        with patch.object(org,'record_set_transfer',side_effect=OSError('Local interruption')):
+            with self.assertRaises(OSError):org.transfer('apply',body)
+        with patch.object(self.engine.library,'request',wraps=self.engine.library.request) as calls:
+            recovered=org.transfer('apply',body)
+            self.assertEqual([c.args[0] for c in calls.call_args_list],['/api/organizer/receipt'])
+        self.assertEqual(recovered,org.transfer('receipt',body)['receipt'])
+        self.assertFalse(org.individual_imports())
+
+    def test_same_apply_after_receipt_recovery_does_not_rewrite_local_state(self):
+        org,body=self.queued_transfer()
+        with patch.object(org,'record_set_transfer',side_effect=OSError('Local interruption')):
+            with self.assertRaises(OSError):org.transfer('apply',body)
+        found=org.transfer('receipt',body)['receipt']
+        before=org.individual_imports(include_applied=True)
+        with patch.object(self.engine.library,'request',wraps=self.engine.library.request) as calls:
+            self.assertEqual(org.transfer('apply',body),found)
+            self.assertEqual(org.individual_imports(include_applied=True),before)
+            self.assertEqual([c.args[0] for c in calls.call_args_list],['/api/organizer/receipt'])
+        events=org.export()['tracking']['events']
+        self.assertEqual([e['entity'] for e in events if e['kind']=='organizer.transfer'],[found['receipt_id']])
+
+    def test_concurrent_organizers_cannot_claim_the_same_import_twice(self):
+        from concurrent.futures import ThreadPoolExecutor
+        org,body=self.queued_transfer()
+        bulk=copy.copy(org.bulk)
+        bulk.lock=threading.RLock()
+        other=Organizer(self.engine,bulk)
+        other.transfer_plan=copy.deepcopy(org.transfer_plan)
+        ready=threading.Barrier(2)
+        def submit(client):
+            try:return client.transfer('apply',body)
+            except ValueError as error:return str(error)
+        with patch('organizer.tracking.transfer',side_effect=lambda *_:ready.wait(timeout=5)), \
+                patch.object(self.engine.library,'request',wraps=self.engine.library.request) as calls, \
+                ThreadPoolExecutor(2) as pool:
+            results=list(pool.map(submit,[org,other]))
+        self.assertEqual([c.args[0] for c in calls.call_args_list].count('/api/organizer/apply'),1)
+        self.assertEqual(sum(isinstance(r,dict) for r in results),1)
+        events=org.export()['tracking']['events']
+        self.assertEqual(sum(e['kind']=='organizer.transfer' for e in events),1)
+
+    def test_lost_library_reply_recovers_mixed_transfer_once(self):
+        org=self.server.organizer
+        job=self.request('state')['job']
+        owner=self.owner['id']
+        a,b,c,d=self.ids[2:6]
+        def edit(action,**kw):
+            return org.mutate(action,dict(job=job,revision=org.state()['revision'],**kw))
+        edit('save',ids=[a,b],name='Regular')
+        edit('save',ids=[c],name='Held',hold_for_review=True)
+        edit('queue_individuals',ids=[a,d],options={'destination':'main'},character_id=owner)
+        plan=org.transfer('preview',dict(job=job))
+        scope=dict(job=job,token=plan['token'])
+        for item in plan['imports']:org.transfer('import',dict(scope,id=item['id']))
+        body=dict(scope,conflicts='skip',old_photos=[b])
+        real=self.engine.library.request
+        calls=[]
+        def lost(path,request=None,**kw):
+            calls.append(path)
+            result=real(path,request,**kw)
+            if path=='/api/organizer/apply':
+                self.applied=result
+                raise ValueError('Lost Library response')
+            return result
+        with patch.object(self.engine.library,'request',side_effect=lost):
+            with self.assertRaisesRegex(ValueError,'Lost Library response'):org.transfer('apply',body)
+            self.assertEqual(len(org.individual_imports()),2)
+            reopened=Organizer(self.engine,org.bulk)
+            self.store._thumbnail_queue.join()
+            before=self.store.db_path.read_bytes()
+            for changed in (dict(token='bad'),dict(conflicts='move'),dict(old_photos=[])):
+                self.assertFalse(reopened.transfer('receipt',dict(body,**changed)).get('receipt'))
+            self.assertEqual(len(reopened.individual_imports()),2)
+            found=reopened.transfer('receipt',body)['receipt']
+            self.assertEqual(found,dict(self.applied,library_url=self.engine.library.base+'/library'))
+            self.assertEqual(len(found['media_ids']),4)
+            self.assertFalse(reopened.individual_imports())
+            for group in reopened.sets().values():
+                if group.get('saved'):
+                    self.assertTrue(group.get('library_id') or group.get('library_review_id'))
+            local=reopened.export(include_tracking=False)
+            self.assertEqual(reopened.transfer('receipt',body)['receipt'],found)
+            self.assertEqual(reopened.export(include_tracking=False),local)
+            self.assertEqual(self.store.db_path.read_bytes(),before)
+            self.assertEqual(calls.count('/api/organizer/apply'),1)
+            self.assertNotIn('/api/organizer/import',calls)
+
+    def test_preview_finishes_interrupted_local_save_and_undo_stays_final(self):
+        org=self.server.organizer
+        job=self.request('state')['job']
+        owner=self.owner['id']
+        org.mutate('queue_individuals',dict(job=job,revision=org.state()['revision'],ids=self.ids[2:4],
+            options={'destination':'review'},character_id=owner))
+        plan=org.transfer('preview',dict(job=job))
+        body=dict(job=job,token=plan['token'])
+        for row in plan['imports']:org.transfer('import',dict(body,id=row['id']))
+        with patch.object(org,'record_set_transfer',side_effect=OSError('local save failed')):
+            with self.assertRaisesRegex(OSError,'local save failed'):org.transfer('apply',body)
+        self.assertEqual(len(org.individual_imports()),2)
+        reopened=Organizer(self.engine,org.bulk)
+        with patch.object(self.engine.library,'request',wraps=self.engine.library.request) as requests:
+            result=reopened.transfer('preview',dict(job=job,check_pending=True))['recovered']
+            self.assertEqual([c.args[0] for c in requests.call_args_list],['/api/organizer/receipt'])
+        self.assertFalse(reopened.individual_imports())
+        self.assertEqual(result['rapid_ids'],result['media_ids'])
+        self.assertEqual(len(result['media_ids']),2)
+        url=self.engine.library.base+'/api/organizer/latest?character_id='+owner
+        self.store._thumbnail_queue.join()
+        with urlopen(url) as response:
+            self.assertEqual(json.load(response),dict(owner=owner,receipt_id=result['receipt_id'],
+                media_ids=result['media_ids'],rapid_ids=result['rapid_ids'],revision=self.store.revision))
+        with self.assertRaises(HTTPError) as blocked:urlopen(Request(url,headers={'Origin':'https://example.invalid'}))
+        self.assertEqual(blocked.exception.code,403)
+        reopened.mutate('undo',dict(job=job,revision=reopened.state()['revision']))
+        self.assertIsNone(reopened.transfer('receipt',body)['receipt'])
+        history=reopened.export()['tracking']['events']
+        self.assertEqual([e['entity'] for e in history if e['kind']=='organizer.transfer'],[result['receipt_id']])
+
+    def test_legacy_companion_never_guesses_a_lost_receipt(self):
+        org=self.server.organizer
+        job=self.request('state')['job']
+        org.mutate('queue_individuals',dict(job=job,revision=org.state()['revision'],ids=self.ids[2:3],
+            options={'destination':'main'},character_id=self.owner['id']))
+        request=self.engine.library.request
+        def legacy(path,body=None,**kw):
+            self.assertNotEqual(path,'/api/organizer/receipt')
+            result=request(path,body,**kw)
+            if path=='/api/organizer/preview':result.pop('receipt_instance')
+            if path=='/api/organizer/apply':raise ValueError('Disconnected')
+            return result
+        with patch.object(self.engine.library,'request',side_effect=legacy):
+            plan=org.transfer('preview',dict(job=job))
+            body=dict(job=job,token=plan['token'])
+            for row in plan['imports']:org.transfer('import',dict(body,id=row['id']))
+            with self.assertRaisesRegex(ValueError,'Disconnected'):org.transfer('apply',body)
+            self.assertIsNone(org.transfer('receipt',body)['receipt'])
+            self.assertEqual(len(org.individual_imports()),1)
+
+    def test_changed_library_blocks_before_history_or_apply(self):
+        org=self.server.organizer
+        job=self.request('state')['job']
+        plan=org.transfer('preview',dict(job=job))
+        with patch.object(self.engine.library,'request',return_value={'instance':'other'}) as calls:
+            with self.assertRaisesRegex(ValueError,'connected Library changed'):
+                org.transfer('apply',dict(job=job,token=plan['token']))
+            calls.assert_called_once_with('/api/tracking/status')
+
     def test_reference_old_transfer_subset_and_individual(self):
         state=self.request('state')
         job=state['job']
@@ -454,12 +677,16 @@ class IndividualHTTPTests(unittest.TestCase):
         self.assertTrue(partial['applied_partial'])
         self.assertFalse(complete['applied_partial'])
         completed_id=receipt['mapping'][complete['id']]
+        self.assertEqual(receipt['media_ids'],self.store.set_item(completed_id)['media_ids'])
+        self.assertNotIn(existing['id'],receipt['media_ids'])
         later=copy.deepcopy(self.store.update_set(completed_id,name='Changed in Library',favorite=True,media_ids=[]))
         repeat=self.request('transfer-preview',dict(job=job))
         self.assertEqual([row['id'] for row in repeat['conflicts']],[conflict])
         self.assertEqual({g['id']:g['action'] for g in repeat['sets']},{partial['id']:'update',complete['id']:'unchanged'})
         again=self.request('transfer-apply',dict(job=job,token=repeat['token'],conflicts='skip'))
         self.assertEqual((again['sets'],again['unchanged_sets']),(1,1))
+        self.assertEqual(again['media_ids'],[])
+        self.assertEqual(self.store.organizer_latest(owner)['receipt_id'],receipt['receipt_id'])
         self.assertEqual(self.store.set_item(completed_id),later)
         self.assertEqual(self.store.set_item(original['id'])['media_ids'],[existing['id']])
 
@@ -525,6 +752,8 @@ class IndividualHTTPTests(unittest.TestCase):
         self.assertFalse(repair['individuals'])
         self.assertIsNotNone(self.store.set_item(sid))
         result=self.request('transfer-apply',dict(job=job,token=repair['token']))
+        self.assertEqual(result['media_ids'],[])
+        self.assertEqual(self.store.organizer_latest(owner)['receipt_id'],receipt['receipt_id'])
         self.assertEqual((result['sets'],result['reconciled_sets'],result['review_mapping']),(0,1,{gid:sid}))
         held=self.store.review_set_item(sid)
         self.assertEqual({key:held[key] for key in remote},remote)

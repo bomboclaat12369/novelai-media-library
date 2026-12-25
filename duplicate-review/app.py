@@ -584,7 +584,7 @@ def make_server(engine, port=0, token=None):
                     result=finder.start(body) if path.endswith('-start') else finder.stop(body.get('job_id')) if path.endswith('-stop') else finder.recover(body)
                 elif path in ('/api/organizer/checkpoint-create','/api/organizer/checkpoint-preview','/api/organizer/checkpoint-restore'):
                     method=path.rsplit('-',1)[-1];result=getattr(checkpoints,method)(body)
-                elif path in ('/api/organizer/transfer-preview','/api/organizer/transfer-import','/api/organizer/transfer-apply'):
+                elif path in ('/api/organizer/transfer-preview','/api/organizer/transfer-import','/api/organizer/transfer-apply','/api/organizer/transfer-receipt'):
                     if path.endswith('transfer-apply') and not getattr(organizer,'transfer_checkpoint',None):
                         organizer.transfer_checkpoint=checkpoints.create({'label':'Before organizer application'})['id']
                     result=organizer.transfer(path.rsplit('-',1)[-1],body)

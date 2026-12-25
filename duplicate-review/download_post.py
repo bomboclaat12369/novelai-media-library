@@ -1,6 +1,6 @@
 """Single-post pilot using the user's existing gallery-dl environment and a private Workbench intake."""
 import argparse
-from contextlib import closing
+from contextlib import ExitStack, closing
 import errno
 from datetime import date
 from functools import lru_cache
@@ -16,7 +16,7 @@ import uuid
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
 import tracking
-from download_queue import DownloadQueue, PreparedVideo, single_worker
+from download_queue import DownloadQueue, PreparedVideo, WorkerBusy, single_worker
 from imagepond_pacing import ImagePondPacing, WaitStopped, imagepond
 from archive_post_images import PostImages, forum_link_target, imagepond_key
 from download_failures import failure_fields
@@ -631,7 +631,11 @@ if __name__ == "__main__":
         keys = {key: "archive_review" for path in args.archive for key in read_archive(path)}
     else:
         parser.error("Preview or supply the historical archives first.")
-    with single_worker(args.state):
+    with ExitStack() as worker:
+        try:
+            worker.enter_context(single_worker(args.state))
+        except WorkerBusy:
+            raise SystemExit(WorkerBusy.exit_code)
         queue = DownloadQueue(args.state, args.collection)
         if args.thread_token:
             from download_thread import ThreadIndex, fetch_page

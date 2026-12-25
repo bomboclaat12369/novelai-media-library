@@ -5684,7 +5684,7 @@ class LibraryStore:
             token=uuid.uuid4().hex
             sessions=getattr(self,'_organizer_sessions',{});self._organizer_sessions=sessions
             while len(sessions)>=8:sessions.pop(next(iter(sessions)))
-            sessions[token]={'owner':owner,'namespace':namespace,'groups':plan,'mapping':mapping,'imports':imports,'issues':issues,'conflicts':conflicts,
+            sessions[token]={'owner':owner,'namespace':namespace,'instance':instance,'groups':plan,'mapping':mapping,'imports':imports,'issues':issues,'conflicts':conflicts,
                 'review_transfer':review_transfer, 'review_set_reconcile_only':repair_only,
                 'tracking':draft.get('tracking') or {},'fingerprint':self._organizer_fingerprint(owner),'catalog':copy.deepcopy(catalog),'categories':draft.get('category_catalog',{}).get('categories',[]),'individuals':solo,'reused_pending':reused_pending,'resolutions':resolutions,'created':time.monotonic()}
             result = {'token':token,'duplicates':resolutions,'character_id':owner,'sets':[{'id':g['id'],'name':g['name'],'count':len(g['members']),'action':'unchanged' if g['already_applied'] else 'update' if g['destination_id'] else 'create'} for g in plan],
@@ -5693,6 +5693,7 @@ class LibraryStore:
             # Only the images in this transfer, never removed members, existing
             # destination extras, status-only reconciliations or videos.
             result['reference_flags'] = 1
+            result['receipt_instance'] = instance
             for row, group in zip(result['sets'], plan):
                 if not group['already_applied'] and group.get('review_mode') != 'reconcile':
                     row['reference_photos'] = [i for i in group['source_members']
@@ -5848,11 +5849,84 @@ class LibraryStore:
             return {'id':item['id'],'reused':reused}
         finally:temp.unlink(missing_ok=True)
 
+    @staticmethod
+    def _organizer_request_key(body, namespace, instance):
+        fields = [instance, namespace, body.get('token'), body.get('conflicts','move'), body.get('old_photos',[])]
+        return hashlib.sha256(TrackingJournal.encode(fields).encode()).hexdigest()
+
+    def _transfer_media(self, owner, ids, *, allow_missing=False):
+        rapid = {m['id']:m for m in self.data.get('rapid_queue',[])}
+        hashes = {}
+        for mid in ids:
+            item = self.media_item(mid) or rapid.get(mid)
+            if allow_missing and item is None:
+                continue
+            if not item or item['character_id'] != owner:
+                return None, []
+            hashes[mid] = item['sha256']
+        return hashes, [mid for mid in hashes if mid in rapid]
+
+    def _saved_transfer(self, owner, key=None):
+        # Restores retain later journal events. Only pointers in this snapshot are active.
+        if key:
+            marker = next((row for row in reversed(self.data.get('_organizer_receipts',[]))
+                           if row['owner']==owner and row['key']==key), None)
+        else:
+            marker = self.data.get('_organizer_latest',{}).get(owner)
+        if not marker or marker['owner']!=owner or not self.character(owner):
+            return None
+        ident = marker['id']
+        store = self.data['_tracking_store']
+        kind = 'library.organizer_transfer'
+        with closing(sqlite3.connect(self.tracking.path)) as db:
+            if db.execute("SELECT value FROM tracking_meta WHERE key='instance'").fetchone() != (marker['instance'],):
+                return None
+            row = db.execute('SELECT payload FROM tracking_events WHERE id=? AND store=? AND kind=? AND entity=?',
+                             (ident,store,kind,owner)).fetchone()
+        # The JSON save may have committed just before a journal flush failed.
+        payload = json.loads(row[0]) if row else next((e['payload'] for e in self.data.get('_tracking_pending',[])
+            if e['id']==ident and e['store']==store and e['kind']==kind and e['entity']==owner), None)
+        if not payload or payload.get('key') != marker['key']:
+            return None
+        result = payload['result']
+        expected = payload['media_hashes']
+        ids = result['media_ids']
+        if result['owner'] != owner or result['receipt_id'] != ident or set(ids)!=expected.keys():
+            return None
+        # Lost-response recovery requires the complete transfer. Browsing may
+        # omit a deleted file, but never accept a reused ID with different bytes.
+        found, rapid = self._transfer_media(owner,ids,allow_missing=not key)
+        if found is None or any(expected[mid]!=sha for mid,sha in found.items()):
+            return None
+        if key:
+            return copy.deepcopy(result)
+        if not found:
+            return None
+        latest = dict(owner=owner,receipt_id=ident,media_ids=list(found),rapid_ids=rapid)
+        if len(found)<len(ids):
+            latest['missing_count'] = len(ids)-len(found)
+        return latest
+
+    def organizer_latest(self, owner):
+        with self.lock:
+            latest=self._saved_transfer(owner) or dict(owner=owner,receipt_id=None,media_ids=[],rapid_ids=[])
+            return dict(latest,revision=self.revision)
+
+    def organizer_receipt(self, body):
+        with self.lock:
+            owner = str(body.get('character_id') or '')
+            key = self._organizer_request_key(body,str(body.get('scope') or '')+':'+owner,body.get('receipt_instance'))
+            return {'receipt':self._saved_transfer(owner,key)}
+
     @TrackingJournal.action("manual")
     def organizer_apply(self,body):
         with self.lock:
             session=self._organizer_session(body.get('token'))
-            if session.get('result'):return copy.deepcopy(session['result'])
+            key = self._organizer_request_key(body,session['namespace'],session['instance'])
+            if session.get('receipt_key'):
+                receipt = self._saved_transfer(session['owner'], key)
+                if not receipt:raise ValueError('Import choices changed or receipt unavailable. Preview again.')
+                return receipt
             mode=body.get('conflicts','move')
             if mode not in ('move','skip'):raise ValueError('Choose Move or Skip.')
             if self._organizer_fingerprint(session['owner'])!=session['fingerprint']:raise ValueError('Library membership changed. Preview again before applying.')
@@ -6013,19 +6087,32 @@ class LibraryStore:
                     review_ids={m['id'] for m in review_moves}
                     self.data['media']=[m for m in self.data['media'] if m['id'] not in review_ids]
                     self.data.setdefault('rapid_queue',[]).extend(review_moves)
+                result={'sets':regular_count,'unchanged_sets':len(groups)-regular_count-review_count,'marked_old':marked,
+                        'mapping':{draft_id: sid for draft_id, sid in links.items() if draft_id not in review_mappings},
+                        'individuals':individual_results,'skipped':sorted(skipped),'checkpoint':checkpoint['id']}
+                if session['review_transfer']:
+                    result.update(review_set_transfer=1, review_mapping=review_mappings, review_dispositions=review_dispositions,
+                                  review_sets=review_count, reconciled_sets=reconciled)
+                ids = [mapping[i] for g in pending_groups if g.get('review_mode')!='reconcile'
+                       for i in g['source_members'] if i not in skipped]
+                ids = list(dict.fromkeys(ids + [row['id'] for row in individual_results.values()]))
+                hashes, rapid = self._transfer_media(owner,ids)
+                if hashes is None:raise ValueError('Import destinations changed. Preview again.')
+                event = self._tracking_event('library.organizer_transfer',owner,dict(schema=1,key=key,
+                    namespace=session['namespace'],conflicts=mode,old_photos=requested,media_hashes=hashes,result=result))
+                result.update(owner=owner,receipt_id=event['id'],media_ids=ids,rapid_ids=rapid)
+                self._tracking_queue.append(event)
+                marker = dict(owner=owner,id=event['id'],key=key,instance=session['instance'])
+                self.data['_organizer_receipts'] = self.data.get('_organizer_receipts',[])[-7:]+[marker]
+                if ids:
+                    self.data.setdefault('_organizer_latest',{})[owner] = marker
                 self.save()
             except Exception:
                 self.data=before
                 self._tracking_queue=before_tracking
                 self._media_lookup=None
                 raise
-            result={'sets':regular_count,'unchanged_sets':len(groups)-regular_count-review_count,'marked_old':marked,
-                    'mapping':{draft_id: sid for draft_id, sid in links.items() if draft_id not in review_mappings},
-                    'individuals':individual_results,'skipped':sorted(skipped),'checkpoint':checkpoint['id']}
-            if session['review_transfer']:
-                result.update(review_set_transfer=1, review_mapping=review_mappings, review_dispositions=review_dispositions,
-                              review_sets=review_count, reconciled_sets=reconciled)
-            session['result']=result
+            session['receipt_key']=key
             return copy.deepcopy(result)
 
     def create_checkpoint(self,body):
@@ -6162,6 +6249,7 @@ class LibraryStore:
                     temp=self.battles.path.with_suffix('.restore');temp.write_bytes(files['battles.json']);os.replace(temp,self.battles.path)
                 else:self.battles.path.unlink(missing_ok=True)
                 self.data=library;self._saved_data=copy.deepcopy(library);self._encoded_media=None;self._media_lookup=None;self.battles.data=None;self.revision=uuid.uuid4().hex
+                self._organizer_sessions={}
                 self._legacy_set_dates=None
                 shutil.rmtree(journal)
             except Exception:
@@ -6662,7 +6750,7 @@ class LibraryStore:
     def _public_data(self):
         private = {'sets', 'undo_history', 'duplicate_replacements', 'duplicate_cleanups', 'rapid_queue',
                    'rapid_states', 'review_sets', 'organizer_review_links', '_tracking_store',
-                   '_tracking_pending', '_tracking_batch', '_set_recency_restore_event',
+                   '_tracking_pending', '_tracking_batch', '_set_recency_restore_event', '_organizer_receipts', '_organizer_latest',
                    '_wardrobe', '_wardrobe_initialized', 'workbench_discards'}
         return {**{k:v for k,v in self.data.items() if k not in private},
                 'sets':[self._public_set(g) for g in self.data.get('sets', [])], 'revision':self.revision}
@@ -10199,6 +10287,13 @@ class MediaHandler(BaseHTTPRequestHandler):
             if path == "/api/library":
                 self._send_json_bytes(200, self.store.public_library_bytes())
                 return
+            if path == '/api/organizer/latest':
+                if not self._wardrobe_origin():
+                    self._send_json(403, {'error':'Local Library only'})
+                    return
+                query=urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+                self._send_json(200,self.store.organizer_latest(query.get('character_id',[''])[0]))
+                return
             if path == "/api/photo-dates":
                 if not self._wardrobe_origin():
                     self._send_json(403, {'error':'Local Library only'})
@@ -10279,6 +10374,12 @@ class MediaHandler(BaseHTTPRequestHandler):
                 self._send_json(200,result);return
             if path == '/api/tracking/import':
                 self._send_json(200,self.store.tracking_import(self._read_json()));return
+            if path == '/api/organizer/receipt':
+                if not self._wardrobe_origin():
+                    self._send_json(403, {'error':'Local Library only'})
+                    return
+                self._send_json(200,self.store.organizer_receipt(self._read_json()))
+                return
             if path in ('/api/organizer/preview','/api/organizer/import','/api/organizer/apply','/api/checkpoints/create','/api/checkpoints/preview','/api/checkpoints/restore'):
                 methods={'/api/organizer/preview':self.store.organizer_preview,'/api/organizer/import':self.store.organizer_import,
                     '/api/organizer/apply':self.store.organizer_apply,'/api/checkpoints/create':self.store.create_checkpoint,

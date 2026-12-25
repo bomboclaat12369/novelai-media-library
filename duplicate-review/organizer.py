@@ -766,6 +766,10 @@ class Organizer:
         except (ValueError,OSError,KeyError,TypeError):
             # Disconnected or changed library is unknown, never "not in Main".
             pass
+        finally:
+            # A slow lookup must not consume the cache lifetime before returning.
+            result['at']=time.monotonic()
+            if include_rapid:result['rapid_checked_at']=result['at']
 
     def image(self,ident,*,refresh_placement=True):
         if refresh_placement:self.refresh_library_placement()
@@ -871,6 +875,9 @@ class Organizer:
                     focus_id=next((i for i in ids[at:] if i not in assigned),
                                   next((i for i in reversed(ids[:at]) if i not in assigned),None))
                 ids=visible
+            elif ids:
+                # assigned_photos already refreshed placement on the filtered path.
+                self.refresh_library_placement()
             focus_id=focus_id if focus_id in ids else None
             if focus_id is not None:offset=ids.index(focus_id)
             offset=max(0,min(int(offset),max(0,len(ids)-1)))//60*60
@@ -888,7 +895,7 @@ class Organizer:
                     if batch in (0,-1) or number==batch:
                         held.update(photos)
             return {'held_photos':sorted(held.items(),key=lambda row:row[1]),'label':group.get('label',group.get('name')),'total':len(ids),'offset':offset,'ids':ids,'focus_id':focus_id,'hidden_assigned':hidden,'revealed_focus':revealed_focus,
-                    'images':[self.image(i)|{'display_name':self.original_name(i,source),'source_position':positions.get(i),'post_position':((self.catalog[i].get('sources',{}).get(source,{}).get('position') or [None])[0] if held else None),'sets':labels.get(i,[])} for i in ids[offset:offset+60]],'job':self.bound[0]}
+                    'images':[self.image(i,refresh_placement=False)|{'display_name':self.original_name(i,source),'source_position':positions.get(i),'post_position':((self.catalog[i].get('sources',{}).get(source,{}).get('position') or [None])[0] if held else None),'sets':labels.get(i,[])} for i in ids[offset:offset+60]],'job':self.bound[0]}
 
     def manual_search(self,body):
         with self.lock,self.bulk.lock:
@@ -2069,15 +2076,76 @@ class Organizer:
                     group['auto_pending']=[i for i in group['auto_pending'] if i in plan.get('protected_auto_conflicts',[])]
             db.execute('UPDATE sets SET data=? WHERE scope=? AND id=?',(json.dumps(group),self.scope,ident))
 
+    @staticmethod
+    def _apply_request(body):
+        request={'token':body.get('token'),'conflicts':body.get('conflicts','move')}
+        if body.get('old_photos'):request['old_photos']=copy.deepcopy(body['old_photos'])
+        return request
+
+    def _transfer_record(self,db):
+        row=db.execute('SELECT value FROM tracking_meta WHERE key=?',('organizer.transfer:'+self.scope,)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    @staticmethod
+    def _transfer_stamp(record):
+        return [record['request']['token'],record.get('receipt_id')] if record else None
+
+    def _save_transfer(self,db,record,result):
+        plan=record['plan']
+        if type(result.get('sets')) is not int or (record['instance'] and
+                (result.get('owner')!=record['owner'] or not result.get('receipt_id'))):
+            raise ValueError('The Library did not confirm this import.')
+        if plan['review_transfer'] and result.get('review_set_transfer')!=1:
+            raise ValueError('A review transfer receipt was unavailable. Preview again with the updated Media Library companion.')
+        for row in plan['individuals']:
+            outcome=result.get('individuals',{}).get(row['id'])
+            if not outcome or not outcome.get('id'):raise ValueError('An individual import receipt was missing.')
+            saved={**row,'applied_at':time.time(),'library_id':outcome['id'],'outcome':outcome}
+            if not db.execute('UPDATE individual_imports SET data=? WHERE scope=? AND sha=?',(json.dumps(saved),self.scope,row['key'])).rowcount:
+                raise ValueError('The import queue changed. Review the Library before importing again.')
+        self.record_set_transfer(db,plan,result)
+        if record['instance']:
+            ident=result['receipt_id']
+            tracking.journal().event(db,'organizer.transfer',ident,dict(schema=1,scope=self.scope,
+                owner=record['owner'],instance=record['instance'],checkpoint=result['checkpoint']))
+            confirmed=dict(record,receipt_id=ident)
+            del confirmed['plan']
+            db.execute('INSERT OR REPLACE INTO tracking_meta VALUES (?,?)',('organizer.transfer:'+self.scope,json.dumps(confirmed)))
+
+    def _transfer_receipt(self,body,*,pending_only=False):
+        with self.db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            record=self._transfer_record(db)
+            if not record or record['job']!=self.bound[0] or record['revision']!=self.state(db)['revision']:
+                return None
+            if pending_only:
+                if 'plan' not in record:return None
+            elif record['request']!=self._apply_request(body):return None
+            if body.get('character_id') and body['character_id']!=record['owner']:return None
+            lookup=dict(record['request'],scope=self.scope,character_id=record['owner'],receipt_instance=record['instance'])
+            result=self.engine.library.request('/api/organizer/receipt',lookup).get('receipt')
+            if not result:return None
+            if 'plan' in record:
+                self._save_transfer(db,record,result)
+            elif result.get('receipt_id')!=record['receipt_id'] or result.get('owner')!=record['owner']:
+                return None
+            return dict(result,library_url=self.engine.library.base+'/library')
+
     def transfer(self,action,body):
         with self.lock,self.bulk.lock:
             self.bind()
             if body.get('job')!=self.bound[0]:raise ValueError('Collection changed. Preview again.')
             if (self.job['running'] and not self.background_analysis()) or self.engine.status['running'] or (self.bulk.current or {}).get('running'):
                 raise ValueError('Pause analysis before applying drafts.')
+            if action=='receipt':
+                return {'receipt':self._transfer_receipt(body)}
             if action=='preview':
                 self.transfer_plan={}
-                starting_revision=self.state()['revision']
+                recovered=self._transfer_receipt(body,pending_only=True)
+                if recovered and body.get('check_pending'):return {'recovered':recovered}
+                with self.db() as db:
+                    starting_revision=self.state(db)['revision']
+                    previous_transfer=self._transfer_stamp(self._transfer_record(db))
                 reconcile_only=body.get('review_set_reconcile_only') is True
                 library=self.engine.library.request('/api/library')
                 owner=str(body.get('character_id') or self.category_catalog().get('character_id') or (self.bulk.current or {}).get('config',{}).get('character_id') or '')
@@ -2119,12 +2187,13 @@ class Organizer:
                 if protected:result['protected_auto_conflicts']=len(protected)
                 if starting_revision!=self.state()['revision']:raise ValueError('Drafts changed. Preview again to resume safely.')
                 self.transfer_plan={'token':result['token'],'revision':starting_revision,'scope':self.scope,
+                                    'owner':owner,'instance':result.get('receipt_instance'),'previous_transfer':previous_transfer,
                                     'individuals':draft['individuals'],'protected_auto_conflicts':protected,
                                     'review_transfer':review_transfer,'reconcile_only':reconcile_only,
                                     'ready_to_reconcile':any(g['action']=='reconcile' for g in result['sets'])}
                 self.transfer_plan['sets'] = {g['id']: g for g in result['sets']}
                 self.transfer_plan['reference_flags'] = result.get('reference_flags')
-                self.transfer_plan['set_members'] = {g['id']: set(g['members']) | set(g.get('removed_members', [])) for g in draft['sets']}
+                self.transfer_plan['set_members'] = {g['id']: g['members']+g.get('removed_members', []) for g in draft['sets']}
                 if result.get('review_mapping'):
                     # The Library can confirm Apply committed even if Workbench lost its HTTP response.
                     with self.db() as db:
@@ -2139,27 +2208,50 @@ class Organizer:
                 raise ValueError('No matching Library Set needs a review status change in this preview.')
             if action=='apply' and plan.get('protected_auto_conflicts') and body.get('conflicts','move')!='skip':
                 raise ValueError('An automatic match already belongs to another Library Set. Choose Skip conflicts to preserve its membership.')
-            if action=='apply' and plan.get('result'):
-                return copy.deepcopy(plan['result'])
-            if action=='apply':tracking.transfer(self.engine,self.bulk,self)
+            if action=='apply':
+                request=self._apply_request(body)
+                if body.get('character_id') and body['character_id']!=plan['owner']:
+                    raise ValueError('Import destination changed. Preview again.')
+                if plan.get('request') and plan['request']!=request:raise ValueError('Import choices changed. Preview again.')
+                with self.db() as db:stored=self._transfer_record(db)
+                if stored and stored['request']['token']==request['token']:
+                    if stored['request']!=request:raise ValueError('Import choices changed. Preview again.')
+                    if stored['instance']!=plan['instance'] or stored['owner']!=plan['owner']:
+                        raise ValueError('Import destination changed. Preview again.')
+                    receipt=self._transfer_receipt(body)
+                    if not receipt:raise ValueError('Import receipt unavailable. Review the Library before importing again.')
+                    return receipt
+                if plan.get('request'):
+                    if not plan['instance'] and plan.get('result'):return copy.deepcopy(plan['result'])
+                    raise ValueError('Import receipt unavailable. Review the Library before importing again.')
+                if request['conflicts'] not in ('move','skip'):raise ValueError('Choose Move or Skip.')
+                if 'old_photos' in request:
+                    if plan.get('reference_flags') != 1:
+                        raise ValueError('Update the Library companion before excluding photos from references.')
+                    allowed={i for group in plan['sets'].values() for i in group.get('reference_photos',[])}
+                    if not isinstance(request['old_photos'],list) or any(not isinstance(i,str) or i not in allowed for i in request['old_photos']):
+                        raise ValueError('Choose reference exclusions from the current Set import preview.')
+                tracking.transfer(self.engine,self.bulk,self,plan['instance'])
             with self.db() as db:
                 db.execute('BEGIN IMMEDIATE')
                 if plan['revision']!=self.state(db)['revision']:raise ValueError('Drafts changed. Preview again to resume safely.')
                 if action=='import':return self.engine.library.request('/api/organizer/import',{'token':body['token'],'id':body.get('id')})
-                request={'token':body['token'],'conflicts':body.get('conflicts','move')}
-                if body.get('old_photos'):
-                    if plan.get('reference_flags') != 1:
-                        raise ValueError('Update the Library companion before excluding photos from references.')
-                    request['old_photos'] = body['old_photos']
+                record=dict(job=self.bound[0],revision=plan['revision'],owner=plan['owner'],instance=plan['instance'],
+                            request=request,plan=plan)
+                if plan['instance']:
+                    # A second Workbench can claim this preview while history is being sent.
+                    if self._transfer_stamp(self._transfer_record(db))!=plan['previous_transfer']:
+                        raise ValueError('Another import started. Check its receipt before previewing again.')
+                    # Commit the exact intent before crossing the HTTP boundary. A lost reply leaves it recoverable.
+                    db.execute('INSERT OR REPLACE INTO tracking_meta VALUES (?,?)',('organizer.transfer:'+self.scope,json.dumps(record)))
+                    db.commit()
+                    db.execute('BEGIN IMMEDIATE')
+                    if plan['revision']!=self.state(db)['revision']:raise ValueError('Drafts changed. Preview again.')
+                    if self._transfer_stamp(self._transfer_record(db))!=[request['token'],None]:
+                        raise ValueError('Import changed. Check its receipt before previewing again.')
+                plan['request']=request
                 result=self.engine.library.request('/api/organizer/apply',request)
-                if plan['review_transfer'] and result.get('review_set_transfer')!=1:
-                    raise ValueError('A review transfer receipt was unavailable. Preview again with the updated Media Library companion.')
-                for row in plan.get('individuals',[]):
-                    outcome=result.get('individuals',{}).get(row['id'])
-                    if not outcome:continue
-                    saved={**row,'applied_at':time.time(),'library_id':outcome['id'],'outcome':outcome}
-                    db.execute('UPDATE individual_imports SET data=? WHERE scope=? AND sha=?',(json.dumps(saved),self.scope,row['key']))
-                self.record_set_transfer(db,plan,result)
+                self._save_transfer(db,record,result)
             result['library_url']=self.engine.library.base+'/library'
             plan['result']=copy.deepcopy(result)
             return result

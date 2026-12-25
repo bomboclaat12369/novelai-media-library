@@ -107,9 +107,11 @@ def history_databases(owners):
             yield DownloadQueue.history_db(path)
 
 
-def transfer(engine, bulk, organizer):
+def transfer(engine, bulk, organizer, expected_instance=None):
     """Bounded, resumable, idempotent pages; no growing history in UI responses."""
     destination=engine.library.request('/api/tracking/status')['instance']
+    if expected_instance and destination != expected_instance:
+        raise ValueError('The connected Library changed. Reconnect the original Library and preview again.')
     for connection in history_databases((engine,bulk,organizer)):
         with connection as db:
             log=journal();cursor_key='transfer:'+destination

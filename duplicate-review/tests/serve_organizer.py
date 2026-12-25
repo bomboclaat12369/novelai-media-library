@@ -248,6 +248,13 @@ with tempfile.TemporaryDirectory() as temp:
         DownloadPilot.start=fixture_download
         if '--auto-download' in sys.argv:
             import auto_download
+            if '--separate-downloader' in sys.argv:
+                # A reopened server only has the collection files and OS locks.
+                start_auto=auto_download.start
+                def separate_start(pilot,current,collection,body):
+                    owner=pilot if body.get('resume') else DownloadPilot(pilot.state)
+                    return start_auto(owner,current,collection,body)
+                auto_download.start=separate_start
             def listing(src,*args):
                 if src['url'].endswith('/groupdemo'):
                     for i in range(5):

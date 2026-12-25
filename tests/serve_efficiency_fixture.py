@@ -22,6 +22,9 @@ class Handler(runtime['MediaHandler']):
         super().do_GET()
 
     def do_POST(self):
+        if self.path=='/test/transfer' and os.environ.get('NAI_LATEST_IMPORT_FIXTURE'):
+            self._read_json()
+            self._send_json(200,apply_fixture());return
         if self.path=='/test/advance':
             release['version']=self._read_json()['version'];self.server.ui_updates.checked_at=0
             self._send_json(200,{'ok':True});return
@@ -33,6 +36,26 @@ with tempfile.TemporaryDirectory() as directory:
         data=io.BytesIO();Image.new('RGB',size,['#4182be','#f29463','#7a97bf'][i]).save(data,'PNG')
         items.append(store.import_bytes(data.getvalue(),f'Image {i}.png',owner['id'],[],{},'image/png')[0])
     store.create_set(owner['id'],'Blue dress',[items[0]['id'],items[1]['id']],preserve_placement=True)
+    if os.environ.get('NAI_LATEST_IMPORT_FIXTURE'):
+        store.add_character('Other fixture')
+        store.media_item(items[1]['id'])['in_all']=False
+        store.save()
+        def apply_fixture():
+            # Reuse one Set-only photo, then import three files through the real transfer.
+            catalog={};individuals=[]
+            for n,dest in enumerate(('review','main','review','purgatory')):
+                path=Path(directory)/('incoming-%d.png'%n)
+                if n:Image.new('RGB',(700,900),(120,110,n*65)).save(path)
+                else:path.write_bytes((store.root/items[1]['stored_rel']).read_bytes())
+                key='transfer-'+str(n)
+                catalog[key]=dict(id=key,path=str(path),sha=hashlib.sha256(path.read_bytes()).hexdigest(),
+                                  origins=[dict(path=str(path),key='folder:fixture')])
+                individuals.append(dict(id=key,character_id=owner['id'],options=dict(destination=dest)))
+            draft=dict(format='folder-organizer-2',scope='fixture',source_catalog=catalog,individuals=individuals,sets=[])
+            plan=store.organizer_preview(dict(character_id=owner['id'],draft=draft))
+            assert not plan['issues'], plan['issues']
+            for row in plan['imports']:store.organizer_import(dict(token=plan['token'],id=row['id']))
+            return store.organizer_apply(dict(token=plan['token']))
     if os.environ.get('NAI_PHOTO_DATES_FIXTURE'):
         os.environ['LOCALAPPDATA']=directory
         store.media_item(items[0]['id'])['source']={'kind':'forum','post_id':'42','label':'2022-11-04 - Post 42'}

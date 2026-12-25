@@ -24,6 +24,8 @@
 
   const RECENT_SET_ID = "__recent_set_items__";
   let recentOnlyOutsideMain = false, recentType = "image";
+  // A Workbench receipt is a temporary view, never a saved Set or a date range.
+  let latestImport = null;
   const isInMain = m => !!m && !m.in_review && !m.in_purgatory && (m.media_type==='video' ? m.in_videos!==false : m.in_all!==false);
   let library = null;
   let setsView = false;
@@ -391,6 +393,10 @@
 
   function setById(id) {
     if(id===RECENT_SET_ID){
+      if(latestImport){
+        const ids=latestImport.owner===charSelect.value && latestImport.revision===library?.revision ? latestImport.ids : [];
+        return {id,character_id:charSelect.value,name:'Latest import',media_ids:ids};
+      }
       const ids=[...new Set(setsForCurrentCharacter(false).flatMap(s=>s.media_ids||[]))].filter(id=>mediaById(id)?.character_id===charSelect.value);
       ids.sort((a,b)=>(Date.parse(mediaById(b).set_added_at)||0)-(Date.parse(mediaById(a).set_added_at)||0) || a.localeCompare(b));
       return {id,character_id:charSelect.value,name:'Recent Set items',media_ids:ids};
@@ -437,9 +443,10 @@
     if(shortlistOnly && !arranging && set.id===openSetId && set.id!==RECENT_SET_ID)
       items=items.filter(item=>picks(set)[item.id]);
     if(set?.id===RECENT_SET_ID){
+      const type=latestImport?.type ?? recentType, outside=latestImport?.outside ?? recentOnlyOutsideMain;
       const advanced=q&&root.naiSearchTerms?.(q,library);
       const names=new Map();for(const group of setsForCurrentCharacter())for(const id of group.media_ids||[])names.set(id,(names.get(id)||'')+' '+searchText(group));
-      items=items.filter(m=>(recentType==='all' || (m.media_type||'image')===recentType) && (!recentOnlyOutsideMain || !isInMain(m)) && (!q || (advanced?advanced(m):String(searchScope==='sets' ? names.get(m.id)||'' : m.original_name||'').toLowerCase().includes(q))));
+      items=items.filter(m=>(type==='all' || (m.media_type||'image')===type) && (!outside || !isInMain(m)) && (!q || (advanced?advanced(m):String(searchScope==='sets' ? names.get(m.id)||'' : m.original_name||'').toLowerCase().includes(q))));
     }else if(q){
       const advanced=root.naiSearchTerms?.(q,library);
       items=items.filter(m=>advanced?advanced(m):String(m.original_name || '').toLowerCase().includes(q));
@@ -459,6 +466,7 @@
     return (arranging ? items : orderedPhotos(items,set)).map(m=>m.id);
   }
   function orderedPhotos(items,set) {
+    if(set.id===RECENT_SET_ID && latestImport)return items;
     if (root.naiOrderDuos) items = root.naiOrderDuos(items,library);
     return set.id===RECENT_SET_ID ? items : replacementPhotosLast(items,set);
   }
@@ -1002,7 +1010,18 @@
       recentButton.textContent='Recent Set items';recentButton.onclick=event=>{event.preventDefault();event.stopImmediatePropagation();openRecentSetItems();};favoritesButton.after(recentButton);
     }
     recentButton.classList.toggle('hidden',suppressSets);
-    recentButton.classList.toggle('active',openSetId===RECENT_SET_ID);
+    recentButton.classList.toggle('active',openSetId===RECENT_SET_ID && !latestImport);
+    if(document.documentElement.dataset.naiStandalone==='1' && !root.naiViewerOnly){
+      let latest=root.getElementById('naiLatestImportCat');
+      if(!latest){
+        latest=document.createElement('button');latest.id='naiLatestImportCat';latest.type='button';
+        latest.className='cat naiSetsCat';latest.textContent='Latest import';
+        latest.onclick=e=>{e.preventDefault();e.stopImmediatePropagation();openRecentSetItems(true);};
+        recentButton.before(latest);
+      }
+      latest.classList.toggle('hidden',suppressSets);
+      latest.classList.toggle('active',openSetId===RECENT_SET_ID && !!latestImport);
+    }
     if ((setsView && !openSetId) || openSetId===RECENT_SET_ID) baseCatButtons().forEach(b => b.classList.remove('active'));
 
     if (!root.getElementById('naiManageSetsBtn')) {
@@ -1463,20 +1482,99 @@
     root.naiRenderNormalGrid(library);
   }
 
-  function openRecentSetItems(){
+  function openRecentSetItems(imported=false){
+    latestImport=imported===true ? {owner:charSelect.value,ids:[],type:'all',outside:false} : null;
     if(openSetId===RECENT_SET_ID){renderOpenSet();return;}
     if(setsView)rememberSetSearch();
     openSet(RECENT_SET_ID);
   }
 
+  async function readLatestImport(view){
+    const {owner}=view;
+    const request={};
+    Object.assign(view,{request,revision:library.revision,ids:[],loading:true,message:'Checking the Workbench receipt…',rapid:0});
+    const current=()=>view===latestImport && view.request===request && owner===charSelect.value;
+    try{
+      const response=await fetch('/api/organizer/latest?character_id='+encodeURIComponent(owner),{cache:'no-store',signal:AbortSignal.timeout(20000)});
+      if(!current())return;
+      if(!response.ok)throw Error();
+      const result=await response.json();
+      if(!current())return;
+      const {receipt_id:receipt,media_ids:ids,rapid_ids:queue}=result;
+      if(result.owner!==owner || !result.revision || !Array.isArray(ids) || !Array.isArray(queue) ||
+         (receipt===null ? ids.length : !/^[a-f0-9]{32}$/.test(receipt) || !ids.length))throw Error();
+      // A Library left open during transfer may still have the previous snapshot.
+      if(result.revision!==library.revision){
+        view.message='Refreshing the Library…';
+        await root.naiReloadLibrary();
+        if(!current())return;
+      }
+      view.revision=library.revision;
+      if(result.revision!==library.revision){
+        view.message='The Library changed. Refresh to check the latest import.';
+        return;
+      }
+      if(view.receipt && view.receipt!==receipt){
+        view.message='This import changed or is no longer available. Refresh to open the latest import.';
+        return;
+      }
+      const all=new Set(ids),rapid=new Set(queue);
+      if(all.size!==ids.length || rapid.size!==queue.length || queue.some(id=>!all.has(id)))throw Error();
+      const available=[];
+      for(const id of ids){
+        if(typeof id!=='string'||!id)throw Error();
+        const m=mediaById(id);
+        if(rapid.has(id)){if(m)throw Error();continue;}
+        if(!m || m.character_id!==owner)throw Error();
+        if(!m.in_review && !m.in_purgatory && !m.flagged_for_removal)available.push(id);
+      }
+      const held=ids.length-available.length-rapid.size;
+      view.receipt=receipt;view.ids=available;view.rapid=rapid.size;
+      view.message=receipt ? [ids.length+' in the last Workbench import, including reused items',
+        held && held+' held for review or removal',rapid.size && rapid.size+' in Rapid Review',
+        result.missing_count && result.missing_count+' no longer available'].filter(Boolean).join(' · ')
+        : 'No verified Workbench import for this character. Earlier imports may predate receipts.';
+    }catch{
+      if(current())view.message='Could not verify the latest import. Check the companion update and retry.';
+    }finally{
+      if(current()){
+        view.loading=false;
+        if(openSetId===RECENT_SET_ID)renderRecentSetItems();
+      }
+    }
+  }
+
   function renderRecentSetItems(){
     ensureControls();
+    const view=latestImport;
+    if(view && !view.loading && view.revision!==library.revision)readLatestImport(view);
     root.naiDateView?.('',searchInput.value,library,'recent');
     const ids=visibleSetIds(setById(RECENT_SET_ID)),head=document.createElement('div');head.className='naiSetBreadcrumb';
     head.innerHTML=`<button type="button" id="naiSetBackBtn">← Back</button><div class="naiSetTitle">Recent Set items · ${ids.length}</div><select id="naiRecentSetType" aria-label="Recent Set item type"><option value="image">Images</option><option value="video">Videos</option><option value="all">Images &amp; videos</option></select><label><input type="checkbox" id="naiRecentOutsideMain"> Only outside Main</label><div class="muted" style="flex-basis:100%">Newest Set additions first. Older items without a recorded addition date appear last.</div>`;
     head.querySelector('#naiSetBackBtn').onclick=returnToPreviousView;
-    const type=head.querySelector('#naiRecentSetType');type.value=recentType;type.onchange=()=>{recentType=type.value;renderOpenSet();};
-    const outside=head.querySelector('#naiRecentOutsideMain');outside.checked=recentOnlyOutsideMain;outside.onchange=()=>{recentOnlyOutsideMain=outside.checked;renderOpenSet();};
+    const type=head.querySelector('#naiRecentSetType');type.value=view?.type ?? recentType;
+    type.onchange=()=>{if(view)view.type=type.value;else recentType=type.value;renderOpenSet();};
+    const outside=head.querySelector('#naiRecentOutsideMain');outside.checked=view?.outside ?? recentOnlyOutsideMain;
+    outside.onchange=()=>{if(view)view.outside=outside.checked;else recentOnlyOutsideMain=outside.checked;renderOpenSet();};
+    if(view){
+      head.querySelector('.naiSetTitle').textContent='Latest import · '+ids.length+' shown';
+      const note=head.querySelector('.muted');note.setAttribute('role','status');note.textContent=view.message;
+      type.setAttribute('aria-label','Import item type');
+      const refresh=document.createElement('button');refresh.type='button';refresh.id='naiRefreshImport';
+      refresh.textContent='Refresh import';refresh.disabled=view.loading;
+      refresh.onclick=()=>{view.receipt=null;readLatestImport(view);renderRecentSetItems();};
+      note.before(refresh);
+      if(view.loading){
+        const progress=document.createElement('progress');progress.setAttribute('aria-label','Checking import');note.prepend(progress);
+      }
+      if(view.rapid){
+        const resume=root.getElementById('naiResumeRapid');
+        if(resume && !resume.disabled && !resume.hidden){
+          const button=document.createElement('button');button.type='button';button.textContent='Open full Rapid Review queue';
+          button.onclick=()=>resume.click();note.before(button);
+        }
+      }
+    }
     const groups=new Map();for(const group of setsForCurrentCharacter())for(const id of group.media_ids||[]){if(!groups.has(id))groups.set(id,[]);groups.get(id).push(group);}
     const decorate=tile=>{
       tile.querySelectorAll('.naiRecentSetCaption,.naiMainBadge').forEach(el=>el.remove());
@@ -1484,12 +1582,17 @@
       caption.type='button';caption.className='naiRecentSetCaption';caption.textContent=members.map(s=>s.name).join(' · ');
       const stamp=Date.parse(m.set_added_at);caption.title=`${caption.textContent} · ${stamp ? 'Added '+new Date(stamp).toLocaleString() : 'Addition date not recorded'} · Open Set`;
       caption.style.cssText='position:absolute;bottom:0;left:0;right:0;width:100%;border:0;border-radius:0;background:#111c;color:#fff;padding:4px;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;z-index:3';
-      caption.onclick=event=>{event.preventDefault();event.stopPropagation();if(members[0])openSet(members[0].id);};tile.append(caption);
+      caption.onclick=event=>{event.preventDefault();event.stopPropagation();if(members[0])openSet(members[0].id);};
+      if(members.length)tile.append(caption);
       if(isInMain(m)){const badge=document.createElement('span');badge.className='naiMainBadge';badge.innerHTML=root.naiIconSvg('home');badge.title='Also in Main';tile.append(badge);}
     };
     const empty=document.createElement('div');empty.className='empty';empty.textContent='No Set items match these filters.';
     const q=searchInput.value||'',filter=root.naiCombinedFilterKey?.()||'';
-    root.naiRenderSetMedia216(library,ids,{key:`recent-sets:${charSelect.value}:${recentType}:${recentOnlyOutsideMain}:${searchScope}:${q}:${filter}`,header:head,headerKey:`recent:${ids.length}:${recentType}:${recentOnlyOutsideMain}`,decorationKey:JSON.stringify(ids.map(id=>{const m=mediaById(id);return [id,m.set_added_at,isInMain(m),groups.get(id)?.map(s=>s.name)];})),includeReview:true,decorate,empty});
+    if(view)empty.textContent=view.ids.length?'No imported items match these filters.':'';
+    const key=`${view?'latest-import':'recent-sets'}:${charSelect.value}:${type.value}:${outside.checked}`;
+    root.naiRenderSetMedia216(library,ids,{key:`${key}:${searchScope}:${q}:${filter}`,header:head,
+      headerKey:`${key}:${ids.length}:${view?.message||''}:${head.childElementCount}`,
+      decorationKey:JSON.stringify(ids.map(id=>{const m=mediaById(id);return [id,m.set_added_at,isInMain(m),groups.get(id)?.map(s=>s.name)];})),includeReview:!view,decorate,empty});
     updateSetCounter();
   }
 
@@ -2334,7 +2437,7 @@
 
   root.addEventListener('click', event => {
     const cat = event.target.closest?.('.cat, #imagesModeBtn, #videosModeBtn');
-    if (!cat || ['naiSetsCat','naiFavoriteSetsCat','naiRecentSetItemsCat'].includes(cat.id) || internalNavigation) return;
+    if (!cat || ['naiSetsCat','naiFavoriteSetsCat','naiRecentSetItemsCat','naiLatestImportCat'].includes(cat.id) || internalNavigation) return;
     const leavingSets = setsView || !!openSetId;
     if(setsView)rememberSetSearch();
     setsView = false;
@@ -2352,6 +2455,7 @@
 
   // Run before the base character-change renderer can reuse the Set query.
   charSelect.addEventListener('change',()=>{
+    latestImport=null;
     reviewChoice=mainChoice=imageCategory=shortlistChoice=oldChoice='';
     selectingSets=false;chosenSets.clear();
     if(setsView || openSetId || searchScope==='files'){setsView=false;openSetId=null;clearSetSearchFromMedia();}

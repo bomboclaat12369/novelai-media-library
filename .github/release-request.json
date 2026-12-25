@@ -1,11 +1,11 @@
 {
   "schema": 1,
-  "id": "reference-exclusions-2.9.78",
+  "id": "workbench-receipts-2.9.79",
   "components": [
     "standalone",
     "runtime",
     "workbench"
   ],
-  "workbench_notes": "Exclude from references is a separate manual flag. Categories stay independent and previously saved flags keep working.",
+  "workbench_notes": "Reopening Workbench now recognizes a running download. Check a lost import response against the Library before retrying. Open Filters → Latest import in the updated Library to review the last verified batch for this character.",
   "publish": true
 }
