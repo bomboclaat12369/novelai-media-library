@@ -95,7 +95,11 @@ def verify(page, address, root):
     select = library.locator("#characterSelect")
     select.locator("option").filter(has_text="Suite QA Patricia").wait_for(state="attached")
     owner = select.locator("option").filter(has_text="Suite QA Patricia").get_attribute("value")
-    select.select_option(value=owner)
+    # The profile menu drives the original, now hidden, selection control.
+    library.locator("#libIdentity").click()
+    library.locator("#libIdentityPanel .glPerson").filter(has_text="Suite QA Patricia").click()
+    expect(select).to_have_value(owner)
+    expect(library.locator("#libIdentity")).to_contain_text("Suite QA Patricia")
     library.get_by_text("Local library connected", exact=True).first.wait_for()
     # Library 2.9.57 moved the standalone updater into Tools. Open the menu
     # in both contexts so its collapsed state cannot satisfy the Suite check.
