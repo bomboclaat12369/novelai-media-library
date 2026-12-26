@@ -133,6 +133,14 @@ function autoLink(a,b,g=groups[groupIndex]){
   return g?.edges.find(e=>(e.a===a.sha&&e.b===b.sha)||(e.a===b.sha&&e.b===a.sha))
 }
 
+// Preview and upgrade lists can point to a different group from the grid.
+function autoDetailPair(left,right,pair,preview){
+  const group=preview?groups.find(g=>autoLink(left,right,g)):groups[groupIndex];
+  const link=autoLink(left,right,group);
+  if(!link||left.sha===right.sha||(pair!=null&&link.id!==pair))return null;
+  return {mode:'auto',job:autoJob,pair:link.id,left:left.sha,right:right.sha,expected:autoUndo}
+}
+
 function autoGroupAction(choice,extra={}){
   return autoResolve({choice,pairs:groups[groupIndex].edges.map(e=>e.id),...extra})
 }

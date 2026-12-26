@@ -7072,6 +7072,14 @@ class LibraryStore:
                                   "set_ids": [g['id'] for g in memberships.get(item['id'],[])]})
                     if include_paths:
                         files[-1]["path"] = str((self.root / item["stored_rel"]).resolve())
+                        # Surface the stored decision. A small file may have been cleared manually.
+                        if item.get("needs_replacement"):
+                            status = "automatic" if item.get("replacement_auto") else "manual"
+                        elif item.get("replacement_override_sha") == item["sha256"]:
+                            status = "cleared"
+                        else:
+                            status = "unflagged"
+                        files[-1]["replacement_status"] = status
             set_dates = {g['id']: {'created_at':g.get('created_at'),'updated_at':self._set_recency(g)}
                          for g in self.data.get('sets',[]) if character_id and g.get('character_id') == character_id}
             return {"library_id": library_id, "stable_library_id":self.data["_tracking_store"], "root": str(self.root.resolve()), "revision": self.revision,

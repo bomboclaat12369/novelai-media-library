@@ -1,10 +1,10 @@
 {
   "schema": 1,
-  "id": "review-flow-2.9.82-2.0.167",
+  "id": "compare-copies-2.7.110-2.0.168",
   "components": [
-    "standalone",
+    "runtime",
     "workbench"
   ],
-  "workbench_notes": "Show all keeps outfit warnings visible and Shift-click skips flagged photos. You can still select them individually. Folder inventory progress stays visible until the scan finishes or stops.",
+  "workbench_notes": "Compare matched originals side by side at their actual pixel size. Check the center and corners for detail, crops and watermarks. Update the Library companion to see replacement flags. All decisions stay manual.",
   "publish": true
 }

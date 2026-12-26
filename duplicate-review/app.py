@@ -34,6 +34,7 @@ if {'--pick-folder', '--pick-archive'}.intersection(sys.argv):
     raise SystemExit()
 
 from engine import Engine, VERSION, load_image
+import copy_comparison
 
 
 class WorkbenchHTTPServer(ThreadingHTTPServer):
@@ -45,6 +46,7 @@ def make_server(engine, port=0, token=None):
     token = token or secrets.token_urlsafe(32)
     html = (Path(__file__).parent / 'ui.html').read_text(encoding='utf-8')
     html = html.replace('__HISTORY_REVIEW__', (Path(__file__).parent / 'history-review.js').read_text(encoding='utf-8'))
+    html = html.replace('__COPY_COMPARISON__', (Path(__file__).parent / 'copy-comparison.js').read_text(encoding='utf-8'))
     from bulk.workbench import Workbench
     bulk = Workbench(engine)
     from organizer import Organizer, OrganizerRevisionChanged
@@ -412,6 +414,10 @@ def make_server(engine, port=0, token=None):
                     body['archives'] = [engine.source_move.current(item) for item in body['archives']]
                 if updater.restart:
                     raise ValueError('The app is restarting to apply an update.')
+                if path == '/api/compare-copies':
+                    with image_slots:
+                        comparison = copy_comparison.compare(engine, bulk, body)
+                    return self.send(200, comparison)
                 if path == '/api/storage/scan':
                     return self.send(200, storage.start())
                 if path == '/api/storage/folder':

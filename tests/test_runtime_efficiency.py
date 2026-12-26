@@ -22,6 +22,24 @@ class LibraryTests(unittest.TestCase):
     def image(self, size, name='source.png'):
         data=io.BytesIO();Image.new('RGB',size).save(data,'PNG')
         return self.store.import_bytes(data.getvalue(),name,self.owner['id'],[],{},'image/png')[0]
+    def test_copy_comparison_uses_current_flags_and_leaves_placement_unchanged(self):
+        small=self.image((500,800));large=self.image((500,1000))
+        owner=self.owner['id']
+        def status():
+            revision=self.store.revision
+            rows=self.store.duplicate_catalog(owner)['files']
+            self.assertEqual(revision,self.store.revision)
+            return {row['id']:row['replacement_status'] for row in rows}
+        self.assertEqual(status(),{small['id']:'automatic',large['id']:'unflagged'})
+        self.store.set_needs_replacement(small['id'],False)
+        self.store.set_needs_replacement(large['id'],True)
+        self.assertEqual(status(),{small['id']:'cleared',large['id']:'manual'})
+        self.assertTrue(all('replacement_status' not in f for f in
+                            self.store.duplicate_catalog(owner,placement_only=True)['files']))
+        data=io.BytesIO();Image.new('RGB',(400,500),'red').save(data,'PNG')
+        self.store.replace_media_bytes(data.getvalue(),'replacement.png',small['id'],'image/png')
+        self.assertEqual(status()[small['id']],'automatic')
+
     def test_resolution_boundary_overrides_and_source_replacement(self):
         small=self.image((500,800));large=self.image((500,1000))
         self.assertTrue(small['needs_replacement']);self.assertTrue(small['replacement_auto'])

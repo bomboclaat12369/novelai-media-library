@@ -9,6 +9,25 @@
 #upgradeDialog h2,#upgradeDialog h3{margin:0 0 10px}
 #upgradeGain{color:#8ad8ff}
 #upgradeError{color:#ffae93}#verifiedDialog .compare-pane{height:clamp(180px,calc(90vh - 380px),58vh)}#verifiedDialog>.row.spread{justify-content:space-between}#verifiedDialog .file-info{overflow-wrap:anywhere;font-size:12px;margin-top:8px}#verifiedKeepLabel{color:var(--accent)}#verifiedTargetLabel{color:var(--warn)}
+#detailDialog{width:min(834px,96vw);max-width:96vw;max-height:95vh;padding:18px 22px;overflow:auto}
+#detailDialog::backdrop{background:#080605bd}
+#detailDialog .detail-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
+#detailDialog h2{margin:0;font-size:21px}
+#detailDialog h3{margin:0;font-size:15px}
+#detailDialog .detail-regions{display:flex;gap:6px;flex-wrap:wrap;margin:16px 0}
+#detailDialog .detail-regions button{flex:1 0 auto;min-height:36px}
+#detailDialog [aria-pressed=true]{background:var(--tint,#49361e);color:var(--gold,#f4c46f);border-color:currentColor}
+#detailDialog .detail-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+#detailDialog .detail-window{margin:10px 0 6px;min-height:120px;height:min(362px,54vh);border:1px solid var(--line);border-radius:8px;overflow:auto;display:grid;place-items:safe center;background:var(--deep,#110f0e)}
+#detailDialog .detail-window img{display:block;width:auto;height:auto;max-width:none;max-height:none}
+#detailDialog .detail-meta{margin-top:4px;color:var(--muted);font-size:13px;min-height:19px}
+#detailDialog .detail-flag{display:inline-block;margin-left:8px;padding:1px 6px;color:var(--ink,#fff6e8);border-radius:4px;background:var(--lift,#2d2823);font-size:12px}
+#detailDialog .detail-strip{margin-top:12px;display:flex;gap:12px;align-items:center;min-height:28px}
+#detailDialog progress{width:90px;height:8px}
+#detailDialog [hidden],button.detail-trigger[hidden]{display:none!important}
+#detailStatus{font-size:13px;line-height:1.45;color:var(--muted)}
+#detailStatus[data-error]{color:#ffb394}
+@media(max-width:650px){#detailDialog{padding:12px}#detailDialog .detail-grid{gap:9px}#detailDialog .detail-regions{margin:10px 0;gap:4px}}
 </style></head><body>
 <div style="position:fixed;bottom:14px;right:18px;z-index:30;display:flex;gap:12px;align-items:center"><a href="/bulk" style="color:#b8c0cd;font:12px system-ui">Previous set pilot ↗</a><a href="/organizer" style="background:#d8b776;color:#141925;padding:10px 15px;border-radius:8px;text-decoration:none;font:600 13px system-ui;box-shadow:0 4px 20px #0008">Bulk import / folder organizer ↗</a></div>
 <header><div><div class="eyebrow">LOCAL · PRIVATE · REVERSIBLE</div><h1>Duplicate Review</h1></div><div class="row"><span class="muted">v__VERSION__</span><a href="/storage">Storage</a><button id="help" class="quiet">Help</button><button id="quit" class="quiet">Quit</button></div></header>
@@ -62,6 +81,31 @@
 <dialog id="compareDialog"><div class="row spread" style="margin:0 0 12px"><h2>Compare originals</h2><div class="row" style="margin:0"><select id="zoom" aria-label="Zoom both previews"><option value="fit">Fit</option><option value="100">100%</option><option value="150">150%</option><option value="200">200%</option></select><button id="closeCompare">Close</button></div></div><div class="compare-grid"><div><select id="leftChoice" class="full"></select><div class="compare-pane" id="leftArea"><img id="leftImage" alt="Left comparison"></div><div class="row"><span id="leftDetails" class="note"></span><button id="keepLeft" class="primary">Keep only this</button><button id="openLeft">Open original</button></div></div><div><select id="rightChoice" class="full"></select><div class="compare-pane" id="rightArea"><img id="rightImage" alt="Right comparison"></div><div class="row"><span id="rightDetails" class="note"></span><button id="keepRight" class="primary">Keep only this</button><button id="openRight">Open original</button></div></div></div><p class="note">Images follow thumbnail order; numbered choices match the grid. Previews are up to 2,000 pixels. Open original for full-resolution inspection. Scroll is linked when zoomed. Click the dark background to close.</p></dialog>
 <dialog id="splitDialog"><h2>Different image — select its copies</h2><p class="note">Select every copy of this different pose. Verified identical copies are selected together. The selected images become their own group; nothing moves.</p><div id="splitGrid" class="choice-grid"></div><div class="row"><span id="splitCount" class="note"></span><button id="cancelSplit">Cancel</button><button id="applySplit" class="primary">Split into separate group</button></div></dialog>
 <dialog id="replaceDialog"><h2>Replace an imported image</h2><div class="row" style="justify-content:flex-start"><img id="replaceSource" alt="New library source"><p id="replaceDescription"></p></div><p class="note">Choose the imported image to replace. Its categories, favorites, Set memberships and ID stay the same. The old original is retained for Undo. The downloaded copy is removed after the Library file is verified.</p><div id="replaceGrid" class="choice-grid"></div><div class="row"><button id="cancelReplace">Cancel</button><button id="applyReplace" class="primary">Replace library copy</button></div></dialog>
+<dialog id="detailDialog" aria-labelledby="detailTitle" aria-describedby="detailHelp">
+  <div class="detail-head">
+    <div><div class="eyebrow">ORIGINAL PIXELS · 1:1</div><h2 id="detailTitle">Compare detail</h2></div>
+    <button id="detailClose" type="button">Close</button>
+  </div>
+  <div id="detailRegions" class="detail-regions" role="group" aria-label="Inspect the same area of both originals">
+    <button type="button" data-region="top-left">↖ Top left</button>
+    <button type="button" data-region="top-right">↗ Top right</button>
+    <button type="button" data-region="center" autofocus>Center</button>
+    <button type="button" data-region="bottom-left">↙ Bottom left</button>
+    <button type="button" data-region="bottom-right">↘ Bottom right</button>
+  </div>
+  <div class="detail-grid">
+    <div><h3 id="detailLeftRole">Left</h3><div id="detailLeftSize" class="detail-meta"></div>
+      <div class="detail-window" id="detailLeft"></div><div id="detailLeftCrop" class="detail-meta"></div></div>
+    <div><h3 id="detailRightRole">Right</h3><div id="detailRightSize" class="detail-meta"></div>
+      <div class="detail-window" id="detailRight"></div><div id="detailRightCrop" class="detail-meta"></div></div>
+  </div>
+  <div class="detail-strip">
+    <progress id="detailWait" aria-label="Checking originals" hidden></progress>
+    <span id="detailStatus" role="status" aria-live="polite"></span>
+    <button type="button" id="detailRetry" hidden>Retry</button>
+  </div>
+  <p class="note" id="detailHelp">← → change area · Esc returns to review. Selections and files stay unchanged.</p>
+</dialog>
 <div id="toast" class="hidden" role="status"></div>
 <script nonce="__TOKEN__">
 'use strict';
@@ -79,9 +123,10 @@ for(const id of ['incoming','reference','historyRoots','libraryCharacter'])for(c
 window.addEventListener('pagehide',flushFormPreferences);document.addEventListener('visibilitychange',()=>{if(document.hidden)flushFormPreferences()});
 function toast(msg,error=false){$('toast').textContent=msg;$('toast').className=error?'error':'';clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').classList.add('hidden'),error?10000:4000)}
 function api(path,data){return workbenchProgress.track(path,()=>reviewRequest(path,data))}
-async function reviewRequest(path,data){
-  if(autoJob&&path!=='/api/organizer/auto-pairs')throw Error('Return to the regular queue to manage files.');
-  const r=await fetch(path,{method:data===undefined?'GET':'POST',headers:{'X-Review-Token':token,'Content-Type':'application/json'},body:data===undefined?undefined:JSON.stringify(data)});const v=await r.json();if(!r.ok)throw Error(v.error||'Request failed');return v}
+async function reviewRequest(path,data,signal){
+  const detail=path==='/api/compare-copies'&&data?.mode==='auto'&&data.job===autoJob;
+  if(autoJob&&path!=='/api/organizer/auto-pairs'&&!detail)throw Error('Return to the regular queue to manage files.');
+  const r=await fetch(path,{signal,method:data===undefined?'GET':'POST',headers:{'X-Review-Token':token,'Content-Type':'application/json'},body:data===undefined?undefined:JSON.stringify(data)});const v=await r.json();if(!r.ok)throw Error(v.error||'Request failed');return v}
 function dialog(title,text,action=null){$('dialogTitle').textContent=title;$('dialogBody').textContent=text;confirmAction=action;$('dialogYes').classList.toggle('hidden',!action);$('dialogNo').textContent=action?'Cancel':'Close';$('dialog').showModal()}
 $('dialogNo').onclick=()=>$('dialog').close();$('dialogYes').onclick=()=>{const action=confirmAction;$('dialog').close();if(action)action()};
 async function task(fn){if(busy)return;busy=true;controls();try{await fn()}catch(e){toast(e.message,true)}finally{busy=false;controls()}}
@@ -95,7 +140,7 @@ function scanKindControls(){
   $('scanKindNote').textContent=library?'Find duplicates already imported. Choose which records to retain; cleanup is reversible.':'Compare incoming images with one another and, when connected, your protected library.';
 }
 $('scanKind').onchange=scanKindControls;scanKindControls();
-function controls(){if(historyModeActive())return historyControls();const running=!!snapshot?.status.running;$('reviewQueue').disabled=busy||running;$('previewVerified').disabled=busy||running||!groups.length||libraryScan();$('viewVerified').classList.toggle('hidden',!snapshot?.verified_preview);$('viewVerified').disabled=busy||running;for(const id of ['scan','scanKind','resumeCleanup','workers','incoming','reference','mode','addIncoming','addReference','reset','exactScope','autoPixels','exactBulk','sort','connectLibrary','libraryCharacter','resumeReplacement','finishGroup','autoVerified'])$(id).disabled=busy||running;$('autoVerified').disabled||=!groups.length||libraryScan();$('autoPixels').disabled||=!snapshot?.stats.total;$('exactBulk').disabled||=!snapshot?.stats.total;$('cancel').classList.toggle('hidden',!running);$('undo').disabled=busy||running||!(snapshot?.stats.moved||snapshot?.stats.replacements||snapshot?.stats.library_removed||snapshot?.stats.pending_cleanups);$('moveSelected').disabled=busy||running||!selected.size;$('clearSelection').disabled=busy||running||!selected.size;$('finishGroup').disabled=busy||running||!members.some(r=>r.keep);$('quarantineGroup').classList.toggle('hidden',libraryScan());$('quarantineGroup').disabled=busy||running||!members.some(r=>!r.reference&&!r.library);$('finishGroup').textContent='Finish group · keep '+members.filter(r=>r.keep).length+(libraryScan()?', remove ':', move ')+members.filter(r=>!r.keep).length;$('resumeReplacement').classList.toggle('hidden',!snapshot?.stats.pending_replacements);$('resumeCleanup').classList.toggle('hidden',!snapshot?.stats.pending_cleanups);$('selectionCount').textContent=selected.size+(libraryScan()?' selected to remove':' selected to move');$('moveSelected').textContent=(libraryScan()?'Remove selected library copies':'Move selected copies')+(selected.size?' ('+selected.size+')':'');$('prev').disabled=busy||running||groupIndex<=0;$('next').disabled=busy||running||groupIndex+1>=groups.length;$('keepGroup').disabled=busy||running||!members.length;const matching=downloadedReview()&&!downloadCleanup;for(const id of ['autoInfo','autoToolbar'])$(id).classList.toggle('hidden',matching||libraryScan());for(const id of ['moveSelected','clearSelection','selectionCount'])$(id).classList.toggle('hidden',matching);$('fileActions').classList.toggle('hidden',!downloadedReview());$('fileActions').setAttribute('aria-expanded',String(downloadCleanup));$('fileActions').textContent=downloadCleanup?'Back to photo matching':'File cleanup…';$('finishGroup').classList.toggle('hidden',matching);$('quarantineGroup').classList.toggle('hidden',libraryScan()||matching);if(downloadedReview()&&downloadCleanup){const n=members.filter(r=>!r.keep).length;$('finishGroup').textContent=n?'Quarantine '+n+' unmarked '+(n===1?'file':'files'):'Leave all files in place'}$('keepGroup').textContent=downloadedReview()?'Dismiss suggestion · keep files':'Keep all / dismiss group';for(const side of ['Left','Right'])$('keep'+side).disabled=busy||running||!members.length;document.querySelectorAll('#grid button,#grid input,#groupList button').forEach(e=>e.disabled=busy||running||e.dataset.protected==='1');if(autoJob)autoReviewControls()}
+function controls(){copyComparison.refresh("pair");if(historyModeActive())return historyControls();const running=!!snapshot?.status.running;$('reviewQueue').disabled=busy||running;$('previewVerified').disabled=busy||running||!groups.length||libraryScan();$('viewVerified').classList.toggle('hidden',!snapshot?.verified_preview);$('viewVerified').disabled=busy||running;for(const id of ['scan','scanKind','resumeCleanup','workers','incoming','reference','mode','addIncoming','addReference','reset','exactScope','autoPixels','exactBulk','sort','connectLibrary','libraryCharacter','resumeReplacement','finishGroup','autoVerified'])$(id).disabled=busy||running;$('autoVerified').disabled||=!groups.length||libraryScan();$('autoPixels').disabled||=!snapshot?.stats.total;$('exactBulk').disabled||=!snapshot?.stats.total;$('cancel').classList.toggle('hidden',!running);$('undo').disabled=busy||running||!(snapshot?.stats.moved||snapshot?.stats.replacements||snapshot?.stats.library_removed||snapshot?.stats.pending_cleanups);$('moveSelected').disabled=busy||running||!selected.size;$('clearSelection').disabled=busy||running||!selected.size;$('finishGroup').disabled=busy||running||!members.some(r=>r.keep);$('quarantineGroup').classList.toggle('hidden',libraryScan());$('quarantineGroup').disabled=busy||running||!members.some(r=>!r.reference&&!r.library);$('finishGroup').textContent='Finish group · keep '+members.filter(r=>r.keep).length+(libraryScan()?', remove ':', move ')+members.filter(r=>!r.keep).length;$('resumeReplacement').classList.toggle('hidden',!snapshot?.stats.pending_replacements);$('resumeCleanup').classList.toggle('hidden',!snapshot?.stats.pending_cleanups);$('selectionCount').textContent=selected.size+(libraryScan()?' selected to remove':' selected to move');$('moveSelected').textContent=(libraryScan()?'Remove selected library copies':'Move selected copies')+(selected.size?' ('+selected.size+')':'');$('prev').disabled=busy||running||groupIndex<=0;$('next').disabled=busy||running||groupIndex+1>=groups.length;$('keepGroup').disabled=busy||running||!members.length;const matching=downloadedReview()&&!downloadCleanup;for(const id of ['autoInfo','autoToolbar'])$(id).classList.toggle('hidden',matching||libraryScan());for(const id of ['moveSelected','clearSelection','selectionCount'])$(id).classList.toggle('hidden',matching);$('fileActions').classList.toggle('hidden',!downloadedReview());$('fileActions').setAttribute('aria-expanded',String(downloadCleanup));$('fileActions').textContent=downloadCleanup?'Back to photo matching':'File cleanup…';$('finishGroup').classList.toggle('hidden',matching);$('quarantineGroup').classList.toggle('hidden',libraryScan()||matching);if(downloadedReview()&&downloadCleanup){const n=members.filter(r=>!r.keep).length;$('finishGroup').textContent=n?'Quarantine '+n+' unmarked '+(n===1?'file':'files'):'Leave all files in place'}$('keepGroup').textContent=downloadedReview()?'Dismiss suggestion · keep files':'Keep all / dismiss group';for(const side of ['Left','Right'])$('keep'+side).disabled=busy||running||!members.length;document.querySelectorAll('#grid button,#grid input,#groupList button').forEach(e=>e.disabled=busy||running||e.dataset.protected==='1');if(autoJob)autoReviewControls()}
 function scanStatus(s){
   if(!s.running)return s.phase;
   const count=' · '+s.done.toLocaleString()+' / '+s.total.toLocaleString();
@@ -240,6 +285,7 @@ function updateCompare(changedSide){
     if(im.getAttribute('src')!==src){im.onload=zoom;im.src=src;}
   }
   zoom();refreshComparisonResolution();if(historyModeActive())historyCompareControls();
+  copyComparison.refresh('compare');
   if(downloadedReview())for(const [side,record,other] of [['left',members[left],members[right]],['right',members[right],members[left]]]){
     $('keep'+side[0].toUpperCase()+side.slice(1)).textContent=versionLabel(record,other);
     $(side+'KeepChoice').classList.add('hidden');$(side+'Replace').classList.add('hidden')
@@ -280,6 +326,7 @@ function offerUpgrades(plan){
 }
 function showUpgrade(){
   const {plan,index}=upgradeReview,u=plan.upgrades[index];
+  copyComparison.refresh('upgrade');
   $('upgradeCount').textContent=(index+1)+' of '+plan.upgrades.length;
   $('upgradeSkipAll').hidden=plan.upgrades.length===1;
   $('upgradeGain').textContent='· '+(u.source.w*u.source.h/(u.current.w*u.current.h)).toFixed(2)+'× the pixels';
@@ -392,6 +439,7 @@ async function openVerifiedPreview(plan=null,reviewed=false){
 function verifiedZoom(){for(const role of ['Keeper','Target']){const im=$('verified'+role+'Image'),fit=$('verifiedZoom').value==='fit',area=$('verified'+role+'Area');area.classList.toggle('zoomed',!fit);im.style.width=fit?'100%':im.naturalWidth+'px';im.style.height=fit?'100%':'auto';area.scrollLeft=area.scrollTop=0}}
 function renderVerified(){
   const m=verifiedPreview?.moves[verifiedIndex];if(!m)return;
+  copyComparison.refresh('verified');
   $('verifiedPair').value=String(verifiedIndex);
   $('verifiedPrev').disabled=verifiedIndex===0;$('verifiedNext').disabled=verifiedIndex===verifiedPreview.moves.length-1;
   for(const role of ['Keeper','Target']){const r=m[role.toLowerCase()],im=$('verified'+role+'Image');im.onload=verifiedZoom;im.src=reviewPreview(r,2000);$('verified'+role+'Info').textContent=r.w+' × '+r.h+' · '+(r.w*r.h/1e6).toFixed(2)+' MP · '+r.path}
@@ -432,6 +480,7 @@ $('applyReplace').onclick=()=>task(async()=>{$('applyReplace').disabled=true;try
 for(const side of ['left','right']){const row=$(side+'Details').parentElement;const keepChoice=button('Keep',()=>{const r=members.find(r=>r.id===Number($(side+'Choice').value));if(r)markKeep(r)},'keep-choice');keepChoice.id=side+'KeepChoice';row.append(keepChoice,button('Different image',()=>{const r=members.find(r=>r.id===Number($(side+'Choice').value));if(r)openSplit(r)}));const replace=button('Replace library copy',()=>{const r=members.find(r=>r.id===Number($(side+'Choice').value));if(r&&!r.reference)openReplace(r)});replace.id=side+'Replace';row.append(replace)}
 
 __HISTORY_REVIEW__
+__COPY_COMPARISON__
 __AUTO_REVIEW__
 
 if(autoJob){
@@ -439,6 +488,6 @@ if(autoJob){
 }else{
 
 (async()=>{try{const [c,saved]=await Promise.all([api('/api/config'),api('/api/ui-preferences')]);let prefs=saved;try{const local=JSON.parse(localStorage.getItem(formPreferencesKey)||'null');if(local&&Number(local.edited_at)>Number(saved.edited_at||0))prefs=local}catch{}preferenceClock=Number(prefs.edited_at)||0;const has=!!prefs.edited_at;savedLibraryId=(has?prefs.library_id:c.library_id)||'';const character=(has?prefs.library_character:c.library_character)||'';if(character){$('libraryCharacter').append(new Option(has?prefs.library_label||'Saved character — reconnect':'Saved character — reconnect',character));$('libraryCharacter').value=character} $('incoming').value=has?prefs.incoming_text:(c.incoming||[]).join('\n');$('reference').value=has?prefs.reference_text:(c.reference||[]).join('\n');if(has)$('historyRoots').value=prefs.history_roots;$('mode').value=c.mode;$('scanKind').value=c.scan_kind||'folders';scanKindControls();$('workers').value=String(c.workers||8);preferencesReady=true;if(has&&prefs.edited_at>Number(saved.edited_at||0)){preferenceDraft=prefs;await flushFormPreferences()}if(character)try{await connectLibrary()}catch(e){$('libraryStatus').textContent=e.message}await refresh(true);if(location.hash==='#history'){$('reviewQueue').value='history';await task(switchReviewQueue)}}catch(e){toast(e.message,true)}})();
-setInterval(()=>{if(!upgradeReview&&!busy&&!closed&&!$('dialog').open&&!$('compareDialog').open&&!$('verifiedDialog').open&&!$('splitDialog').open&&!$('replaceDialog').open)refresh()},1500);
+setInterval(()=>{if(!upgradeReview&&!busy&&!closed&&!$('detailDialog').open&&!$('dialog').open&&!$('compareDialog').open&&!$('verifiedDialog').open&&!$('splitDialog').open&&!$('replaceDialog').open)refresh()},1500);
 }
 </script></body></html>
