@@ -14,7 +14,8 @@
   const fitSearch=()=>{
     const sets=id('naiSearchScope')?.value==='sets';
     const full=sets?'Search Sets or outfits…':'Files, Sets or outfits…';
-    const hint=search.clientWidth<180?'Search…':full;
+    const width=search.clientWidth;
+    const hint=width<160?'Search…':width<226?'Name or outfit':full;
     if(search.placeholder!==hint)search.placeholder=hint;
   };
   new ResizeObserver(fitSearch).observe(search);
