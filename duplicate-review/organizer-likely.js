@@ -56,6 +56,10 @@ likelyStyle.textContent = `
  .likely-membership button:hover,.likely-membership button:focus-visible{background:#365f73;text-decoration:underline}
  .likely-membership button:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
  .likely-discarding .match-photo:has(input:checked){border-color:#ee987f}
+ .likely-tools .likely-discard{color:#ffbaa8;border-color:#a86351}
+ .likely-discard-note{color:#ffbaa8;margin:4px 0}
+ #workspace:has(.likely-discard-note) :is(#matchWorkspace,#matchRelated) .match-photo:has(input:checked){border-color:#ee987f;background:#462822}
+ #workspace:has(.likely-discard-note) :is(#matchWorkspace,#matchRelated) .match-photo input{accent-color:#ee987f}
  .likely-status{margin:0;color:var(--muted);font-size:.92em}
  .likely-destination{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:5px}
  .likely-destination select,.likely-destination input{max-width:100%;min-width:150px}
@@ -110,6 +114,7 @@ likelyStyle.textContent = `
  .likely-comparison[data-pane=additions] .likely-suggestions .likely-photos{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,calc(var(--photo-size)*.72)),1fr))}
  .likely-comparison[data-pane=additions] .likely-suggestions .likely-photos img{height:var(--photo-size);max-height:50dvh}
  .likely-more-actions{display:none}.likely-secondary-actions{display:contents}
+ .likely-more-actions:has(+.likely-secondary-actions:empty){display:none}
  @media(min-width:960px) and (min-height:520px){
   #likelyGroups .match-body:has(.likely-comparison[data-pane=additions]){display:flex;flex-direction:column;overflow:hidden}
   .likely-comparison[data-pane=additions]{display:grid;grid-template-columns:minmax(0,1.12fr) minmax(0,1fr);gap:12px;min-height:0;flex:1}
@@ -201,6 +206,7 @@ async function openLikelyGroups(breadth='started',at,focusPost,resumeKey){
  });
  const resume=recalled();
  let choices=resume?.choices||new Map();
+ let discardUndo=null;
  let session=resume?.session||'', index=at??resume?.index??0, page=null,pageRevision=data.state.revision;
  const {range,tier}=matchWorkspace.navigation(breadth,value=>switchList(value));
 
@@ -361,8 +367,16 @@ async function openLikelyGroups(breadth='started',at,focusPost,resumeKey){
   if(data.state.undo?.likely_review||data.state.undo?.viewer_photo){
    footer.append(button('Undo last review',()=>task(async()=>{
     const pair=data.state.undo?.context==='separate-pending-shoots';
+    const restore=breadth==='shoots'&&discardUndo?.revision===data.state.revision&&
+     discardUndo.mode===mode&&discardUndo.key===data.state.undo?.likely_review?discardUndo:null;
     await mutate('undo');dirty=true;
-    if(pair){
+    if(restore){
+     discardUndo=null;session='';queueChanged=true;
+     if(restore.left)choices.delete(restore.left);
+     choices.set(restore.key,restore.state);
+     await load(restore.index,undefined,undefined,restore.key);
+     if(page.key===restore.key)suggestionsScroll(restore.scroll);
+    }else if(pair){
      session='';queueChanged=true;await load(index,undefined,undefined,page.key);
     }else await restart();
    })));
@@ -397,6 +411,8 @@ async function openLikelyGroups(breadth='started',at,focusPost,resumeKey){
   for(const id of page.blocked_checked||[])state.selected.delete(id);
   state.known??=new Map();
   const discarding=!!state.discards;
+  // A first Shift-click in Discard must never extend a previous keeper range.
+  const rangeKey=discarding?'discardRangeStart':'rangeStart';
   body.classList.toggle('likely-discarding',discarding);
   if(!state.named)state.name=page.new_name;
   choices.set(page.key,state);
@@ -498,10 +514,14 @@ async function openLikelyGroups(breadth='started',at,focusPost,resumeKey){
     showMembers(Math.max(0,Math.min(state.memberOffset||0,Math.floor((members.length-1)/size)*size)));
    };
   }
-  const hint=discarding?'Check photos in either pane to send to Discard. You can restore them from Discarded.':
+  const shootReview=breadth==='shoots';
+  const hint=discarding&&shootReview?'Check only photos to discard. Your other selections stay in place.':
+   discarding?'Check photos in either pane to send to Discard. You can restore them from Discarded.':
    state.splitting||page.remaining_group?'Check one shoot at a time. After saving, the remaining photos stay here.':
    'Check the photos that belong to this shoot. Your selection is saved when you approve.';
-  if(discarding||state.splitting||page.remaining_group)body.append(el('p',hint,'muted'));
+  if(discarding&&shootReview){
+   const note=el('p',hint,'likely-discard-note');note.tabIndex=-1;body.append(note);
+  }else if(discarding||state.splitting||page.remaining_group)body.append(el('p',hint,'muted'));
   const suggestions=el('section',undefined,'likely-suggestions');
   const conflicts=page.outfit_check?.conflicts||[];
   if(conflicts.length&&!discarding){
@@ -525,7 +545,7 @@ async function openLikelyGroups(breadth='started',at,focusPost,resumeKey){
   comparison.append(suggestions);body.append(comparison);
   const suggestionTools=el('div',undefined,'likely-tools');
   suggestionTools.append(el('h3',page.remaining_group?'Remaining photos':'Suggested photos'));
-  if(breadth==='shoots'&&page.source_posts?.length){
+  if(shootReview&&!discarding&&page.source_posts?.length){
    suggestionTools.append(button('Post filmstrip',()=>task(()=>switchList('filmstrip',mode,page.source_posts[0].id))));
   }
   if(!discarding){
@@ -591,11 +611,11 @@ async function openLikelyGroups(breadth='started',at,focusPost,resumeKey){
    let rangeClick=false;
    check.onclick=event=>{rangeClick=event.shiftKey};
    check.onchange=()=>{
-    const start=list.findIndex(p=>p.id===state.rangeStart),end=list.indexOf(photo);
+    const start=list.findIndex(p=>p.id===state[rangeKey]),end=list.indexOf(photo);
     const range=rangeClick&&start>=0&&!photo.check_outfit
      ?list.slice(Math.min(start,end),Math.max(start,end)+1).filter(p=>!p.check_outfit):[photo];
     for(const item of range)if(discarding||!item.unavailable_reason){if(check.checked)selected.add(item.id);else selected.delete(item.id)}
-    state.rangeStart=photo.id;rangeClick=false;
+    state[rangeKey]=photo.id;rangeClick=false;
     updateSelection();
    };
    const foot=el('div',undefined,'match-card-tools');
@@ -882,10 +902,10 @@ async function openLikelyGroups(breadth='started',at,focusPost,resumeKey){
    if(!viewButtons.has(key))key='group';
    if(browser.open&&key!=='posts'&&currentPage){state.postScroll=browser.scrollTop;state.postOffset=currentPage.offset}
    state.pane=key;comparison.dataset.pane=key;
+   if(shootReview&&!discarding)(key==='group'?suggestionTools:secondary).append(discard);
    for(const [value,control] of viewButtons)control.setAttribute('aria-pressed',String(value===key));
    browser.open=key==='posts';drawChecked();
   }
-  setPane(state.pane||(breadth!=='shoots'&&posts.length&&!page.pair&&!page.visual_only&&!page.check_individually?'posts':'group'));
   function runDecision(action,hold=false,join=null){
    if(busy){if(!saving)status.textContent='Workbench is finishing the previous action. Try again in a moment.';return}
    return task(()=>decide(action,hold,join));
@@ -896,13 +916,26 @@ async function openLikelyGroups(breadth='started',at,focusPost,resumeKey){
   if(finishingAdditions)approve.title='Finish this Set and skip its unchecked suggestions. New suggestions can appear later.';
   const hold=button('Approve and hold for review',()=>runDecision('approve_likely',true));
   hold.title='Save the checked photos to this Set under review.';
+  function suggestionsScroll(top){
+   const grid=body.querySelector('.likely-suggestions');
+   if(grid)grid.scrollTop=top;
+  }
   function discardMode(on){
    if(currentPage){state.postOffset=currentPage.offset;state.postScroll=browser.scrollTop}
-    const scroll=body.scrollTop, within=suggestions.scrollTop;
+   const scroll=body.scrollTop, within=suggestions.scrollTop;
+   delete state.discardRangeStart;
    if(on)state.discards=new Set();else delete state.discards;
-   render();body.scrollTop=scroll;body.querySelector('.likely-suggestions').scrollTop=within;
+   render();body.scrollTop=scroll;suggestionsScroll(within);
+   if(shootReview){
+    const focus=likelyPanel.querySelector(on?'.likely-discard-note':'.likely-discard');
+    (focus?.getClientRects().length?focus:footer.querySelector('.likely-more-actions'))?.focus({preventScroll:true});
+   }
   }
   const discard=button('Discard photos…',()=>discardMode(true));
+  if(shootReview){
+   discard.classList.add('likely-discard');
+   discard.title='Start a separate, empty selection for Discard';
+  }
   const cancelDiscard=button('Cancel discard',()=>discardMode(false));
   const sendDiscard=button('Send to Discard',()=>runDecision('discard_likely'),'primary');
   if(discarding)footer.append(cancelDiscard,sendDiscard);
@@ -911,9 +944,13 @@ async function openLikelyGroups(breadth='started',at,focusPost,resumeKey){
    footer.append(discard,hold,approve);
   }
   const primary=discarding?sendDiscard:approve, secondary=el('div',undefined,'likely-secondary-actions');
-  for(const control of [...footer.querySelectorAll('button')])if(control!==primary)secondary.append(control);
+  for(const control of [...footer.querySelectorAll('button')]){
+   if(control!==primary&&!(shootReview&&control===cancelDiscard))secondary.append(control);
+  }
   const moreActions=button('More actions',()=>moreActions.setAttribute('aria-expanded',String(moreActions.getAttribute('aria-expanded')!=='true')),'small likely-more-actions');
-  moreActions.setAttribute('aria-expanded','false');footer.insertBefore(moreActions,primary);footer.insertBefore(secondary,primary);
+  const firstAction=shootReview&&discarding?cancelDiscard:primary;
+  moreActions.setAttribute('aria-expanded','false');footer.insertBefore(moreActions,firstAction);footer.insertBefore(secondary,firstAction);
+  setPane(state.pane||(!shootReview&&posts.length&&!page.pair&&!page.visual_only&&!page.check_individually?'posts':'group'));
   function showDestination(){
    if(discarding)return;
    const label=state.details.get(state.target)?.name||data.sets.find(g=>g.id===state.target)?.name||state.name;
@@ -1067,10 +1104,16 @@ async function openLikelyGroups(breadth='started',at,focusPost,resumeKey){
     dirty=true;queueChanged=true;choices.delete(key);
     if(join)choices.delete(join.join_key);
     const left=result.likely_result?.remaining_key;
+    if(shootReview&&discarding){
+     const {discards,...before}=state;
+     discardUndo={key,left,index,mode,revision:data.state.revision,scroll:suggestions.scrollTop,
+      state:{...before,selected:new Set(state.selected),details:new Map(state.details)}};
+    }
     if(left){
      if(discarding){
       state.selected=new Set(result.likely_result.retained_ids);
       if(ids.includes(state.destinationAnchor))delete state.destinationAnchor;
+      if(ids.includes(state.reference))delete state.reference;
       delete state.discards;
       if(currentPage){state.postOffset=currentPage.offset;state.postScroll=browser.scrollTop}
       choices.set(left,state);
@@ -1081,6 +1124,7 @@ async function openLikelyGroups(breadth='started',at,focusPost,resumeKey){
     }
     if(closed){await refreshPost();return}
     await load(result.likely_result?.offset??index);
+    if(shootReview&&discarding&&left&&page.key===left)suggestionsScroll(discardUndo.scroll);
     const message=discarding?'Sent '+ids.length+' to Discard':action==='dismiss_likely'?(finishingAdditions?'Set review finished':'Group dismissed'):'Saved '+ids.length+' to '+(result.likely_result?.saved_name||name);
     status.prepend(document.createTextNode(message+' · '));
    }catch(e){

@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "id": "corner-overlays-2.0.171",
+  "id": "suggested-shoot-discard-2.0.172",
   "components": [
     "workbench"
   ],
-  "workbench_notes": "Photos with a changed corner watermark can now appear for manual duplicate review. This never adds them to automatic cleanup. Windows download comparisons also handle differences in folder capitalization. Includes resumable photo review and the new cross-post Set comparisons.",
+  "workbench_notes": "Suggested shoots now puts Discard photos beside Clear selection. Discard starts empty and highlights only the photos you mark. Cancel and Send stay visible on small screens. Undo in the same review restores the group, draft name and checks.",
   "publish": true
 }

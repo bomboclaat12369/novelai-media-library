@@ -60,6 +60,52 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/play
     await dialog.getByRole('button',{name:'Undo last review'}).click();
     await page.waitForFunction(n=>data.sets.length===n&&!busy,original);
     await approve.waitFor();
+    // Discard a single outlier in a non-first shoot with a custom name
+    // and a deliberate mix of checked and unchecked keepers.
+    await page.locator('#matchQueue .match-queue-row').nth(1).click();
+    await checkGroup.waitFor();
+    const suggestions=dialog.locator('.likely-suggestions');
+    const discard=suggestions.locator('.likely-tools').getByRole('button',{name:'Discard photos…'});
+    const tiles=suggestions.locator('.likely-photos input[type=checkbox]');
+    const snapshot=()=>tiles.evaluateAll(items=>items.map(c=>[c.value,c.checked]));
+    const title=dialog.getByRole('textbox',{name:'New Set name'});
+    const cancel=dialog.getByRole('button',{name:'Cancel discard'});
+    const send=dialog.getByRole('button',{name:/^Send to Discard/});
+    const saved=await page.evaluate(()=>data.sets.map(s=>[s.id,s.members]));
+    await title.fill('Keep this shoot');
+    await tiles.first().uncheck();
+    const keep=await snapshot();
+    assert(keep.length>=3);
+    const outlier=keep.at(-1)[0];
+    for(const width of [1600,390]){
+      await page.setViewportSize({width,height:844});
+      assert(await discard.evaluate(b=>b.parentElement.textContent.includes('Clear selection')&&
+        b.getBoundingClientRect().right<=innerWidth&&b.getBoundingClientRect().bottom<=innerHeight));
+      await discard.press('Enter');
+      assert(await send.isDisabled());
+      assert((await snapshot()).every(([,checked])=>!checked));
+      assert(await cancel.isVisible());
+      assert(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+      await tiles.last().click({modifiers:['Shift']});
+      assert.deepEqual((await snapshot()).filter(([,checked])=>checked),[[outlier,true]]);
+      await cancel.press('Space');
+      assert(await discard.evaluate(b=>document.activeElement===b));
+      assert.deepEqual(await snapshot(),keep);
+    }
+    await discard.click();
+    await tiles.last().press('Space');
+    assert.equal(await send.textContent(),'Send to Discard (1)');
+    await send.click();
+    await page.waitForFunction(()=>!busy&&data.state.undo?.table==='discarded');
+    assert.deepEqual(await page.evaluate(()=>data.state.undo.hashes),[outlier]);
+    assert.deepEqual(await snapshot(),keep.slice(0,-1));
+    assert.equal(await title.inputValue(),'Keep this shoot');
+    assert.deepEqual(await page.evaluate(()=>data.sets.map(s=>[s.id,s.members])),saved);
+    await dialog.getByRole('button',{name:'More actions'}).click();
+    await dialog.getByRole('button',{name:'Undo last review'}).click();
+    await page.waitForFunction(()=>!busy&&data.state.undo?.table!=='discarded');
+    assert.deepEqual(await snapshot(),keep);
+    assert.equal(await title.inputValue(),'Keep this shoot');
     await page.setViewportSize({width:390,height:844});
     assert(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
     await dialog.getByRole('button',{name:'Groups',exact:true}).click();
