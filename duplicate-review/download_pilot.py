@@ -145,7 +145,7 @@ class DownloadPilot:
                 thread["phase"] = "pausing"
         location = database.parent / "files"
         if batch and batch['running'] and batch['token'] != token:
-            batch.update(running=False,paused=True,error='Interrupted. Resume to continue from the last saved position.')
+            batch.update(running=False,paused=True,error='Interrupted. Select Resume to continue.')
         if batch and token and batch.get('token')==token:
             batch['pausing']=(database.parent/('pause-'+token)).exists()
             for src in batch['rows']:

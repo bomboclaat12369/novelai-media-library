@@ -28,6 +28,9 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES + '/pl
     await page.reload();
     await page.getByRole('button',{name:/^↓ X · \d+ checked/}).first().click({timeout:8000});
     await page.getByText('Auto-download · Running',{exact:true}).waitFor({timeout:4000});
+    const sourcePhase=page.locator('.ad-source .dl-phase');
+    assert.equal(await sourcePhase.innerText(),'Checking');
+    assert.equal(await meter.getAttribute('value'),'36');
     assert.equal(await page.getByRole('button',{name:'Resume',exact:true}).count(),0);
     assert.equal(await page.getByText(/Interrupted/).count(),0);
     await page.getByRole('button',{name:'Pause',exact:true}).click();
@@ -36,6 +39,9 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES + '/pl
     await page.reload();
     await page.waitForFunction(() => typeof data !== 'undefined' && data?.job);
     await page.getByRole('button',{name:/^Downloads/}).first().click();
+    await resume.waitFor();
+    assert.equal(await sourcePhase.innerText(),'Paused');
+    await page.getByText(/may recheck the listing.*skips files already saved/).waitFor();
     await resume.click();
     await page.locator('.ad-source').getByText('Finished',{exact:true}).waitFor({timeout:12000});
     assert.equal(await meter.getAttribute('value'),'100');
@@ -50,14 +56,15 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES + '/pl
       const failed=requests.length===1?1:0;
       const source={kind:'SocialMediaGirls',url:forum,archives:[]};
       const row={...source,phase:paused?'Checking':'Needs attention',failed_posts:failed,
-        detail:'2 posts indexed',saved:1,checked:2,known:0,failed:1};
+        detail:paused?'Reading posts':'2 posts indexed',saved:1,checked:2,known:0,failed:1};
       const thread={url:forum,phase:paused?'interrupted':'finished',page:1,posts:2,checked:1,failed,
         images:{found:2,remaining:0,saved:1,attention:1,skipped:0}};
       if(removed)return {running:false,attempts:[],
         threads:[{...thread,failed:1,auto_mode:'photos',resume_archives:['example.sqlite3']}],
         auto:{sources:saves.length?[source]:[],counts:{},batch:{mode:'both',token:'b'.repeat(32),rows:[]}}};
       return {running:false,attempts:[],threads:[thread,{...thread,url:forum+'other',phase:'paused'}],
-        auto:{sources:[source],counts:{pending:1},batch:{token,paused,mode:'photos',rows:[row]}}};
+        auto:{sources:[source],counts:{pending:1},batch:{token,paused,running:false,
+          error:paused?'Interrupted. Select Resume to continue.':'',mode:'photos',rows:[row]}}};
     }
     await page.route('**/api/organizer/download-status',r=>r.fulfill({json:snapshot()}));
     await page.route('**/api/organizer/auto-start',r=>{
@@ -68,6 +75,10 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES + '/pl
     await page.reload();
     await page.locator('#openDownloads').click();
     await resume.waitFor();
+    assert.equal(await sourcePhase.innerText(),'Interrupted');
+    assert.doesNotMatch(await page.locator('.ad-source').innerText(),/Reading posts|Finding posts|Checking|left in this check/);
+    assert.equal(await meter.count(),0);
+    await page.getByText(/may recheck the listing.*skips files already saved/).waitFor();
     const manual=page.getByRole('button',{name:'Resume thread',exact:true});
     assert.equal(await manual.count(),1); // Unrelated legacy thread only.
     assert.equal(await page.locator('.dl-hero').getByRole('button',{name:'Resume thread'}).count(),0);

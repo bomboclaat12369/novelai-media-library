@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "id": "suggested-shoot-discard-2.0.172",
+  "id": "download-resume-display-2.0.173",
   "components": [
     "workbench"
   ],
-  "workbench_notes": "Suggested shoots now puts Discard photos beside Clear selection. Discard starts empty and highlights only the photos you mark. Cancel and Send stay visible on small screens. Undo in the same review restores the group, draft name and checks.",
+  "workbench_notes": "Paused and interrupted downloads now show their actual status. Resume explains when Workbench may recheck a listing and how it skips files already saved.",
   "publish": true
 }

@@ -767,11 +767,14 @@
       autoSummary.append(totals);
       if(resumeToken){
         const remaining=batch.rows.filter(r=>['Paused','Checking','Waiting'].includes(r.phase)).map(r=>r.kind);
-        autoSummary.append(el('p',remaining.length?'Resume continues '+remaining.join(', ')+' · '+(batch.mode==='photos'?'Photos only':'Photos and videos')+'. Your saved position and selections are kept.':'Resume continues the duplicate check.','dl-caption'));
+        autoSummary.append(el('p',remaining.length?'Resume continues '+remaining.join(', ')+' · '+(batch.mode==='photos'?'Photos only':'Photos and videos')+'. Workbench may recheck the listing. It skips files already saved and keeps your selections.':'Resume continues the duplicate check.','dl-caption'));
       }
-      for(const r of batch.rows){
+      for(const source of batch.rows){
+        // A stopped worker can leave its last live phase and ETA in the saved row.
+        const inactive=!batch.running&&source.phase==='Checking';
+        const r=inactive?{...source,phase:batch.error?'Interrupted':batch.paused?'Paused':'Stopped',detail:''}:source;
         const row=el('div',undefined,'ad-source'),text=el('div');
-        const t=state.threads?.find(t=>t.url===r.url&&t.phase==='running');
+        const t=!inactive&&state.threads?.find(t=>t.url===r.url&&t.phase==='running');
         const detail=t?t.posts+' posts indexed · '+t.images?.remaining+' media remaining':r.detail;
         const label=el('strong',r.kind);label.title=r.url;
         const phase=el('span',r.phase,'dl-phase');
