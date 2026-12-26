@@ -194,6 +194,21 @@ class AutoScreen(unittest.TestCase):
         self.assertEqual(self.pair()['count'],1)
         self.assertTrue((self.q.directory/'files'/(h+'.png')).exists())
 
+    @unittest.skipUnless(sys.platform=='win32','Windows path casing')
+    def test_download_directory_case_matches_verifier(self):
+        root=self.q.directory
+        other=root.with_name(root.name.swapcase())
+        if not other.is_dir() or not other.samefile(root):
+            self.skipTest('Case-sensitive folder')
+        self.photo(101)
+        self.photo(102,86,(320,420))
+        self.q.directory=other
+        files,_=dup.inputs(self.q,self.current)
+        self.assertEqual(len(files),2)
+        self.assertTrue(all(str(p)==str(p.resolve()) for p,_,_ in files))
+        self.scan()
+        self.assertEqual(len(self.pair(plan='visual')['moves']),1)
+
     def test_review_only_never_enters_visual_batch(self):
         import json
         self.photo(101)

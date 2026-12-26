@@ -27,7 +27,7 @@ import crop_match
 import same_photo
 from search_index import SearchIndexes
 
-VERSION = '2.0.170'
+VERSION = '2.0.171'
 ALGORITHM = 1
 QUARANTINE = '_Duplicate_Review_Quarantine'
 EXTENSIONS = {'.jpg', '.jpeg', '.jpe', '.jfif', '.png', '.webp', '.bmp', '.tif', '.tiff', '.avif', '.gif'}
@@ -783,7 +783,7 @@ class Engine:
                 query_ids = queries(start,stop)
                 for j in query_ids:
                     if self.cancel.is_set(): raise InterruptedError()
-                    parts = ['aligned-v2' if mode=='strict' else 'aligned-v3-corners',crop_match.FEATURE_VERSION,mode,signature,unique[j]['sha'],min(j-start,stop-start)]
+                    parts = ['aligned-v2' if mode=='strict' else 'aligned-v4-corners',crop_match.FEATURE_VERSION,mode,signature,unique[j]['sha'],min(j-start,stop-start)]
                     if targets is not None:parts.extend(['targeted-v1',target_signature,targets[j]])
                     key = hashlib.sha256(json.dumps(parts).encode()).hexdigest()
                     cached = db.execute('SELECT results FROM aligned_tasks WHERE key=?',(key,)).fetchone()

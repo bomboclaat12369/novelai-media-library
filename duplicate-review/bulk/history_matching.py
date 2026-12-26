@@ -7,7 +7,7 @@ from pathlib import Path
 from engine import Engine, ALGORITHM, stat_key
 import crop_match
 
-RECIPE = f'ordinary-dupes-v1:{ALGORITHM}:{crop_match.FEATURE_VERSION}'
+RECIPE = f'ordinary-dupes-v2:{ALGORITHM}:{crop_match.FEATURE_VERSION}'
 
 
 class HistoryMatcher(Engine):

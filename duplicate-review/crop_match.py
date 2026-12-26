@@ -49,6 +49,26 @@ def agreement(x, y):
     return float((x*y).sum()/norm), float(np.abs(x-y).mean())
 
 
+def _single_corner_score(src, dst):
+    # Compare the *unwarped* thumbnails. Only excuse one fixed corner and
+    # require close local agreement everywhere else, including the other three.
+    delta = cv2.absdiff(src, dst).max(axis=2).astype(np.float32)
+    corners = [(r, c) for r in (slice(25), slice(-25, None))
+               for c in (slice(55), slice(-55, None))]
+    corner = max(corners, key=lambda region: delta[region].mean())
+    if delta[corner].mean() < 20:
+        return None
+    delta[corner] = 0
+    if delta.mean() > 3 or cv2.boxFilter(delta, -1, (12, 12)).max() > 10:
+        return None
+    clean = np.ones(delta.shape, bool)
+    clean[corner] = False
+    corr, _ = agreement(src[clean], dst[clean])
+    if corr >= .995:
+        return round(corr*100, 1), 'Review only · matching image under corner overlays'
+    return None
+
+
 def verify(a, b, mode, mirrored=False):
     prefix = 'mirror_' if mirrored else ''
     da, db = a[prefix+'desc'].astype(np.float32, copy=False), b['desc'].astype(np.float32, copy=False)
@@ -102,6 +122,10 @@ def verify(a, b, mode, mirrored=False):
             center,delta = agreement(warped[clean], b['image'][clean])
             if center >= .975 and delta <= 16:
                 return round(center*100,1), 'Review only · matching image under corner overlays'
+    # A high-contrast logo can dominate correlation in a low-contrast photo.
+    # Keep the geometry checks above and limit this fallback to full frames.
+    if corr < .80 and error <= 10 and overlap >= .98:
+        return _single_corner_score(src, b['image'])
     if mode == 'broad' and corr >= .935 and error <= 30:
         return round(corr*100,1), 'Review only · ' + label
     return None

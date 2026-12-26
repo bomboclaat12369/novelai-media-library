@@ -67,14 +67,17 @@ def inputs(queue,current,*,saved=None):
             p=root/name
             if p.suffix.lower() not in EXTENSIONS:
                 continue
-            if p.name!=digest+p.suffix or p.parent!=root or not p.is_file() or p.resolve()!=p or linked(p):
+            if p.name!=digest+p.suffix or p.parent!=root or not p.is_file() or (resolved:=p.resolve())!=p or linked(p):
                 if decision=='checking':
                     raise ValueError('A pending photo is missing. Check the intake folder.')
                 continue
+            # Windows Path equality ignores case. Retain the checked spelling
+            # so the later exact path comparison can still reject a moved file.
+            p=resolved
             incoming=decision=='checking' if saved is None else digest in saved
             if incoming:
                 targets[p]=digest
-            files[p]=(p,not incoming,root)
+            files[p]=(p,not incoming,p.parent)
     return list(files.values()),targets
 
 
@@ -149,7 +152,7 @@ def compare(queue,current,main,progress,paused,files,targets):
 
 
 # Bump when matching coverage changes. Only successful rechecks advance this cache.
-SAVED_CHECK_VERSION='protected-downloads-v1'
+SAVED_CHECK_VERSION='protected-downloads-v2'
 
 
 def saved_targets(organizer,current,queue):

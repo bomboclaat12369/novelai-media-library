@@ -1,11 +1,9 @@
 {
   "schema": 1,
-  "id": "collection-review-2.0.170",
+  "id": "corner-overlays-2.0.171",
   "components": [
-    "standalone",
-    "runtime",
     "workbench"
   ],
-  "workbench_notes": "Resume the last photo review, compare related groups across posts and keep different groups separate. See repeated photos by source and retry failed forum posts while preserving your media choices. Review outfit drafts in Library Wardrobe.",
+  "workbench_notes": "Photos with a changed corner watermark can now appear for manual duplicate review. This never adds them to automatic cleanup. Windows download comparisons also handle differences in folder capitalization. Includes resumable photo review and the new cross-post Set comparisons.",
   "publish": true
 }

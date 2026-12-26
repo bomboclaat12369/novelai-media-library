@@ -9,6 +9,49 @@ from engine import Engine
 from test_engine import artwork
 
 class CropTests(unittest.TestCase):
+    def test_high_contrast_corner_on_muted_frame_requires_manual_review(self):
+        from PIL import ImageDraw
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            ref, inc = root/'ref', root/'incoming'
+            ref.mkdir()
+            inc.mkdir()
+            frame = ImageEnhance.Contrast(artwork(21)).enhance(.38)
+
+            def save(path, color, ink, title, quality, changed=False):
+                image = frame.copy()
+                draw = ImageDraw.Draw(image)
+                draw.rectangle((506, 5, 635, 70), fill=color)
+                draw.text((511, 13), title, fill=ink, font_size=15)
+                if changed:
+                    draw.ellipse((290, 300, 315, 315), fill='#4d5868')
+                image.save(path, quality=quality)
+
+            save(ref/'source.jpg', '#163050', 'white', 'First source', 92)
+            save(inc/'copy.jpg', '#fee9ce', 'black', 'Second tag', 70)
+            engine = Engine(root/'state')
+
+            def scan(mode, incoming=inc):
+                engine.start([str(incoming)], [str(ref)], mode, workers=1)
+                engine.thread.join(30)
+                self.assertEqual(engine.status['phase'], 'Scan complete')
+                return engine.groups()['groups']
+
+            self.assertFalse(scan('strict'))
+            group, = scan('balanced')
+            with engine.db() as db:
+                self.assertTrue(db.execute('SELECT kind FROM pairs').fetchone()[0].startswith('Review only'))
+            self.assertEqual(engine.preview_exact(include_pixels=True)['count'], 0)
+            engine.start_verified(engine.revision, preview=True)
+            engine.thread.join(30)
+            self.assertTrue(engine.status['phase'].startswith('No verified'))
+            engine.dismiss_group(group['id'], engine.revision)
+            self.assertFalse(scan('balanced'))
+            other = root/'other'
+            other.mkdir()
+            save(other/'different.jpg', '#fee9ce', 'black', 'Second tag', 70, changed=True)
+            self.assertFalse(scan('broad', other))
+
     def test_changing_top_right_source_mark_in_balanced_scan(self):
         from PIL import ImageDraw
         with tempfile.TemporaryDirectory() as directory:
