@@ -2,7 +2,7 @@
   "parts": [
     "payload/userscript-2.8.68.transport-start.txt",
     "payload/userscript-2.8.5.reset-state.txt",
-    "payload/userscript-2.9.77.part01.txt",
+    "payload/userscript-2.9.80.part01.txt",
     "payload/userscript-2.9.69.virtual-grid.txt",
     "payload/userscript-2.3.0.patch01.txt",
     "payload/userscript-2.3.0.patch02.txt",
@@ -54,7 +54,7 @@
     "payload/userscript-2.8.93.viewer-layout.txt",
     "payload/userscript-2.9.9.presentation.txt",
     "payload/userscript-2.9.7.no-autofill.txt",
-    "payload/userscript-2.9.12.search-clear.txt",
+    "payload/userscript-2.9.80.search-clear.txt",
     "ui-src/video-workflow-library.js",
     "payload/userscript-2.9.63.missing-files.txt",
     "payload/userscript-2.9.63.project-tools.txt",
@@ -69,8 +69,8 @@
     "ui-src/photo-dates.js",
     "payload/userscript-2.8.3.transport-end.txt"
   ],
-  "release_build": 233,
-  "version": "2.9.79",
+  "release_build": 234,
+  "version": "2.9.80",
   "title_artwork": {
     "team_captain": "assets/cards/captain-royal-ink.webp",
     "former_number_one": "assets/cards/former-number-one-legacy-gold.webp"

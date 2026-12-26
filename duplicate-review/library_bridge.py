@@ -50,11 +50,15 @@ class LibraryClient:
                 message += ' The change may have completed. Refresh before retrying; imports can be resumed from a fresh preview.'
             raise ValueError(message) from error
 
-    def catalog(self, character_id=''):
+    def catalog(self, character_id='', *, placement_only=False):
         health = self.request('/api/health')
         if not health.get('duplicate_review'):
             raise ValueError('Update and restart the media companion to enable library comparison (runtime 2.7.36 or later).')
-        result = self.request('/api/duplicate-review/catalog?' + urlencode({'character_id': character_id}))
+        params = {'character_id': character_id}
+        if placement_only and character_id and character_id != '*':
+            # Older companions ignore this parameter and return all fields.
+            params['view'] = 'placement'
+        result = self.request('/api/duplicate-review/catalog?' + urlencode(params))
         if result.get('coverage_version', 0) < 2:
             raise ValueError('Update and restart the media companion (2.7.38 or later) to verify Main, Sets, Review and Purgatory coverage.')
         return result

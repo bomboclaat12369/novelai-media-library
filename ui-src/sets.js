@@ -354,6 +354,19 @@
     return library;
   }
 
+  // Opening a dialog needs current data, but usually the loaded copy is
+  // still current. Never trust an unverified or optimistically reordered Set.
+  async function refreshForSetEditor() {
+    const snapshot=library, revision=snapshot?.revision;
+    if(typeof revision==='string' && revision && !orderSaving){
+      try{
+        const latest=await gmRequest({path:'/api/library/revision',timeout:3000});
+        if(latest?.revision===revision && library===snapshot && library.revision===revision && !orderSaving)return;
+      }catch(_){ /* Older companions may only support the complete read. */ }
+    }
+    await refreshLibrary();
+  }
+
   // Keep set collapsing and set-only navigation in sync with edits made from the
   // viewer, without waiting for a second manual refresh.
   root.naiSetsApplyLibrary216 = (snapshot, refresh=true) => {
@@ -759,7 +772,7 @@
   }
   async function openSetTools(){
     if(root.naiViewerOnly)return;
-    try{await refreshLibrary();}catch(e){alert(e.message);return;}
+    try{await refreshForSetEditor();}catch(e){alert(e.message);return;}
     const owner=currentCharacter();if(!owner){alert('Choose a character first.');return;}
     const dialog=setDialog('Manage Sets',`<input id="naiManageSetSearch" type="search" placeholder="Search Sets…" aria-label="Search Sets to manage"><div class="naiSetBrowserActions"><button id="naiToolsNewSet">+ New Set</button><button id="naiToolsCategories">Manage categories</button><button id="naiToolsBrowse">Browse thumbnails</button><button id="naiToolsReviewSets">Sets under review</button><button id="naiToolsRecent">Recent Set items</button><button id="naiToolsScanSets">Scan for Sets</button></div><div id="naiSetToolsList"></div>`);
     dialog.wrap.querySelector('.naiSetQuick').classList.add('naiSetToolsDialog');
@@ -1997,7 +2010,7 @@
 
   async function openSetManager(initialSetId=null, initialIds=[], reviewGroup=null, defaultUnderReview=false) {
     if(root.naiViewerOnly)return;
-    try { await root.naiRequireCollections?.(); await refreshLibrary(); } catch (err) { alert(err?.message || String(err)); return; }
+    try { await root.naiRequireCollections?.(); await refreshForSetEditor(); } catch (err) { alert(err?.message || String(err)); return; }
     const character = currentCharacter();
     if (!character) { alert('Choose a character first.'); return; }
     const images = (library.media || []).filter(m => m.character_id === character.id);

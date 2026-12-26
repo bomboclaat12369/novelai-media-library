@@ -714,7 +714,9 @@ class Organizer:
                 _,instance,catalog=snapshot
                 if expected and instance!=expected:return
             else:
-                catalog=self.engine.library.catalog(owner)
+                # Recovery needs paths for relinking and restoring JPEGs.
+                catalog=(self.engine.library.catalog(owner) if recover else
+                         self.engine.library.catalog(owner, placement_only=True))
                 instance=(self.engine.library.request('/api/tracking/status')['instance'] if expected or include_rapid else
                           prior.get('instance') if prior.get('library_id')==catalog.get('library_id') else None)
                 if expected and instance!=expected:return

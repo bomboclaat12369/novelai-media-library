@@ -50,8 +50,9 @@ class IndividualQueueTests(unittest.TestCase):
 
     def test_slow_library_cache_starts_after_lookup_and_refreshes(self):
         now=100
-        def offline(owner):
+        def offline(owner, *, placement_only):
             nonlocal now
+            self.assertTrue(placement_only)
             now+=6
             raise ValueError('Disconnected')
         with patch('organizer.time',wraps=time) as clock, patch.object(self.engine.library,'catalog',side_effect=offline) as catalog:
@@ -76,7 +77,7 @@ class IndividualQueueTests(unittest.TestCase):
             self.assertEqual(catalog.call_count,4)
             self.bulk.current['config']['character_id']='other'
             self.assertIsNone(self.org.image(self.ids[3])['in_main'])
-            catalog.assert_called_with('other')
+            catalog.assert_called_with('other', placement_only=True)
 
     def test_slow_render_uses_one_placement_for_filter_and_badges(self):
         now=100

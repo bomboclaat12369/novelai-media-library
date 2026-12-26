@@ -143,7 +143,7 @@ class Splits(unittest.TestCase):
             g=dict(json.loads(raw),library_id='linked-set')
             db.execute("UPDATE sets SET data=? WHERE scope=? AND id='a'",(json.dumps(g),self.org.scope))
         self.org.import_catalog=lambda body:{'character_id':'owner'}
-        self.engine.library.catalog=lambda owner:{'files':[{'sha':h,'id':'lib-'+h} for h in self.ids]}
+        self.engine.library.catalog=lambda owner, *, placement_only=False:{'files':[{'sha':h,'id':'lib-'+h} for h in self.ids]}
         calls=[]
         def request(route,body):
             calls.append(body)

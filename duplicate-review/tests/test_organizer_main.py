@@ -43,6 +43,26 @@ class MainPlacementTests(unittest.TestCase):
                     org.bind()
                     self.assertEqual(bulk.current['config']['library_instance'], store.tracking.diagnostics()['instance'])
                     self.assertNotEqual(section['library_instance'], store.duplicate_catalog(owner)['stable_library_id'])
+                    # Placement reads need the same holds as recovery, without
+                    # resolving each file on disk. Default and all-owner scans
+                    # still need the absolute paths.
+                    store.set_removal_flag(items[0]['id'], True)
+                    full = engine.library.catalog(owner)
+                    self.assertTrue(next(r for r in full['files'] if r['id'] == items[0]['id'])['flagged_for_removal'])
+                    self.assertTrue(all(Path(r['path']).is_file() for r in full['files']))
+                    partial = engine.library.catalog(owner, placement_only=True)
+                    for row in full['files']:
+                        del row['path']
+                    self.assertEqual(partial, full)
+                    self.assertEqual(engine.library.catalog('*', placement_only=True), engine.library.catalog('*'))
+                    with patch.object(engine.library, 'catalog', wraps=engine.library.catalog) as read:
+                        org.refresh_library_placement(force=True)
+                        read.assert_called_once_with(owner, placement_only=True)
+                        self.assertIn(items[0]['sha256'], org.library_placement['held_hashes'])
+                        store.set_removal_flag(items[0]['id'], False)
+                        org.refresh_library_placement(force=True, recover=True)
+                        read.assert_called_with(owner)
+                        self.assertNotIn(items[0]['sha256'], org.library_placement['held_hashes'])
                     before_inventory = copy.deepcopy(bulk.current)
                     before_library = store.db_path.read_bytes()
                     org.summary()

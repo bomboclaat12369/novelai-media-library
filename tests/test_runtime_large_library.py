@@ -8,6 +8,24 @@ import test_runtime_stability as fixtures
 R=fixtures.RUNTIME
 
 class LargeBoardTests(unittest.TestCase):
+    def test_invalid_gather_never_clips_to_another_card(self):
+        for invalid in (-1, 2051):
+            with self.assertRaisesRegex(ValueError, 'Invalid sparse indices'):
+                R['BattleRankings']._sparse_inverse_diagonal([1.]*2051, [(0,invalid,.1)])
+
+    def test_sparse_medium_board_uses_one_factorization_when_available(self):
+        solve=R['BattleRankings']._inverse_diagonal
+        edges=[(i,i+1,.1) for i in range(199)]
+        expected=np.eye(200)
+        for left,right,weight in edges:
+            expected[left,right]=expected[right,left]=-weight
+        with patch.object(np.linalg, 'cholesky', wraps=np.linalg.cholesky) as factor:
+            result=solve([1.]*200,edges)
+            factor.assert_called_once()
+        np.testing.assert_allclose(result,np.diag(np.linalg.inv(expected)),rtol=1e-9)
+        with patch.dict('sys.modules', {'numpy':None}):
+            self.assertIsNone(solve([1.]*200,edges))
+
     def test_sparse_covariance_matches_dense_above_old_cutoff(self):
         n=2050;rng=random.Random(18);edges=[];diagonal=np.ones(n)*.35
         for _ in range(12000):

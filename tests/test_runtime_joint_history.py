@@ -110,6 +110,23 @@ class JointHistoryTests(unittest.TestCase):
             self.assertEqual(score['rating'],reference['ratings'][ident]['rating'])
             self.assertAlmostEqual(score['rd'],reference['ratings'][ident]['rd'],places=6)
 
+    def test_lightly_played_board_matches_iterative_confidence_and_ranks(self):
+        board=self.board(203)
+        for i in range(191):
+            self.event(board,i,(i+1)%191,('tie','left','right')[i%3])
+        for _ in range(40):
+            self.event(board,0,1,'right')
+        reference=copy.deepcopy(board)
+        battle=self.store.battles
+        battle._fit_history(board)
+        with patch.object(battle,'_inverse_diagonal',return_value=None):
+            battle._fit_history(reference)
+        for ident,score in board['ratings'].items():
+            old=reference['ratings'][ident]
+            self.assertEqual(score['rating'],old['rating'])
+            self.assertAlmostEqual(score['rd'],old['rd'],places=6)
+            self.assertEqual(battle._quality(score),battle._quality(old))
+
     def test_dense_uncertainty_with_ties_repeats_and_disconnected_entries(self):
         board=self.board(64);rng=random.Random(9)
         for i in range(600):

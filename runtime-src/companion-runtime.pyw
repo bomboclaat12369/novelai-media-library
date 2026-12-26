@@ -888,10 +888,15 @@ class BattleRankings:
         nodes, starts = np.unique(rows, return_index=True)
         # Bound the largest gather to 16 MiB, even for a very dense vote graph.
         batch = max(1, min(32, (16 * 1024 * 1024) // max(8, 8 * len(rows))))
+        # Validate once. Non-raising take can then reuse the output buffer
+        # without changing any index or allocating a copy at every iteration.
+        if columns.size and (columns.min() < 0 or columns.max() >= n):
+            raise ValueError('Invalid sparse indices.')
         answer = np.empty(n, dtype=np.float64)
         for first in range(0, n, batch):
             selected = np.arange(first, min(first + batch, n))
             size = len(selected)
+            gather = np.empty((len(columns), size), dtype=np.float64)
             x = np.zeros((n, size), dtype=np.float64)
             residual = np.zeros_like(x)
             residual[selected, np.arange(size)] = 1.
@@ -900,7 +905,9 @@ class BattleRankings:
             active = np.ones(size, dtype=bool)
             for _ in range(max(20, n * 2)):
                 hd = d[:, None] * direction
-                hd[nodes] -= np.add.reduceat(weights[:, None] * direction[columns], starts, axis=0)
+                np.take(direction, columns, axis=0, out=gather, mode='clip')
+                gather *= weights[:, None]
+                hd[nodes] -= np.add.reduceat(gather, starts, axis=0)
                 denominator = np.sum(direction * hd, axis=0)
                 if np.any(denominator[active] <= 0):
                     raise ValueError('Historical uncertainty solver failed; no vote has been saved.')
@@ -919,6 +926,7 @@ class BattleRankings:
             else:
                 raise ValueError('Historical uncertainty did not converge; no vote has been saved.')
             answer[selected] = x[selected, np.arange(size)]
+            del gather
         if not np.isfinite(answer).all() or (answer <= 0).any():
             raise ValueError('Invalid historical uncertainty; no vote has been saved.')
         return answer.tolist()
@@ -935,7 +943,9 @@ class BattleRankings:
         # Reuse one native factorization. NumPy also ships with the local matcher;
         # the established pure-Python solver remains available without it.
         if not edges:return [1/value for value in diagonal]
-        if 24 <= n <= 2048 and len(edges)>=n*3:
+        # Large, lightly played boards also benefit from a single factorization.
+        # Keep the same upper memory bound and small-board Python fallback.
+        if 24 <= n <= 2048 and (n >= 200 or len(edges)>=n*3):
             try:
                 import numpy as np
                 matrix=np.diag(np.asarray(diagonal,dtype=np.float64))
@@ -1019,20 +1029,26 @@ class BattleRankings:
             aggregated[a,b] = (count+1, wins+value)
         pairs = [(a,b,count,wins) for (a,b),(count,wins) in sorted(aggregated.items())]
 
-        def system(x):
-            diagonal = list(precision)
-            gradient = [precision[i]*(x[i]-means[i]) for i in range(n)]
-            edges = []
+        def system(x, *, loss_only=False):
+            # Backtracking only compares losses. Do not rebuild the weighted
+            # graph for every rejected step. Keep the original summation order.
+            if not loss_only:
+                diagonal = list(precision)
+                gradient = [precision[i]*(x[i]-means[i]) for i in range(n)]
+                edges = []
             loss = sum(.5*precision[i]*(x[i]-means[i])**2 for i in range(n))
             for a,b,count,wins in pairs:
                 difference = x[a]-x[b]
-                probability = 1 / (1 + math.exp(-max(-40.,min(40.,difference))))
-                residual = count*probability-wins
-                gradient[a] += residual; gradient[b] -= residual
-                weight = count*probability*(1-probability)
-                diagonal[a] += weight; diagonal[b] += weight
-                edges.append((a,b,weight))
+                if not loss_only:
+                    probability = 1 / (1 + math.exp(-max(-40.,min(40.,difference))))
+                    residual = count*probability-wins
+                    gradient[a] += residual; gradient[b] -= residual
+                    weight = count*probability*(1-probability)
+                    diagonal[a] += weight; diagonal[b] += weight
+                    edges.append((a,b,weight))
                 loss += count*(max(difference,0)+math.log1p(math.exp(-abs(difference))))-wins*difference
+            if loss_only:
+                return loss
             return loss, gradient, diagonal, edges
 
         def solve(rhs, diagonal, edges):
@@ -1071,7 +1087,7 @@ class BattleRankings:
             factor = 1.
             while factor > 1e-8:
                 candidate = [x[i]-factor*step[i] for i in range(n)]
-                if system(candidate)[0] <= loss+1e-12:
+                if system(candidate, loss_only=True) <= loss+1e-12:
                     break
                 factor *= .5
             x = candidate
@@ -6781,9 +6797,10 @@ class LibraryStore:
                 self._public_revision = self.revision
             return self._public_bytes
 
-    def duplicate_catalog(self, character_id: str = "") -> dict[str, Any]:
-        """Only live image records; filesystem leftovers are never reference images."""
+    def duplicate_catalog(self, character_id: str = "", *, placement_only: bool = False) -> dict[str, Any]:
+        """Only live images. Single-owner placement checks don't need filesystem paths."""
         with self.lock:
+            include_paths = not placement_only or character_id in ("", "*")
             library_id = hashlib.sha256(str(self.db_path.resolve()).encode()).hexdigest()
             files = []
             characters={c['id']:c for c in self.data['characters']}
@@ -6798,18 +6815,21 @@ class LibraryStore:
                 for item in self.data["media"]:
                     if (character_id != "*" and item.get("character_id") != character_id) or item.get("media_type") != "image":
                         continue
-                    files.append({"id": item["id"], "path": str((self.root / item["stored_rel"]).resolve()),
+                    files.append({"id": item["id"],
                                   "sha": item["sha256"], "name": item.get("original_name", ""),
                                   "in_all": item.get("in_all", True),
                                   "favorite": bool(item.get("favorite")), "featured": bool(item.get("featured")),
                                   "categories": [name for cid,name in categories.get(item['character_id'],{}).items() if cid in item.get('categories',[])],
                                   "in_review": bool(item.get("in_review")),
                                   "in_purgatory": bool(item.get("in_purgatory")),
+                                  "flagged_for_removal": bool(item.get("flagged_for_removal")),
                                   "character_id": item["character_id"],
                                   "character_name": characters.get(item['character_id'],{}).get('name','Unknown'),
                                   "set_under_review": item['id'] in held_media,
                                   "sets": [g['name'] for g in memberships.get(item['id'],[])],
                                   "set_ids": [g['id'] for g in memberships.get(item['id'],[])]})
+                    if include_paths:
+                        files[-1]["path"] = str((self.root / item["stored_rel"]).resolve())
             set_dates = {g['id']: {'created_at':g.get('created_at'),'updated_at':self._set_recency(g)}
                          for g in self.data.get('sets',[]) if character_id and g.get('character_id') == character_id}
             return {"library_id": library_id, "stable_library_id":self.data["_tracking_store"], "root": str(self.root.resolve()), "revision": self.revision,
@@ -10262,7 +10282,8 @@ class MediaHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/duplicate-review/catalog":
                 query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
-                self._send_json(200, self.store.duplicate_catalog(query.get("character_id", [""])[0]))
+                self._send_json(200, self.store.duplicate_catalog(
+                    query.get("character_id", [""])[0], placement_only=query.get("view") == ["placement"]))
                 return
             if path == "/api/duplicate-review/item":
                 query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
