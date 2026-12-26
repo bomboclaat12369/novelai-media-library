@@ -57,7 +57,10 @@ def verify(older, profile, version):
                 feedback = tab.locator("#panel-" + mode + " .feedback")
                 feedback.get_by_role("button", name="Retry", exact=True).wait_for()
                 if mode == "Workbench":
-                    feedback.get_by_role("button", name="Choose Workbench folder…", exact=True).wait_for()
+                    # Services.Open checks the Library first. The separate Edge fixture
+                    # connects it and then tests the Workbench-specific recovery path.
+                    assert "library.json" in feedback.inner_text() or "companion.pyw" in feedback.inner_text()
+                    assert feedback.locator("button:visible").count() == 1
                 tab.evaluate("m => sessionStorage.setItem('fixture-place', m)", mode)
             withheld.replace(pointer)
             first.locator("#mode-toggle").click()
