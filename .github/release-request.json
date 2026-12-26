@@ -1,9 +1,11 @@
 {
   "schema": 1,
-  "id": "download-resume-display-2.0.173",
+  "id": "saved-shoots-browse-outfit-search-2.0.174",
   "components": [
+    "standalone",
+    "runtime",
     "workbench"
   ],
-  "workbench_notes": "Paused and interrupted downloads now show their actual status. Resume explains when Workbench may recheck a listing and how it skips files already saved.",
+  "workbench_notes": "Resume unfinished Suggested shoots in an unchanged collection with your checks, Set name and destination intact. Clear draft resets your choices. Video checks follow you across pages until you close the review. Accept applies only to the current page.",
   "publish": true
 }
