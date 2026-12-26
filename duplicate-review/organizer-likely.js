@@ -190,7 +190,7 @@ function confirmMatchingPostMerge(plan){
 async function openLikelyGroups(breadth='started',at,focusPost,resumeKey){
  const job=data.job, scope=data.scope;
  let closed=false, saving=false, dirty=false, serial=0, queueChanged=true, invalidateSide=()=>{}, sideControls=null;
- let mode=suggestionMode();
+ let mode=suggestionMode(),updateDraftRow;
  const viewKey=()=>breadth==='started'||breadth==='shoots'?breadth+'-'+mode:breadth;
  function leaveDiscard(){
   const state=breadth==='shoots'&&page&&choices.get(page.key);
@@ -319,8 +319,8 @@ async function openLikelyGroups(breadth='started',at,focusPost,resumeKey){
     if(afterSave)toast('No eligible runs left in that post. Showing the next available post.');
     else{index=-1;page.unavailablePost=true}
    }
-   matchWorkspace.setQueue(result.queue,index,load,range,result.shoot_counts);
    if(!page.unavailablePost&&index>=0)rememberReview(breadth,strip?page.post:page.key,false,!page.total);
+   updateDraftRow=matchWorkspace.setQueue(result.queue,index,load,range,result.shoot_counts);
    if(focusGroup&&page.key!==focusGroup)toast('That group is no longer available. Review the refreshed suggestions.');
    if(page.destination_set?.id&&!data.sets.some(g=>g.id===page.destination_set.id))data.sets.push(page.destination_set);
    const saved=choices.get(page.key);
@@ -520,6 +520,7 @@ async function openLikelyGroups(breadth='started',at,focusPost,resumeKey){
    }
    rememberShootDraft(groupKey,edited?{key:groupKey,target:state.target,name:state.named?state.name:undefined,
     anchor:state.destinationAnchor,group:page.photos.map(p=>p.id),members:page.destination_members||[],picked:[...state.selected]}:null);
+   updateDraftRow?.(groupKey);
   }
   const sizeLabel=el('label','Photo size','likely-size'),size=el('input');
   size.type='range';size.min='150';size.max='420';size.step='10';

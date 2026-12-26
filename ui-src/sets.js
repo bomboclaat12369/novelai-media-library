@@ -1859,6 +1859,20 @@
     }
     return openSet(setId, !!openSetId && openSetId!==RECENT_SET_ID, photoId);
   };
+  // Keep the result being inspected in view if the grid is resized or reordered
+  // inside the Set. A viewer can also be showing a photo scrolled out of sight.
+  function visibleResult(preferred) {
+    const bounds = grid.getBoundingClientRect();
+    let first;
+    for (const tile of grid.querySelectorAll('.tile[data-id]')) {
+      const rect = tile.getBoundingClientRect();
+      if (!rect.height || rect.top < bounds.top || rect.bottom > bounds.bottom) continue;
+      if (tile.dataset.id === preferred) return preferred;
+      first ??= tile.dataset.id;
+      if (!preferred) break;
+    }
+    return first;
+  }
   async function openSet(setId, continuing = false, viewerPhoto = null) {
     const characterId = charSelect.value;
     if (!library?.revision || !setById(setId)) {
@@ -1874,7 +1888,8 @@
       if(!setsView)pendingOrder = setsForCurrentCharacter(false).map(g=>g.id);
       returnView = {
         categoryKey: openSetId===RECENT_SET_ID ? 'recent_set_items' : setsView ? (favoriteSetsOnly?'favorite_sets':'sets') : currentCategoryKey(),
-        search: String(searchInput.value || ''), scrollTop:grid.scrollTop, searchScope
+        search: String(searchInput.value || ''), scrollTop:grid.scrollTop, searchScope,
+        resultId: root.naiVirtualGrid.key.startsWith('normal:') ? visibleResult(viewerPhoto) : null
       };
     }
     pickingSetId = null;
@@ -1946,6 +1961,8 @@
     searchInput.value = previous.search || '';
     internalSearch=true;
     try{searchInput.dispatchEvent(new Event('input', {bubbles:true, composed:true}));}finally{internalSearch=false;}
+    const virtual = root.naiVirtualGrid;
+    virtual.restoreScroll(previous.scrollTop, virtual.mediaIndex(previous.resultId));
     scheduleSync(false, 0);
   }
 

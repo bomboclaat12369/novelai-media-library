@@ -1,11 +1,10 @@
 {
   "schema": 1,
-  "id": "saved-shoots-browse-outfit-search-2.0.174",
+  "id": "return-to-results-find-drafts-2.0.175",
   "components": [
     "standalone",
-    "runtime",
     "workbench"
   ],
-  "workbench_notes": "Resume unfinished Suggested shoots in an unchanged collection with your checks, Set name and destination intact. Clear draft resets your choices. Video checks follow you across pages until you close the review. Accept applies only to the current page.",
+  "workbench_notes": "In Suggested shoots, search for a draft by name or type draft to find unfinished groups. Go to draft and Next draft let you review them and return to your previous place without changing any selections.",
   "publish": true
 }

@@ -70,6 +70,7 @@ const matchWorkspace = (() => {
   picker.append(tier);range.append(links,picker);
   return {range,tier};
  }
+ let draftTrip=null;
  function setQueue(rows,at,go,range,stats){
   const list=range.querySelector('select').value;
   const key=JSON.stringify([data.job,data.scope,data.state.revision,data.match_analyzed]);
@@ -77,6 +78,10 @@ const matchWorkspace = (() => {
   const changed=queue.dataset.list!==list||!range.isConnected;
   if(changed)filter='';
   if(rows)queueRows=rows;
+  // Return only within the very same queue. A decision can change every offset.
+  const returning=!changed&&!rows&&draftTrip?.returning&&draftTrip.from===at?draftTrip:null;
+  if(returning)filter=returning.filter;
+  if(changed||rows||draftTrip?.to!==at||draftTrip?.from===at)draftTrip=null;
   const matched=list==='matched',batch=list==='batch'||list==='pairs';
   const size=queueRows.length,one=size===1;
   const unit=matched?(one?'matched Set':'matched Sets'):list==='filmstrip'?(one?'post':'posts'):batch?(one?'batch':'batches'):
@@ -100,17 +105,31 @@ const matchWorkspace = (() => {
   }
   const title=el('div',size+' '+unit,'nav-label');
   const old=queue.querySelector('.review-rows');
-  const scroll=changed?0:old?.scrollTop||0;
+  const scroll=changed?0:returning?.scroll??old?.scrollTop??0;
   const rail=el('div',undefined,'review-rows');
   const search=el('input');search.type='search';
   search.placeholder=matched?'Find matched Set':list==='shoots'?'Filter by post, group or #photo':'Filter this list';
-  if(list==='shoots')search.title='Enter a post and photo number, like 12345 #7, or type Post pair';
+  if(list==='shoots')search.title='Search by draft name, post or group. Try Draft, Post pair or 12345 #7.';
   search.setAttribute('aria-label',search.placeholder);
   search.value=filter;
   queue.replaceChildren(range);
   if(size>8)queue.append(search);
   else filter='';
   queue.append(title,rail);
+  const shoots=list==='shoots',drafts=new Set(),saved=new Map();
+  if(shoots)for(const d of reviewBookmark()?.shootDrafts||[])if(d?.key&&Array.isArray(d.picked))saved.set(d.key,d);
+  function labelRow(i,draft){
+   const item=rail.children[i],g=queueRows[i],words=item.lastElementChild;
+   const name=g.name||'Group '+(i+1);
+   const note=matched?g.reviewed+' / '+g.count+' reviewed'+(g.under_review?' · On hold':''):
+    (g.post_pair?'Post pair':g.count+' photos')+(g.post?' · '+g.post:'');
+   const edited=draft?.target?data.sets.find(s=>s.id===draft.target)?.name:draft?.name;
+   const tag=draft?'Draft · '+draft.picked.length+' checked':'';
+   words.replaceChildren(el('strong',draft?edited||'Group '+(i+1):name),el('small',tag||note));
+   item.title=[tag,edited,name,note].filter(Boolean).join(' · ');
+   item.classList.toggle('shoot-draft',!!draft);
+   if(draft)drafts.add(i);else drafts.delete(i);
+  }
   for(const [i,g] of queueRows.entries()){
    const item=button('',()=>{
     if(busy)return;
@@ -118,13 +137,9 @@ const matchWorkspace = (() => {
     if(i!==at)task(()=>go(i));
    },'post match-queue-row');
    const im=el('img');im.alt='';im.loading='lazy';im.src=imageURL(g.cover,120);
-   const words=el('span');
-   const note=matched?g.reviewed+' / '+g.count+' reviewed'+(g.under_review?' · On hold':''):
-    (g.post_pair?'Post pair':g.count+' photos')+(g.post?' · '+g.post:'');
-   words.append(el('strong',g.name||'Group '+(i+1)),el('small',note));
-   item.title=words.firstChild.textContent+' · '+note;
    if(matched&&g.reviewed===g.count)item.classList.add('review-complete');
-   item.append(im,words);item.setAttribute('aria-current',String(i===at));item.classList.toggle('active',i===at);rail.append(item);
+   item.append(im,el('span'));item.setAttribute('aria-current',String(i===at));item.classList.toggle('active',i===at);rail.append(item);
+   labelRow(i,saved.get(g.key));
   }
   function applyFilter(){
    let shown=0;
@@ -143,12 +158,45 @@ const matchWorkspace = (() => {
   search.oninput=()=>{filter=search.value;applyFilter()};
   applyFilter();
   if(rail.children[at]?.hidden){filter='';search.value='';applyFilter()}
-  rail.scrollTop=scroll;
   const activeRow=rail.children[at];
-  if(activeRow){
+  function restorePosition(){
+   rail.scrollTop=scroll;
+   if(!activeRow)return;
    const box=activeRow.getBoundingClientRect(),bounds=rail.getBoundingClientRect();
    if(box.top<bounds.top||box.bottom>bounds.bottom)rail.scrollTop+=box.top-bounds.top-(bounds.height-box.height)/2;
   }
+  if(!shoots||!activeRow){restorePosition();return}
+  const bar=el('div',undefined,'shoot-draft-nav');
+  const back=button('',()=>{
+   draftTrip.returning=true;
+   rail.children[draftTrip.from].click();
+  });
+  let next;
+  const jump=button('',()=>{
+   draftTrip={...(draftTrip||{from:at,filter,scroll:rail.scrollTop}),to:next};
+   rail.children[next].click();
+  });
+  bar.append(back,jump);title.after(bar);
+  function shortcuts(){
+   const others=[...drafts].filter(i=>i!==at).sort((a,b)=>a-b);
+   next=others.find(i=>i>at)??others[0];
+   back.hidden=!draftTrip;
+   if(draftTrip)back.textContent='Back to #'+(draftTrip.from+1);
+   jump.hidden=next===undefined;
+   if(!jump.hidden){
+    jump.textContent=drafts.size===1?'Go to draft':'Next draft ('+drafts.size+')';
+    jump.title='Group '+(next+1)+' · '+rail.children[next].title;
+   }
+   bar.hidden=back.hidden&&jump.hidden;
+  }
+  shortcuts();restorePosition();
+  return key=>{
+   if(queueRows[at]?.key!==key)return;
+   const draft=shootDraft(key);
+   if(!draft&&!drafts.has(at))return;
+   labelRow(at,draft);shortcuts();
+   if(filter)applyFilter();
+  };
  }
 
  for(const id of ['postsTab','setsTab'])$(id).addEventListener('click',e=>{
@@ -318,6 +366,9 @@ matchLayout.textContent=`
  .match-range label{display:block;margin:8px 0;font-size:12px;color:var(--muted)}
  .match-range select{display:block;margin-top:4px}
  #matchQueue .match-queue-row{display:flex;gap:8px;align-items:center;padding:6px}
+ #matchQueue .shoot-draft-nav:not([hidden]){display:flex;flex-wrap:wrap;gap:4px;margin:3px 0}
+ #matchQueue .shoot-draft-nav button{flex:auto}
+ #workspace #matchQueue .shoot-draft small{color:var(--accent);font-weight:600}
  .match-queue-row img{width:38px;height:46px;object-fit:cover;border-radius:4px}
  .match-queue-row span,.match-queue-row small{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
  .match-post-tools{position:relative}.match-post-tools summary{padding:5px 7px}

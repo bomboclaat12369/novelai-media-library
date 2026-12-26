@@ -3,6 +3,33 @@ const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const {fixture,waitFor,delay,config,assembled}=require('./ui-fixture.cjs');
 
+test('Back from a viewer Set link keeps the media search, both slots and the scrolled results',async()=>{
+ const media=Array.from({length:100},(_,i)=>({id:'m'+i,character_id:'character',media_type:'image',
+   original_name:(i?'dress':'jacket')+i+'.png',categories:[],in_all:true}));
+ const f=await fixture({media});
+ try{
+  const {root,w}=f, byId=id=>root.getElementById(id),grid=byId('grid'),search=byId('search');
+  f.library.sets.push({id:'evening',character_id:'character',name:'Evening',media_ids:['m41','m42']});
+  byId('refreshBtn').click();
+  await waitFor(()=>root.naiFindSet('evening',root.naiGetLibrary()),f.errors);
+  await root.naiSelectMedia('m0');
+  await root.naiSetActiveSlot(1);await root.naiSelectMedia('m42');
+  search.value='dress';search.dispatchEvent(new w.Event('input',{bubbles:true}));
+  const virtual=root.naiVirtualGrid;
+  virtual.restoreScroll(850);
+  const original=()=>[virtual.key,virtual.mediaCount,search.value,grid.scrollTop,...root.naiSlotMediaIds()];
+  const before=original();
+  assert.equal(before[1],99);
+  assert.equal(before[3],850);
+  await root.naiOpenViewerSet('evening','m42');
+  assert.equal(virtual.mediaCount,2);
+  byId('naiSetBackBtn').click();
+  await delay(60);
+  assert.deepEqual(original(),before);
+  assert.deepEqual(f.errors,[]);
+ }finally{f.dom.window.close()}
+});
+
 test('Browse mode keeps the active grid, layout preference, and both viewer slots',async()=>{
  const media=['left','right'].map(id=>({id,character_id:'character',media_type:'image',original_name:id+'.png',categories:[],in_all:true}));
  const f=await fixture({media});
