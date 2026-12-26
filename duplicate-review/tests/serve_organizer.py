@@ -21,6 +21,11 @@ with tempfile.TemporaryDirectory() as temp:
     if '--partial-outfit' in sys.argv:
         from test_suggested_shoots import partial_outfit
         partial_outfit(bulk,org,ids)
+        if '--review-warning' in sys.argv:
+            import likely_shoots
+            # Fix just the classifier result. The real ranker, pages and decisions run normally.
+            warned=sorted(ids[12:17])[2]
+            likely_shoots.outfit_checks=lambda refs,cues,details,outfits,candidates:{warned}.intersection(candidates)
     if '--matched-suggestions' in sys.argv:
         from test_organizer import add_review_candidate
         add_review_candidate(bulk,org,ids[4])
@@ -334,7 +339,7 @@ with tempfile.TemporaryDirectory() as temp:
         server.organizer.model()
         server.organizer.encoder_type=ControlledEncoder
     print(json.dumps({'url':f'http://127.0.0.1:{server.server_port}/organizer','ids':ids,**info}),flush=True)
-    if any(flag in sys.argv for flag in ('--source-post','--selection-review','--download-preview')):
+    if any(flag in sys.argv for flag in ('--source-post','--selection-review','--download-preview','--partial-outfit')):
         import threading
         worker=threading.Thread(target=server.serve_forever)
         worker.start()
@@ -342,4 +347,10 @@ with tempfile.TemporaryDirectory() as temp:
         finally:
             server.shutdown();worker.join();server.server_close()
             if engine.thread:engine.thread.join()
+        if '--review-warning' in sys.argv:
+            with org.db() as db:
+                payload=db.execute("SELECT payload FROM tracking_events WHERE kind='decision.approved_likely_group' ORDER BY seq DESC LIMIT 1").fetchone()
+            if payload:
+                event=json.loads(payload[0])
+                print(json.dumps(event['visual_suggestions_selected'][warned]),flush=True)
     else:server.serve_forever()

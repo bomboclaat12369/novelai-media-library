@@ -145,7 +145,7 @@ def outfit_colors(members, vectors):
 
 
 def group_outfit_checks(current, rows, candidates, vectors):
-    """Use both groups' repeated color evidence only for focused review."""
+    """Check visible suggestions against repeated color evidence in both groups."""
     def profile(row):
         ids = row['members']
         if not 2 <= len(ids) <= MAX_SHOOT or any(i not in vectors for i in ids):

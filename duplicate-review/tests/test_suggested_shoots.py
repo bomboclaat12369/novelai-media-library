@@ -308,6 +308,49 @@ class ShootTests(unittest.TestCase):
         second['members'].append('34')
         self.assertFalse(run())
 
+    def test_show_all_keeps_outfit_checks_and_manual_decision_evidence(self):
+        import json
+        from unittest.mock import patch
+        from likely_shoots import PHOTO_REVIEW_RULE
+        for source,detector in [('photo','likely_shoots.outfit_checks'),('group','suggested_shoots.group_outfit_checks')]:
+            with self.subTest(source=source), tempfile.TemporaryDirectory() as directory:
+                _,bulk,org,ids = fixture(directory)
+                partial_outfit(bulk,org,ids)
+                job = bulk.current['id']
+                page = load_page(org,dict(job=job,breadth='shoots'))
+                keys = dict(job=job,session=page['session'],key=page['key'])
+                members = [p['id'] for p in page['photos']]
+                warned,weak = ids[12],ids[-1]
+                def related(**extra):
+                    return load_page(org,dict(keys,related=True,ids=members,focused=True)|extra)
+                def photos(result):
+                    return {p['id']:p for p in result['images']}
+                original = photos(related(focused=False))
+                with patch(detector,return_value={warned}):
+                    first = photos(related())
+                    self.assertTrue(first[warned]['check_outfit'])
+                    self.assertNotIn(weak,first)
+                    for filtered in (False,True):
+                        expanded = related(focused=False,unassigned_only=filtered)
+                        self.assertNotIn('comparisons',expanded)
+                        self.assertFalse(expanded.get('fragments'))
+                        views = photos(expanded)
+                        self.assertEqual(list(views),list(original))
+                        self.assertEqual([i for i,p in views.items() if p.get('check_outfit')],[warned])
+                        self.assertFalse(views[weak]['unavailable_reason'])
+                    chosen = members+[warned,weak]
+                    org.mutate('approve_likely',dict(keys,revision=org.state().get('revision',0),
+                               target='',name='Manual review',ids=chosen))
+                with org.db() as db:
+                    event=json.loads(db.execute("SELECT payload FROM tracking_events WHERE kind='decision.approved_likely_group' ORDER BY seq DESC LIMIT 1").fetchone()[0])
+                self.assertEqual(set(event['selected']),set(chosen))
+                self.assertEqual(event['source_hashes'][warned],org.catalog[warned]['sha'])
+                evidence = event['visual_suggestions_selected']
+                self.assertFalse(evidence[weak].get('check_outfit'))
+                self.assertEqual(evidence[warned],dict(source=views[warned]['source_key'],reason=views[warned]['reason'],
+                    context=expanded['context'],suggestion_mode='photoshoot',ranking_rule=PHOTO_REVIEW_RULE,
+                    focused=False,check_outfit=True,outfit_check_source=source))
+
     def test_partial_comparison_includes_weaker_view_only_for_manual_selection(self):
         import json
         with tempfile.TemporaryDirectory() as directory:
@@ -327,8 +370,10 @@ class ShootTests(unittest.TestCase):
                 cautious = related()
                 self.assertTrue(next(p for p in cautious['images'] if p['id']==ids[12])['check_outfit'])
                 self.assertNotIn('comparisons',cautious)
-                related(focused=False)
                 related(ids=members[:-1])
+                related(focused=False,ids=members[:-1])
+                related(focused=False,suggestion_reference=members[0])
+                related(focused=False,suggestion_mode='outfit')
                 check.assert_called_once()
             with patch('likely_shoots.outfit_checks',return_value={ids[12]}):
                 cautious = related()

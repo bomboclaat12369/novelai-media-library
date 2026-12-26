@@ -189,6 +189,15 @@ class OrganizerAutoSetTests(unittest.TestCase):
             self.assertEqual(len(normal['images']),30)
             self.assertEqual(first['fragment_candidates'],normal['fragment_candidates'])
             self.assertEqual({p['id'] for p in first['images']+second['images']},set(keys[2:]))
+            # A warning must follow its photo across the two page sizes.
+            warned=second['images'][1]['id']
+            with patch('likely_shoots.outfit_checks',return_value={warned}):
+                early=org.related(dict(body,focused=False),review=True,shoots=True)
+                late=org.related(dict(body,focused=False,offset=90),review=True,shoots=True)
+            self.assertEqual(early['outfit_checks'],[])
+            self.assertEqual(late['outfit_checks'],[warned])
+            self.assertEqual(late['images'],second['images'])
+            self.assertNotIn('fragment_candidates',late)
 
     def test_focus_prefers_shoot_support_but_retains_the_broad_list(self):
         # Same source, different outfit. A different post has the same shoot.

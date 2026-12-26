@@ -22,6 +22,59 @@ async function typeAndClear(page, selector, term) {
   assert.equal(await input.inputValue(), term);
 }
 
+async function arrivalSearch(ctx, media, conflict) {
+  const page=await ctx.newPage();
+  page.setDefaultTimeout(7000);
+  page.on('pageerror',e=>errors.push(String(e)));
+  const entries=media.map(({id,original_name,created_at})=>({
+    id, name:original_name, images:[id], categories:[], sets:[], count:1,
+    rating:1200, rd:350, played:0, tier:'Unranked', rating_status:'Unrated',
+    edition_settings:{choice:'auto',traits:[]},available_editions:[],owned_editions:[],titles:[],
+    arrival:{at:created_at,token:'token-'+id,seen:false}
+  }));
+  const state={character_id:'c',kind:'images',revision:1,entries,votes:0,new_count:entries.length};
+  const writes=[];
+  let finish;
+  const wait=new Promise(resolve=>{finish=resolve});
+  try {
+    await page.route('**/api/battles/cards',r=>r.fulfill({json:state}));
+    await page.route('**/api/battles/seen',async r=>{
+      writes.push(r.request().postDataJSON().tokens);
+      await wait;
+      if (conflict) return r.fulfill({status:409,json:{error:'Synthetic conflict'}});
+      const marked=entries.map(e=>({...e,arrival:{...e.arrival,seen:true}}));
+      return r.fulfill({json:{...state,revision:2,new_count:0,entries:marked}});
+    });
+    await page.goto(origin+'/library/');
+    await page.locator('#grid .tile[data-id]').first().waitFor();
+    await page.locator('#naiLibTools').click();
+    await page.locator('#naiBattlesBtn').click();
+    const panel=page.locator('.naiBattleWrap');
+    await panel.getByRole('button',{name:/New arrivals/}).click();
+    const search=panel.getByLabel('Search leaderboard');
+    const close=panel.getByRole('button',{name:'Close',exact:true});
+    const meter=panel.getByRole('progressbar',{name:'Marking arrivals viewed'});
+    await search.focus();
+    await page.keyboard.type('f');
+    await meter.waitFor();
+    assert(await close.isDisabled());
+    assert(await search.evaluate(e=>e===e.getRootNode().activeElement));
+    // Matching cards re-rendered by typing must stay locked without queuing a second write.
+    await page.keyboard.type(conflict?'ail':'ix');
+    const gallery=panel.locator('.naiBattleGallery');
+    assert(await gallery.evaluate(e=>e.inert));
+    finish();
+    await meter.waitFor({state:'detached'});
+    assert(await close.isEnabled());
+    assert(!await gallery.evaluate(e=>e.inert));
+    await page.keyboard.type(conflict?'ed':'ture');
+    assert.equal(await search.inputValue(),conflict?'failed':'fixture');
+    if (conflict) assert.match(await panel.locator('.naiBattleError').textContent(),/Synthetic conflict/);
+    await page.waitForTimeout(650); // Two full arrival debounce periods.
+    assert.deepEqual(writes,[Object.fromEntries(entries.map(e=>[e.id,e.arrival.token]))]);
+  } finally {finish();await page.close()}
+}
+
 async function exercise(browser, fallback) {
   const ctx = await browser.newContext({viewport:{width:1600,height:960},serviceWorkers:'block'});
   try {
@@ -50,7 +103,7 @@ async function exercise(browser, fallback) {
       if (p==='/api/health') return r.fulfill({json:{ok:true,version:9,mixed_collections:true,video_set_only:true,featured_flags:true,persistent_rapid_review:true}});
       if (p==='/api/rapid-review') return r.fulfill({json:{items:[],state:{}}});
       if (p==='/api/battles/summary') return r.fulfill({json:{entries:[],votes:0}});
-      if (p==='/api/collection/state') return r.fulfill({json:{owned:[],entries:[],cards:[]}});
+      if (p==='/api/collection/state') return r.fulfill({json:{collection:{finish:'obsidian',frames:{}},owned:[],entries:[],cards:[]}});
       if (p==='/api/standalone/check') return r.fulfill({json:{version}});
       errors.push(p);
       return r.fulfill({status:404,json:{}});
@@ -85,6 +138,7 @@ async function exercise(browser, fallback) {
       document.body.append(field);field.focus();
     });
     await typeAndClear(workbench,'#testSearch','needle');
+    await arrivalSearch(ctx,media,fallback);
     assert.deepEqual(errors,[]);
   } finally {await ctx.close()}
 }
@@ -94,6 +148,6 @@ async function exercise(browser, fallback) {
   try {
     await exercise(browser,false);
     await exercise(browser,true);
-    console.log('PASS: grid counts, revision refresh, stale and older companions, immediate typing and clear in both apps.');
+    console.log('PASS: grid counts, revision refresh, stale and older companions, typing and clear, unique arrival writes and typing through success and conflict.');
   } finally {await browser.close()}
 })().catch(e=>{console.error(e);process.exitCode=1});

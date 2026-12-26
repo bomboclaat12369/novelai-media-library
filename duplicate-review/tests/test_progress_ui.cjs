@@ -25,12 +25,34 @@ const {chromium}=require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/playwr
  await page.locator('#scanPanel').waitFor({state:'hidden'});
  assert(await page.locator('#scan').isEnabled());
  await page.goto(url);
- await page.waitForFunction(()=>window.document.querySelector('#collectionFolders') && data?.job && !busy);
+ await page.waitForFunction(()=>window.document.querySelector('#collectionFolders') && data?.job && sessionReady && !busy);
  await page.evaluate(()=>{document.getElementById('foldersDialog').showModal();inventoryProgress({running:true,phase:'Reading images',done:7,total:12})});
  assert.equal(await page.locator('#inventoryBar').evaluate(e=>[e.value,e.max].join('/')),'7/12');
+ await page.keyboard.press('Escape');
+ assert(await page.locator('#foldersDialog').isVisible());
+ for(const id of ['closeFolders','newFolders','refreshInventory','browseCollection','collectionPicker'])
+   assert(await page.locator('#'+id).isDisabled(),id);
+ assert(await page.evaluate(()=>data.inventory_running));
  await page.evaluate(()=>inventoryProgress({running:true,phase:'Discovering'}));
  assert.equal(await page.locator('#inventoryBar').getAttribute('value'),null);
- await page.evaluate(()=>{inventoryProgress({running:false,phase:'Ready'});document.getElementById('foldersDialog').close();window.testPromise=workbenchProgress.track('likely-groups',()=>new Promise(r=>window.done=r))});
+ let polls=0,submissions=0;
+ await page.route('**/api/organizer/folders',r=>{submissions++;return r.fulfill({json:{running:true}})});
+ await page.route('**/api/bulk/state',r=>++polls===1
+   ?r.fulfill({status:503,json:{error:'Temporary fault'}})
+   :r.fulfill({json:{running:false,interrupted:true,phase:'Scan interrupted'}}));
+ await page.evaluate(()=>waitInventory().catch(inventoryError));
+ assert(await page.locator('#inventoryBar').isHidden());
+ assert(await page.locator('#closeFolders').isEnabled());
+ assert(await page.locator('#newFolders').isDisabled());
+ assert.match(await page.locator('#folderStatus').textContent(),/Temporary fault.*Retry status/);
+ await page.getByRole('button',{name:'Retry status'}).click();
+ await page.waitForFunction(()=>!busy&&document.getElementById('folderStatus').textContent==='Scan interrupted');
+ assert.equal(polls,2);
+ assert.equal(submissions,0,'Retry must only poll the running scan');
+ assert(!await page.evaluate(()=>data.inventory_running));
+ assert(await page.locator('#newFolders').isEnabled());
+ await page.locator('#closeFolders').click();
+ await page.evaluate(()=>{window.testPromise=workbenchProgress.track('likely-groups',()=>new Promise(r=>window.done=r))});
  await page.locator('#workbenchActivity progress').waitFor();
  await page.evaluate(()=>window.done());
  await page.locator('#workbenchActivity').waitFor({state:'detached'});

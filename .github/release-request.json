@@ -1,11 +1,10 @@
 {
   "schema": 1,
-  "id": "verified-recovery-2.9.81-2.7.109-2.0.166",
+  "id": "review-flow-2.9.82-2.0.167",
   "components": [
     "standalone",
-    "runtime",
     "workbench"
   ],
-  "workbench_notes": "Update the Library companion too. Complete checkpoints with originals now cover inactive collections and retained Undo files. Restore previews flag changed or missing originals. Coordinated recovery protects newer edits after a lost reply.",
+  "workbench_notes": "Show all keeps outfit warnings visible and Shift-click skips flagged photos. You can still select them individually. Folder inventory progress stays visible until the scan finishes or stops.",
   "publish": true
 }

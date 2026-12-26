@@ -366,22 +366,61 @@ function switchCollection(id){
 $('assignCollection').onclick=()=>{$('assignGirl').replaceChildren(...data.collections.filter(c=>c.character_id).map(c=>new Option(c.name,c.id)));$('assignDialog').showModal()};
 $('closeAssignment').onclick=()=>$('assignDialog').close();
 $('applyAssignment').onclick=()=>task(async()=>{await saveDraft();await saveSession();await api('assign-collection',{job:data.job,id:$('assignGirl').value});location.reload()});
-$('collectionFolders').onclick=()=>{$('savedFolders').textContent=(data.roots||[]).join('\n')||'No folders attached yet.';$('newFolders').value='';$('folderStatus').textContent='';$('foldersDialog').showModal()};
+$('collectionFolders').onclick=()=>{$('savedFolders').textContent=(data.roots||[]).join('\n')||'No folders attached yet.';$('newFolders').value='';if(!inventoryStatusPending)$('folderStatus').textContent='';$('foldersDialog').showModal()};
 $('closeFolders').onclick=()=>$('foldersDialog').close();
+$('foldersDialog').addEventListener('cancel',event=>{if(!$('inventoryBar').hidden)event.preventDefault()});
 $('browseCollection').onclick=()=>task(async()=>{const r=await fetch('/api/pick',{method:'POST',headers:{'Content-Type':'application/json','X-Review-Token':TOKEN},body:'{}'}).then(r=>r.json());if(r.error)throw Error(r.error);if(r.path)$('newFolders').value+=($('newFolders').value?'\n':'')+r.path});
 $('refreshGirls').onclick=()=>task(async()=>{await saveDraft();await saveSession();const r=await api('collections',{job:data.job});if(!r.connected)throw Error(r.connection_note);location.reload()});
-$('refreshInventory').onclick=()=>task(async()=>{await saveDraft();await saveSession();const roots=$('newFolders').value.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);inventoryStart=performance.now();inventoryProgress({running:true,phase:'Preparing inventory'});
- try{await api('folders',{job:data.job,roots});await waitInventory()}catch(e){inventoryError(e)}});
-let inventoryStart=performance.now();
+let inventoryStart=performance.now(),inventoryClock,inventoryStatusPending=false;
+$('refreshInventory').onclick=()=>task(async()=>{
+ const retry=inventoryStatusPending;
+ if(!retry)inventoryStart=performance.now();
+ // Lock the modal before saving the draft. The first poll can finish long
+ // before the inventory job, and completion reloads the page.
+ inventoryProgress({running:true,phase:retry?'Checking inventory':'Preparing inventory'});
+ try{
+  if(!retry){
+   await saveDraft();await saveSession();
+   const roots=$('newFolders').value.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
+   await api('folders',{job:data.job,roots});
+  }
+  await waitInventory();
+ }catch(e){inventoryError(e)}
+});
 function inventoryProgress(r){
  const bar=$('inventoryBar');
- bar.hidden=!r.running;$('refreshInventory').disabled=$('browseCollection').disabled=!!r.running;
+ bar.hidden=!r.running;
+ $('closeFolders').disabled=$('refreshInventory').disabled=!!r.running;
+ $('newFolders').disabled=$('browseCollection').disabled=!!r.running||inventoryStatusPending;
+ $('refreshInventory').textContent=inventoryStatusPending?'Retry status':'Refresh inventory';
+ if(data&&data.inventory_running!==!!r.running){data.inventory_running=!!r.running;controls()}
  if(r.total){bar.max=r.total;bar.value=r.done||0}else bar.removeAttribute('value');
- $('folderStatus').textContent=r.phase+(r.total?' · '+(r.done||0)+' / '+r.total:r.done?' · '+r.done+' checked':'')+
-  (r.running?' · '+duration(Math.floor((performance.now()-inventoryStart)/1000))+' elapsed':'');
+ clearInterval(inventoryClock);
+ $('folderStatus').textContent=r.phase+(r.total?' · '+(r.done||0)+' / '+r.total:r.done?' · '+r.done+' checked':'');
+ if(r.running){
+  const elapsed=el('span');elapsed.setAttribute('aria-hidden','true');
+  const tick=()=>{elapsed.textContent=' · '+duration(Math.floor((performance.now()-inventoryStart)/1000))+' elapsed'};
+  tick();$('folderStatus').append(elapsed);inventoryClock=setInterval(tick,1000);
+ }
 }
-function inventoryError(e){inventoryProgress({running:false,phase:e.message});toast(e.message)}
-async function waitInventory(){const response=await fetch('/api/bulk/state'),r=await response.json();if(!response.ok)throw Error(r.error||'Cannot read inventory progress');inventoryProgress(r);if(r.running){setTimeout(()=>waitInventory().catch(inventoryError),1200);return}if(r.error||r.interrupted){$('folderStatus').textContent=r.error||r.phase;toast('Inventory refresh stopped. Existing saved work is preserved.');$('refreshInventory').disabled=false;$('browseCollection').disabled=false;await refresh(true);return}location.reload()}
+function inventoryError(e){
+ const phase=e.message+(inventoryStatusPending?' The scan may still be running. Retry status to reconnect.':'');
+ inventoryProgress({running:false,phase});toast(phase);
+}
+async function waitInventory(){
+ inventoryStatusPending=true;
+ const response=await fetch('/api/bulk/state',{signal:AbortSignal.timeout(30000)}),r=await response.json();
+ if(!response.ok)throw Error(r.error||'Cannot read inventory progress');
+ inventoryStatusPending=false;
+ inventoryProgress(r);
+ if(r.running){setTimeout(()=>waitInventory().catch(inventoryError),1200);return}
+ if(r.error||r.interrupted){
+  $('folderStatus').textContent=r.error||r.phase;
+  toast('Inventory refresh stopped. Existing saved work is preserved.');
+  await refresh(true);return;
+ }
+ location.reload();
+}
 $('setName').addEventListener('input',scheduleDraft);
 __ORGANIZER_WORKFLOW__
 __ORGANIZER_SESSION__

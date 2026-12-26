@@ -535,17 +535,20 @@ def related_page(organizer, review, body, state):
     row = next((r for r in review.rows if r['key'] == body.get('key')), None)
     if not row:
         raise ValueError('Choose a pending group.')
-    compare = (review.breadth=='shoots' and not body.get('target') and body.get('focused')
-               and not body.get('offset') and not body.get('suggestion_reference')
-               and body.get('suggestion_mode') != 'outfit' and not row.get('check_individually')
-               and not row.get('parent_group') and not row.get('target'))
+    # Show all changes the page, not the outfit evidence. Only the focused
+    # first page may offer shortcuts for joining or comparing whole groups.
+    check_groups = (review.breadth=='shoots' and not body.get('target') and not body.get('suggestion_reference')
+                    and body.get('suggestion_mode') != 'outfit' and not row.get('check_individually')
+                    and not row.get('parent_group') and not row.get('target'))
+    compare = check_groups and body.get('focused') and not body.get('offset')
     window = {}
     with organizer.db() as db:
         groups, _, mixed, free = reviewable_photos(organizer, state, db)
         destination = destination_group(organizer, groups, body.get('target'))
         result = organizer.related(body,review=True,group_window=window if compare else None,
                                    shoots=review.breadth=='shoots')
-        if window and set(row['members']) != set(body['ids']):
+        if check_groups and set(row['members']) != set(body.get('ids',())):
+            check_groups = False
             window.clear()
         ids = {photo['id'] for photo in result['images']} | window.keys()
         available = eligible_additions(organizer, state, ids & free, groups)
@@ -572,13 +575,15 @@ def related_page(organizer, review, body, state):
     connected.update((p['id'], p['anchor_id']) for p in [*result['posts'], *result['shoot_posts']])
     comparisons = []
     checks = set(result.pop('outfit_checks',()))
-    if window and set(row['members']) <= free:
-        visible = {p['id'] for p in result['images']} & window.keys()
+    conflicts = set()
+    if check_groups and set(row['members']) <= free:
+        visible = {p['id'] for p in result['images']} - checks
         conflicts = suggested_shoots.group_outfit_checks(row,review.rows,visible,organizer.vector_by_id)
+        checks.update(conflicts)
+    if window and set(row['members']) <= free:
         if conflicts:
-            checks.update(conflicts)
             for i in conflicts:
-                window.pop(i)
+                window.pop(i,None)
             result['fragment_candidates'] = [i for i in result.get('fragment_candidates',()) if i not in conflicts]
         first = related_fragments(review.rows,row,[i for i in result.get('fragment_candidates',())
                                                    if i in available and i not in blocked])
@@ -604,7 +609,7 @@ def related_page(organizer, review, body, state):
             seen[ident].update(ranking_rule=PHOTO_REVIEW_RULE,focused=bool(body.get('focused')))
         if ident in checks:
             photo['check_outfit'] = True
-            seen[ident]['check_outfit'] = True
+            seen[ident].update(check_outfit=True,outfit_check_source='group' if ident in conflicts else 'photo')
         if review.breadth == 'matched':
             seen[ident]['seed_hashes'] = seed_hashes
     for part in comparisons:

@@ -1047,7 +1047,7 @@ class Organizer:
             checks=set()
             if group_review:
                 visual,strength=review_similarities(self.matrix,self.vector_ids,self.vector_by_id,evidence_ids,
-                                                    checks=checks if body.get('focused') else None)
+                                                    checks=checks)
                 index=self.finish_shoots.source.result()
                 anchors=source_anchors(index,self.catalog,evidence_ids)
             else:

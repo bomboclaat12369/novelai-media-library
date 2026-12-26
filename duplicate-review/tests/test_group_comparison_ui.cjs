@@ -4,12 +4,15 @@ const {once} = require('node:events');
 const {createInterface} = require('node:readline');
 const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/playwright');
 
-(async()=>{
-  const server=spawn(process.env.NAI_PYTHON||'python3',['duplicate-review/tests/serve_organizer.py','--partial-outfit'],{stdio:['ignore','pipe','inherit']});
+async function run(expand){
+  const args=['duplicate-review/tests/serve_organizer.py','--partial-outfit'];
+  if(expand)args.push('--review-warning');
+  const server=spawn(process.env.NAI_PYTHON||'python3',args,{stdio:['pipe','pipe','inherit']});
+  const done=once(server,'exit');
   let browser;
   try{
     const lines=createInterface({input:server.stdout});
-    const info=JSON.parse(await Promise.race([once(lines,'line').then(([s])=>s),once(server,'exit').then(([code])=>{throw Error('Server exit '+code)})]));
+    const info=JSON.parse(await Promise.race([once(lines,'line').then(([s])=>s),done.then(([code])=>{throw Error('Server exit '+code)})]));
     browser=await chromium.launch({executablePath:process.env.NAI_CHROMIUM,headless:true});
     const page=await browser.newPage({viewport:{width:1280,height:820}});
     page.setDefaultTimeout(8000);
@@ -28,6 +31,37 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/play
     await dialog.locator('[data-pane="group"]').waitFor();
     const original=await page.evaluate(()=>data.sets.length);
     const related=page.locator('#matchRelated');
+    if(expand){
+      const [,before,warned,after]=info.ids.slice(12,17).sort();
+      const box=id=>related.locator('input[type=checkbox][value="'+id+'"]');
+      const warning=related.getByText('Check outfit · 1',{exact:true});
+      await warning.waitFor();
+      assert.equal(await box(warned).count(),1);
+      assert.equal(await box(info.ids[17]).count(),0);
+      await related.getByRole('button',{name:/^Show all/}).click();
+      await box(info.ids[17]).waitFor();
+      assert(await warning.isVisible());
+      await box(before).click();
+      await box(after).click({modifiers:['Shift']});
+      await dialog.getByRole('button',{name:'Checked (8)',exact:true}).waitFor();
+      assert.equal(await box(warned).isChecked(),false);
+      assert.equal(await page.evaluate(()=>data.sets.length),original);
+      await box(before).waitFor({state:'detached'});
+      await box(warned).check();
+      await dialog.getByRole('button',{name:'Checked (9)',exact:true}).waitFor();
+      await dialog.getByRole('button',{name:'Approve selected (9)',exact:true}).click();
+      await page.waitForFunction(n=>data.sets.length===n+1&&!busy,original);
+      const receipt=once(lines,'line');
+      server.stdin.end('\n');
+      const [line]=await Promise.race([receipt,done.then(()=>{throw Error('Missing decision')})]);
+      const evidence=JSON.parse(line);
+      assert.equal(evidence.focused,false);
+      assert.equal(evidence.check_outfit,true);
+      assert.equal(evidence.outfit_check_source,'photo');
+      assert.deepEqual(errors,[]);
+      console.log('Verified Show all, Shift-click, explicit approval and saved outfit warning.');
+      return;
+    }
     const compare=related.getByRole('button',{name:/^Compare group .*5 of 6 strong/});
     await compare.waitFor();
     assert.equal(await related.getByRole('button',{name:/^Approve both/}).count(),0);
@@ -152,5 +186,6 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/play
     assert.equal(await flagged.getByRole('checkbox').isChecked(),true);
     assert.deepEqual(errors,[]);
     console.log('Verified partial group comparison, individual checks, narrow view, Back, approval and Undo.');
-  }finally{if(browser)await browser.close();server.kill()}
-})().catch(err=>{console.error(err);process.exitCode=1});
+  }finally{if(browser)await browser.close();if(!server.stdin.writableEnded)server.stdin.end('\n');await done}
+}
+run(false).then(()=>run(true)).catch(err=>{console.error(err);process.exitCode=1});

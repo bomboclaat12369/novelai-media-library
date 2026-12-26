@@ -93,7 +93,7 @@
     if(root.naiCardStudio)tools.append(button('Card Studio',()=>root.naiCardStudio().catch(e=>{error.textContent=e.message})));
     wrap.append(head,tools,note,status,error,arena,board,actions);root.append(wrap);
     let voteReceiptTimer=0;let captainMessage='',lastResult='',state=null,view='battle',pending=false,closed=false,serial=0,light=null;
-    let galleryFeed='all',seenTimer=0;const seenQueue=new Map();
+    let galleryFeed='all',seenTimer=0,seenTokens=null;const seenQueue=new Map();
     let entryMap=new Map(),lightNavigate=null,lightClose=null,gallerySearch='',galleryTier='all',galleryStatus='all',galleryEdition='all',galleryOrder='rank';let galleryDebug=localStorage.getItem('nai-card-debug')==='1',galleryCrop='all';let galleryColumns=Math.max(4,Math.min(10,Number(localStorage.getItem('nai-battle-gallery-columns'))||8));const gridObservers=new Set();const clearGrids=()=>{for(const observer of gridObservers)observer.disconnect();gridObservers.clear()};
     const videoIds=new Set((root.naiGetLibrary?.()?.media||[]).filter(m=>m.media_type==='video').map(m=>m.id));
     const isVideo=id=>videoIds.has(id);
@@ -159,21 +159,48 @@
     function vote(outcome){if(pending||light||!state?.session?.pair||!state.session.available||(outcome!=='skip'&&!ready()))return;clearTimeout(voteReceiptTimer);wrap.querySelector('.naiVoteReceipt')?.remove();if(outcome==='left'||outcome==='right'){const chosen=arena.querySelectorAll('.naiBattleCard')[outcome==='left'?0:1];if(chosen){chosen.dataset.selected='true';const notice=make('span','naiVoteNotice','✓ '+outcome.toUpperCase()+' SELECTED');notice.setAttribute('aria-hidden','true');chosen.querySelector('.naiTradingCard').append(notice);}}act('vote',{pair_id:state.session.pair.id,outcome});}
     function showVoteReceipt(outcome){clearTimeout(voteReceiptTimer);wrap.querySelector('.naiVoteReceipt')?.remove();const receipt=make('div','naiVoteReceipt',outcome==='tie'?'✓ Tie saved':'✓ '+(outcome==='left'?'Left':'Right')+' vote saved');receipt.setAttribute('role','status');wrap.append(receipt);voteReceiptTimer=setTimeout(()=>receipt.remove(),850);}
     function ready(){const images=[...arena.querySelectorAll('.naiBattlePhoto,.naiBattleSetImage')];return !arena.querySelector('[data-trio-ready="false"]')&&arena.querySelectorAll('.naiBattleCard').length===2&&images.length>=2&&images.every(im=>im.complete&&im.naturalWidth>0);}
-    function lock(){for(const e of wrap.querySelectorAll('button,input,select'))e.disabled=pending;undo.disabled=pending||!state?.can_undo;skip.disabled=pending||!state?.session?.pair||!state.session.available;tie.disabled=skip.disabled||!ready();for(const b of wrap.querySelectorAll('.naiBattleChoose'))b.disabled=skip.disabled||!ready();for(const b of wrap.querySelectorAll('.naiFlagCrop'))b.refresh();}
+    function lock(){
+      // Marking arrivals seen is automatic. Disabling the search field drops
+      // keyboard focus. Keep newly rendered cards locked during that write.
+      const search=seenTokens&&board.querySelector('.naiGalleryTools input[type="search"]');
+      for(const e of wrap.querySelectorAll('button,input,select'))e.disabled=pending&&e!==search;
+      undo.disabled=pending||!state?.can_undo;skip.disabled=pending||!state?.session?.pair||!state.session.available;tie.disabled=skip.disabled||!ready();for(const b of wrap.querySelectorAll('.naiBattleChoose'))b.disabled=skip.disabled||!ready();for(const b of wrap.querySelectorAll('.naiFlagCrop'))b.refresh();
+    }
     function removalButton(getId){const b=button('',async()=>{b.disabled=true;try{await root.naiToggleRemovalFlag(getId());b.refresh()}catch(e){error.textContent=e.message}finally{b.disabled=false}});b.className='naiBattleFlag';b.refresh=()=>{const flagged=!!root.naiGetLibrary?.()?.media?.find(m=>m.id===getId())?.flagged_for_removal;b.textContent=flagged?'Clear removal flag':'Flag for removal';b.setAttribute('aria-pressed',String(flagged))};b.refresh();return b}
     async function startSpecific(targetKind,action,extra){
       lightClose?.(false);if(targetKind!==kind.value){kind.value=targetKind;categories();state=null;view='battle';await load();}if(state)await act(action,extra);
     }
     function arrivalVisible(entries){
-      if(galleryFeed!=='new')return;for(const item of entries){const e=entryMap.get(item.id);if(e?.arrival&&!e.arrival.seen)seenQueue.set(e.id,e.arrival.token);}
-      if(seenQueue.size&&!seenTimer)seenTimer=setTimeout(saveSeen,300);
+      if(galleryFeed!=='new')return;
+      for(const item of entries){
+        const e=entryMap.get(item.id);
+        if(e?.arrival&&!e.arrival.seen&&seenTokens?.[e.id]!==e.arrival.token)seenQueue.set(e.id,e.arrival.token);
+      }
+      if(seenQueue.size&&!seenTimer&&!seenTokens)seenTimer=setTimeout(saveSeen,300);
     }
     async function saveSeen(){
       seenTimer=0;if(closed||!seenQueue.size)return;if(pending){seenTimer=setTimeout(saveSeen,300);return;}
-      const tokens=Object.fromEntries([...seenQueue].slice(0,200));for(const id of Object.keys(tokens))seenQueue.delete(id);pending=true;lock();
+      const tokens=Object.fromEntries([...seenQueue].slice(0,200));
+      for(const id of Object.keys(tokens))seenQueue.delete(id);
+      const gallery=board.querySelector('.naiBattleGallery');
+      if(gallery)gallery.inert=true;
+      seenTokens=tokens;pending=true;lock();
+      const started=performance.now(),meter=make('progress'),elapsed=make('span');
+      meter.setAttribute('aria-label','Marking arrivals viewed');
+      elapsed.setAttribute('aria-hidden','true');
+      let tick;
+      const delay=setTimeout(()=>{
+        const update=()=>{elapsed.textContent=' Marking arrivals viewed · '+Math.floor((performance.now()-started)/1000)+'s elapsed'};
+        update();status.append(meter,elapsed);tick=setInterval(update,1000);
+      },600);
       try{state=await request('seen',{character_id:owner,kind:kind.value,revision:state.revision,tokens});entryMap=new Map(state.entries.map(e=>[e.id,e]));root.naiRankingsChanged?.(state);arrivalsButton.textContent='New arrivals'+(state.new_count?' · '+state.new_count:'');}
       catch(e){error.textContent='Could not mark arrivals viewed. '+e.message;}
-      finally{pending=false;lock();if(seenQueue.size)seenTimer=setTimeout(saveSeen,300);}
+      finally{
+        clearTimeout(delay);clearInterval(tick);meter.remove();elapsed.remove();
+        if(gallery)gallery.inert=false;
+        seenTokens=null;pending=false;lock();
+        if(seenQueue.size&&!seenTimer)seenTimer=setTimeout(saveSeen,300);
+      }
     }
     function openChallenge(entry,targetKind,rows,returnTo){
       lightClose?.(false);light=make('div','naiBattleLight');light.setAttribute('role','dialog');light.setAttribute('aria-label','Choose challenger');const panel=make('div','naiChallengePanel'),head=make('div','naiUnfoldHead'),search=make('input'),scroll=make('div','naiUnfoldScroll'),grid=make('div');search.type='search';search.placeholder='Find an opponent';search.setAttribute('aria-label','Find an opponent');scroll.append(grid);panel.append(head,make('p','naiRankMuted','Choose an opponent. Your result counts as one normal comparison.'),search,scroll);light.append(panel);wrap.append(light);
