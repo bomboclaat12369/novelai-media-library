@@ -9,6 +9,15 @@ from library_bridge import LibraryClient
 
 
 class LibraryTransportTests(unittest.TestCase):
+    def test_only_checkpoints_get_the_long_file_verification_timeout(self):
+        client=LibraryClient();client.opener=Mock()
+        client.opener.open.side_effect=URLError(TimeoutError('timeout'))
+        for path,seconds in (('/api/checkpoints/preview',3600),('/api/checkpoints/restore',3600),
+                             ('/api/checkpoints/create',3600),('/api/health',30)):
+            with self.assertRaisesRegex(ValueError, str(seconds)+' seconds'):
+                client.request(path,{})
+            self.assertEqual(client.opener.open.call_args.kwargs['timeout'],seconds)
+
     def test_oversized_json_is_rejected_before_sending(self):
         client=LibraryClient();client.opener=Mock()
         with self.assertRaisesRegex(ValueError,'request was not sent'):

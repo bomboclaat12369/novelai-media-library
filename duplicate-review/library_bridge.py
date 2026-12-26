@@ -22,7 +22,9 @@ class LibraryClient:
             if len(body) > self.JSON_LIMIT:
                 raise ValueError(f'{operation} is too large for the companion ({len(body)/1024/1024:.1f} MB; limit 24 MB). '
                                  'The request was not sent. Reduce the selected import batch and retry.')
-        timeout = 180 if path.startswith(('/api/checkpoints/', '/api/organizer/')) else 30
+        # A full checkpoint can stream and hash every original in the Library.
+        # Keep import and interactive requests on their shorter limits.
+        timeout = 3600 if route.startswith('/api/checkpoints/') else 180 if route.startswith('/api/organizer/') else 30
         request = Request(self.base + path, data=body,
                           headers={'Content-Type': 'application/octet-stream' if raw else 'application/json'})
         try:

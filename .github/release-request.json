@@ -1,11 +1,11 @@
 {
   "schema": 1,
-  "id": "library-scale-2.9.80-2.7.108-2.0.165",
+  "id": "verified-recovery-2.9.81-2.7.109-2.0.166",
   "components": [
     "standalone",
     "runtime",
     "workbench"
   ],
-  "workbench_notes": "Workbench checks Library placement faster and keeps search fields focused. Update the companion too so Workbench can see photos flagged for removal. Full file checks remain available for duplicate scans and recovery.",
+  "workbench_notes": "Update the Library companion too. Complete checkpoints with originals now cover inactive collections and retained Undo files. Restore previews flag changed or missing originals. Coordinated recovery protects newer edits after a lost reply.",
   "publish": true
 }

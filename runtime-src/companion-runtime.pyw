@@ -4007,6 +4007,7 @@ class LibraryStore:
         self.last_import_debug: dict[str, Any] = {}
         self._thumbnail_revisions = {}
         self._thumbnail_queue = queue.Queue()
+        self._thumbnail_generation = 0
         self._thumbnail_worker = None
         self._preview_lock = threading.Lock()
         self._crop_analysis_lock = threading.Lock()
@@ -4360,103 +4361,7 @@ class LibraryStore:
                 data = json.load(f)
             if not isinstance(data, dict):
                 raise ValueError("library.json is not a JSON object")
-            data.setdefault("version", API_VERSION)
-            data.setdefault("characters", [])
-            data.setdefault("media", [])
-            data.setdefault("sets", [])
-            if not isinstance(data.get("sets"), list):
-                data["sets"] = []
-            set_member_ids = {
-                str(media_id)
-                for item in data.get("sets", [])
-                if item.get("kind", "set") == "set"
-                for media_id in (item.get("media_ids", []) if isinstance(item.get("media_ids", []), list) else [])
-            }
-            changed = False
-            for group in data['sets']:
-                if group.get('kind','set')=='set':
-                    colors=set_name_colors(group.get('name',''),group.get('colors',[]))
-                    if colors!=group.get('colors',[]):group['colors']=colors;changed=True
-            retired = [item for item in data["sets"] if item.get("kind") == "connection"]
-            if retired:
-                # Retire only the removed feature's metadata. Keep originals,
-                # placement flags and all existing Sets exactly as they were.
-                backup = self.backup_dir / f"library-before-connections-removal-{uuid.uuid4().hex}.json"
-                shutil.copy2(self.db_path, backup)
-                retired_ids = {item.get("id") for item in retired}
-                data["sets"] = [item for item in data["sets"] if item.get("id") not in retired_ids]
-                for entry in data.get("undo_history", []):
-                    if "sets" in entry:
-                        entry["sets"] = [change for change in entry["sets"] if change.get("id") not in retired_ids]
-                changed = True
-            # Categories are media-type specific. Existing categories predate
-            # video categories, so they retain their established image-only type.
-            for character in data.get("characters", []):
-                if not isinstance(character.get("categories"), list):
-                    character["categories"] = []
-                    changed = True
-                for category in character["categories"]:
-                    if category.get("media_type") not in ("image", "video"):
-                        category["media_type"] = "image"
-                        changed = True
-            for m in data.get("media", []):
-                if "favorite" not in m:
-                    m["favorite"] = False
-                    changed = True
-                if "featured" not in m:
-                    m["featured"] = False
-                    changed = True
-                if "file_bytes" not in m:
-                    m["file_bytes"] = None
-                    changed = True
-                if "width" not in m:
-                    m["width"] = None
-                    changed = True
-                if "height" not in m:
-                    m["height"] = None
-                    changed = True
-                if "in_review" not in m:
-                    m["in_review"] = False
-                    changed = True
-                if "in_purgatory" not in m:
-                    m["in_purgatory"] = False
-                    changed = True
-                if "categories" not in m or not isinstance(m.get("categories"), list):
-                    m["categories"] = []
-                    changed = True
-                if "crop_top" not in m:
-                    m["crop_top"] = 0.0
-                    changed = True
-                if "crop_bottom" not in m:
-                    m["crop_bottom"] = 0.0
-                    changed = True
-                if "in_all" not in m:
-                    # Before this flag existed, set-only images were visible in All
-                    # only after receiving a custom category. Preserve that behavior
-                    # for existing libraries while making the choice explicit.
-                    m["in_all"] = False if m.get("media_type") == "video" else (False if m.get("id") in set_member_ids and not m.get("categories") else True)
-                    changed = True
-                if m.get("media_type") == "video":
-                    if "in_videos" not in m:
-                        m["in_videos"] = True
-                        changed = True
-                    if m.get("in_all"):
-                        m["in_all"] = False
-                        changed = True
-                    if not isinstance(m.get("video_markers"), list) or len(m.get("video_markers")) != 3:
-                        markers = m.get("video_markers") if isinstance(m.get("video_markers"), list) else []
-                        m["video_markers"] = [markers[i] if i < len(markers) else None for i in range(3)]
-                        changed = True
-                    if "video_thumb_seconds" not in m:
-                        m["video_thumb_seconds"] = 0.0
-                        changed = True
-                else:
-                    if "video_markers" not in m:
-                        m["video_markers"] = [None, None, None]
-                        changed = True
-                    if "video_thumb_seconds" not in m:
-                        m["video_thumb_seconds"] = None
-                        changed = True
+            changed = self._apply_library_defaults(data, preserve_legacy=True)
             if changed:
                 self._write_atomic(data, backup_existing=True)
             return data
@@ -4467,6 +4372,108 @@ class LibraryStore:
             except Exception:
                 pass
             raise
+
+    def _apply_library_defaults(self, data, *, preserve_legacy=False):
+        """Normalize restored records exactly as on restart, before recording a receipt."""
+        data.setdefault("version", API_VERSION)
+        data.setdefault("characters", [])
+        data.setdefault("media", [])
+        data.setdefault("sets", [])
+        if not isinstance(data.get("sets"), list):
+            data["sets"] = []
+        set_member_ids = {
+            str(media_id)
+            for item in data.get("sets", [])
+            if item.get("kind", "set") == "set"
+            for media_id in (item.get("media_ids", []) if isinstance(item.get("media_ids", []), list) else [])
+        }
+        changed = False
+        for group in data['sets']:
+            if group.get('kind','set')=='set':
+                colors=set_name_colors(group.get('name',''),group.get('colors',[]))
+                if colors!=group.get('colors',[]):group['colors']=colors;changed=True
+        retired = [item for item in data["sets"] if item.get("kind") == "connection"]
+        if retired:
+            # Retire only the removed feature's metadata. Keep originals,
+            # placement flags and all existing Sets exactly as they were.
+            if preserve_legacy:
+                backup = self.backup_dir / f"library-before-connections-removal-{uuid.uuid4().hex}.json"
+                shutil.copy2(self.db_path, backup)
+            retired_ids = {item.get("id") for item in retired}
+            data["sets"] = [item for item in data["sets"] if item.get("id") not in retired_ids]
+            for entry in data.get("undo_history", []):
+                if "sets" in entry:
+                    entry["sets"] = [change for change in entry["sets"] if change.get("id") not in retired_ids]
+            changed = True
+        # Categories are media-type specific. Existing categories predate
+        # video categories, so they retain their established image-only type.
+        for character in data.get("characters", []):
+            if not isinstance(character.get("categories"), list):
+                character["categories"] = []
+                changed = True
+            for category in character["categories"]:
+                if category.get("media_type") not in ("image", "video"):
+                    category["media_type"] = "image"
+                    changed = True
+        for m in data.get("media", []):
+            if "favorite" not in m:
+                m["favorite"] = False
+                changed = True
+            if "featured" not in m:
+                m["featured"] = False
+                changed = True
+            if "file_bytes" not in m:
+                m["file_bytes"] = None
+                changed = True
+            if "width" not in m:
+                m["width"] = None
+                changed = True
+            if "height" not in m:
+                m["height"] = None
+                changed = True
+            if "in_review" not in m:
+                m["in_review"] = False
+                changed = True
+            if "in_purgatory" not in m:
+                m["in_purgatory"] = False
+                changed = True
+            if "categories" not in m or not isinstance(m.get("categories"), list):
+                m["categories"] = []
+                changed = True
+            if "crop_top" not in m:
+                m["crop_top"] = 0.0
+                changed = True
+            if "crop_bottom" not in m:
+                m["crop_bottom"] = 0.0
+                changed = True
+            if "in_all" not in m:
+                # Before this flag existed, set-only images were visible in All
+                # only after receiving a custom category. Preserve that behavior
+                # for existing libraries while making the choice explicit.
+                m["in_all"] = False if m.get("media_type") == "video" else (False if m.get("id") in set_member_ids and not m.get("categories") else True)
+                changed = True
+            if m.get("media_type") == "video":
+                if "in_videos" not in m:
+                    m["in_videos"] = True
+                    changed = True
+                if m.get("in_all"):
+                    m["in_all"] = False
+                    changed = True
+                if not isinstance(m.get("video_markers"), list) or len(m.get("video_markers")) != 3:
+                    markers = m.get("video_markers") if isinstance(m.get("video_markers"), list) else []
+                    m["video_markers"] = [markers[i] if i < len(markers) else None for i in range(3)]
+                    changed = True
+                if "video_thumb_seconds" not in m:
+                    m["video_thumb_seconds"] = 0.0
+                    changed = True
+            else:
+                if "video_markers" not in m:
+                    m["video_markers"] = [None, None, None]
+                    changed = True
+                if "video_thumb_seconds" not in m:
+                    m["video_thumb_seconds"] = None
+                    changed = True
+        return changed
 
     def _write_atomic(self, data: dict[str, Any], backup_existing: bool = True) -> None:
         self.root.mkdir(parents=True, exist_ok=True)
@@ -4700,24 +4707,30 @@ class LibraryStore:
     def _discard_media(data):
         return [m for group in data.get('workbench_discards', {}).values() for m in group['photos']]
 
+    @staticmethod
+    def _retained_media(data):
+        # The same originals must survive both Undo pruning and a full restore.
+        for entry in data.get('undo_history', []):
+            if entry['kind'] == 'set_operation':
+                for record in entry.get('removed_photos', []):
+                    yield record['media']
+            elif entry['kind'] == 'delete':
+                yield entry['media']
+            elif entry['kind'] == 'replace':
+                yield entry['before']
+                yield entry['after']
+        for operation in data.get('duplicate_replacements', {}).values():
+            yield operation['before']
+            yield operation['after']
+        for operation in data.get('duplicate_cleanups', {}).values():
+            if operation['state'] == 'removed':
+                for record in operation['records']:
+                    yield record['media']
+
     def _protected_media_files(self) -> set:
-        protected = {m.get(k) for m in self.data["media"] + self.data.get("rapid_queue", []) for k in ("stored_rel", "thumb_rel")}
-        protected.update(m['stored_rel'] for m in self._discard_media(self.data))
-        for entry in self.data.get("undo_history", []):
-            if entry['kind']=='set_operation':
-                for record in entry.get('removed_photos',[]):
-                    protected.update(record['media'].get(k) for k in ('stored_rel','thumb_rel'))
-            if entry["kind"] == "delete":
-                protected.update(entry["media"].get(k) for k in ("stored_rel", "thumb_rel"))
-            elif entry["kind"] == "replace":
-                protected.update(entry[side].get("stored_rel") for side in ("before", "after"))
-        for operation in self.data.get("duplicate_replacements", {}).values():
-            protected.update(operation[side].get("stored_rel") for side in ("before", "after"))
-        for operation in self.data.get("duplicate_cleanups", {}).values():
-            if operation["state"] == "removed":
-                for record in operation["records"]:
-                    protected.update(record["media"].get(k) for k in ("stored_rel", "thumb_rel"))
-        return protected
+        return {m.get(key) for group in (self.data['media'], self.data.get('rapid_queue', []),
+                                          self._discard_media(self.data), self._retained_media(self.data))
+                for m in group for key in ('stored_rel', 'thumb_rel')}
 
     def _purge_undo_files(self, expired: list[dict[str, Any]]) -> None:
         protected = self._protected_media_files()
@@ -5267,8 +5280,11 @@ class LibraryStore:
                 media = copy.deepcopy(entry["media"])
                 if self.media_item(media["id"]) or not self.character(media["character_id"]):
                     raise ValueError("The original character is missing or this item already exists.")
-                if not (self.root / media["stored_rel"]).is_file():
+                retained = self._checkpoint_target(media['stored_rel'])
+                if not retained.is_file():
                     raise ValueError("The retained original file is missing; deletion cannot be undone.")
+                if self._hash_file(retained) != media.get('sha256'):
+                    raise ValueError("The retained original changed; deletion cannot be undone.")
                 if any(m.get("character_id") == media["character_id"] and m.get("sha256") == media.get("sha256") for m in self.data["media"]):
                     raise ValueError("This source has already been imported again; undo would create a duplicate.")
                 if self._validate_categories(media["character_id"], media.get("categories", []), media.get("media_type", "image")) != media.get("categories", []):
@@ -6131,6 +6147,85 @@ class LibraryStore:
             session['receipt_key']=key
             return copy.deepcopy(result)
 
+    @staticmethod
+    def _checkpoint_digest(source, destination=None):
+        digest = hashlib.sha256()
+        for block in iter(lambda: source.read(1024 * 1024), b''):
+            digest.update(block)
+            if destination is not None:
+                destination.write(block)
+        return digest.hexdigest()
+
+    def _checkpoint_target(self, name):
+        # Validate Windows paths even when a checkpoint is verified on another OS.
+        parts = PureWindowsPath(name).parts
+        if (len(parts) < 2 or '/'.join(parts) != name or parts[0] not in ('media','thumbnails','replacement-originals')
+                or any(p.endswith(('.', ' ')) or ':' in p for p in parts)
+                or (os.path.isreserved(name) if hasattr(os.path, 'isreserved') else PureWindowsPath(name).is_reserved())):
+            raise ValueError('Unsafe checkpoint path.')
+        path = self.root / name
+        if path.resolve() != self.root.resolve() / name or path.is_symlink():
+            raise ValueError('Unsafe checkpoint media link.')
+        return path
+
+    def _checkpoint_assets(self, library, selected_only=False):
+        assets, required = {}, set()
+        def add(name, digest, kind, item=None, retained=False):
+            if not isinstance(name, str) or not name:
+                raise ValueError('Invalid checkpoint media reference.')
+            if kind == 'original':
+                # Duplicate Undo can promote the retained copy to the live source.
+                if not name.startswith('media/'):
+                    op = Path(name).stem
+                    replacement = library.get('duplicate_replacements', {}).get(op, {}).get('before', {})
+                    if (not re.fullmatch(r'replacement-originals/[0-9a-f]{32}(?:\.[^/]+)?', name)
+                            or replacement.get('stored_rel') != name or replacement.get('sha256') != digest):
+                        raise ValueError('Invalid retained original in checkpoint.')
+            elif kind != 'wardrobe' and not name.startswith('thumbnails/'):
+                raise ValueError('Invalid checkpoint thumbnail path.')
+            if kind not in ('thumb', 'manual') and not _hash(digest):
+                raise ValueError('Invalid checkpoint media digest.')
+            old, role, rows = assets.setdefault(name, (digest, kind, []))
+            if digest != old or kind != role:
+                raise ValueError('Conflicting checkpoint media digests: ' + name)
+            if item is not None:
+                rows.append(item)
+            if not retained:
+                required.add(name)
+
+        def frame_ref(frame, expected, retained):
+            if frame:
+                if frame.get('video_sha256') != expected:
+                    raise ValueError('Selected video frame source changed.')
+                add(frame.get('stored_rel'), frame.get('sha256'), 'frame', retained=retained)
+
+        videos = {}
+        active = library['media'] + library.get('rapid_queue', []) + self._discard_media(library)
+        for group, retained in ((active, False), (self._retained_media(library), True)):
+            for item in group:
+                if not selected_only:
+                    add(item.get('stored_rel'), item.get('sha256'), 'original', retained=retained)
+                video = item.get('media_type') == 'video'
+                if video:
+                    videos[item['id']] = item.get('sha256')
+                manual = video and not item.get('video_thumb_automatic')
+                if item.get('thumb_rel') and (manual or not selected_only):
+                    add(item['thumb_rel'], None, 'manual' if manual else 'thumb', item, retained)
+                frame_ref(item.get('video_match_frame'), item.get('sha256'), retained)
+        for entry in library.get('undo_history', []):
+            if entry['kind'] == 'fields':
+                for side in ('before', 'after'):
+                    frame_ref(entry[side].get('video_match_frame'), videos.get(entry['media_id']), True)
+        if not selected_only:
+            for row in library.get('_wardrobe', {}).values():
+                for photo in row.get('photos', []):
+                    if photo.get('asset'):
+                        digest = photo['asset']
+                        add(f'media/.wardrobe/{digest}.png', digest, 'wardrobe')
+        if len({name.casefold() for name in assets}) != len(assets):
+            raise ValueError('Ambiguous checkpoint media paths.')
+        return assets, required
+
     def create_checkpoint(self,body):
         import zipfile
         with self.lock:
@@ -6139,39 +6234,27 @@ class LibraryStore:
             path=self.backup_dir/('checkpoint-'+ident+'.zip');files={'library.json':json.dumps(self.data,ensure_ascii=False).encode(), 'tracking.jsonl':self.tracking.export()}
             if self.battles.path.exists():files['battles.json']=self.battles.path.read_bytes()
             media=bool(body.get('include_media'));manifest={'schema':1,'id':ident,'at':now_iso(),'label':str(body.get('label','Manual checkpoint'))[:200],
-                'include_media':media,'files':{k:hashlib.sha256(v).hexdigest() for k,v in files.items()}}
+                'include_media':media,'retained_media':True,'files':{k:hashlib.sha256(v).hexdigest() for k,v in files.items()}}
             temp=path.with_suffix('.tmp')
             try:
                 with zipfile.ZipFile(temp,'w',zipfile.ZIP_DEFLATED) as archive:
                     for name,content in files.items():archive.writestr(name,content)
-                    for item in self.data['media']+self.data.get('rapid_queue',[])+self._discard_media(self.data):
-                            # A selected matching frame is application state,
-                            # so metadata-only checkpoints include it too.
-                            refs=[(item.get('video_match_frame') or {}).get('stored_rel')]
-                            if media:refs.extend(item.get(key) for key in ('stored_rel','thumb_rel'))
-                            for rel in refs:
-                                if not rel or rel in manifest['files']:continue
-                                source=(self.root/rel).resolve()
-                                if not source.is_relative_to(self.root.resolve()):raise ValueError('Unsafe checkpoint media path.')
-                                if not source.is_file():
-                                    if not media:
-                                        manifest.setdefault('missing_files',[]).append(rel);continue
-                                    raise ValueError('Cannot checkpoint missing media: '+str(rel))
-                                archive.write(source,rel);manifest['files'][rel]=self._hash_file(source)
-                    if media:
-                        # Keep companion artwork with full media backups. Library photos
-                        # are already included above and never copied a second time.
-                        for row in self.data.get('_wardrobe', {}).values():
-                            for photo in row.get('photos', []):
-                                digest = photo.get('asset')
-                                if not digest:
-                                    continue
-                                if not re.fullmatch('[a-f0-9]{64}',digest):
-                                    raise ValueError('Invalid Wardrobe reference')
-                                rel = f'media/.wardrobe/{digest}.png'
-                                if rel not in manifest['files']:
-                                    archive.write(self.wardrobe_asset(digest), rel)
-                                    manifest['files'][rel] = digest
+                    # Automatic pre-transfer snapshots never open the originals.
+                    assets, _ = self._checkpoint_assets(self.data, selected_only=not media)
+                    for name, (expected, _, _) in assets.items():
+                        source = self._checkpoint_target(name)
+                        if not source.is_file():
+                            if not media:
+                                manifest.setdefault('missing_files', []).append(name)
+                                continue
+                            raise ValueError('Cannot checkpoint missing media: ' + name)
+                        info = zipfile.ZipInfo.from_file(source, name)
+                        info.compress_type = zipfile.ZIP_DEFLATED
+                        with source.open('rb') as src, archive.open(info, 'w') as dst:
+                            digest = self._checkpoint_digest(src, dst)
+                        if expected is not None and expected != digest:
+                            raise ValueError('Checkpoint media changed on disk: ' + name)
+                        manifest['files'][name] = digest
                     archive.writestr('checkpoint.json',json.dumps(manifest))
                 os.replace(temp,path)
             finally:temp.unlink(missing_ok=True)
@@ -6187,66 +6270,192 @@ class LibraryStore:
             except (OSError,ValueError,KeyError,zipfile.BadZipFile):continue
         return {'checkpoints':result}
 
-    def _read_checkpoint(self,ident):
+    def _checkpoint_plan(self, ident):
         import zipfile
-        if not re.fullmatch(r'[0-9]{8}-[0-9]{6}-[0-9a-f]{8}',str(ident)):raise ValueError('Invalid checkpoint.')
-        path=self.backup_dir/('checkpoint-'+ident+'.zip');files={}
-        with zipfile.ZipFile(path) as z:
-            manifest=json.loads(z.read('checkpoint.json'))
-            if manifest.get('schema')!=1 or manifest.get('id')!=ident:raise ValueError('Invalid checkpoint manifest.')
-            for name,digest in manifest['files'].items():
-                if name not in ('library.json','battles.json','tracking.jsonl') and (Path(name).is_absolute() or '..' in Path(name).parts or Path(name).parts[0] not in ('media','thumbnails')):raise ValueError('Unsafe checkpoint path.')
-                if name in ('library.json','battles.json','tracking.jsonl'):
-                    content=z.read(name)
-                    if hashlib.sha256(content).hexdigest()!=digest:raise ValueError('Checkpoint verification failed.')
-                    files[name]=content
-            if 'tracking.jsonl' in files:TrackingJournal.decode(files['tracking.jsonl'])
-            library=json.loads(files['library.json'])
-            if not isinstance(library.get('media'),list) or not isinstance(library.get('characters'),list):raise ValueError('Invalid library snapshot.')
-            if 'battles.json' in files:
-                battles=json.loads(files['battles.json'])
-                if battles.get('version')!=1 or not isinstance(battles.get('boards'),dict):raise ValueError('Invalid battle snapshot.')
-        return path,manifest,files,library
+        if not re.fullmatch(r'[0-9]{8}-[0-9]{6}-[0-9a-f]{8}',str(ident)):
+            raise ValueError('Invalid checkpoint.')
+        path = self.backup_dir / ('checkpoint-' + ident + '.zip')
+        files = {}
+        metadata = {'library.json', 'battles.json', 'tracking.jsonl'}
+        try:
+            with path.open('rb') as raw, zipfile.ZipFile(raw) as archive:
+                raw.seek(0)
+                archive_sha = self._checkpoint_digest(raw)
+                manifest = json.loads(archive.read('checkpoint.json'))
+                entries = manifest['files']
+                names = archive.namelist()
+                if (manifest.get('schema') != 1 or manifest.get('id') != ident
+                        or type(manifest['include_media']) is not bool or not isinstance(entries, dict)
+                        or len(set(n.casefold() for n in names)) != len(names)
+                        or set(names) != {*entries, 'checkpoint.json'} or 'checkpoint.json' in entries
+                        or not all(_hash(digest) for digest in entries.values())):
+                    raise ValueError('Invalid checkpoint manifest or archive members.')
+                for name in metadata.intersection(entries):
+                    content = archive.read(name)
+                    if hashlib.sha256(content).hexdigest() != entries[name]:
+                        raise ValueError('Checkpoint verification failed: ' + name)
+                    files[name] = content
+                if 'tracking.jsonl' in files:
+                    TrackingJournal.decode(files['tracking.jsonl'])
+                library = json.loads(files['library.json'])
+                if not isinstance(library.get('media'),list) or not isinstance(library.get('characters'),list):
+                    raise ValueError('Invalid library snapshot.')
+                if 'battles.json' in files:
+                    battles=json.loads(files['battles.json'])
+                    if battles.get('version')!=1 or not isinstance(battles.get('boards'),dict):
+                        raise ValueError('Invalid battle snapshot.')
+                assets, required = self._checkpoint_assets(library)
+                # Older full checkpoints left Undo sources on disk. Check those
+                # against their records below, even when absent from the archive.
+                if manifest.get('retained_media'):
+                    required = assets.keys()
+                if manifest['include_media'] and not required <= entries.keys():
+                    raise ValueError('Media missing from full checkpoint.')
+                for name in entries.keys() - metadata:
+                    if name not in assets or (not manifest['include_media'] and assets[name][1] not in ('frame', 'manual')):
+                        raise ValueError('Unexpected checkpoint member: ' + name)
+                    expected = assets[name][0]
+                    if expected is not None and entries[name] != expected:
+                        raise ValueError('Checkpoint digest differs from library: ' + name)
+                    with archive.open(name) as member:
+                        if self._checkpoint_digest(member) != entries[name]:
+                            raise ValueError('Checkpoint verification failed: ' + name)
+        except (zipfile.BadZipFile, KeyError, TypeError, AttributeError, EOFError) as error:
+            raise ValueError('Invalid checkpoint or missing archive member.') from error
+
+        missing, changed, install = [], [], {}
+        # A thumbnail filename is tied to the media ID, which survives a
+        # replacement. Never pair newer pixels with the restored original.
+        current = {m.get('thumb_rel'):m for group in (self.data['media'], self.data.get('rapid_queue', []),
+                                                    self._retained_media(self.data))
+                   for m in group if m.get('thumb_rel')}
+        for name, (expected, kind, rows) in assets.items():
+            target = self._checkpoint_target(name)
+            source = name
+            archived = entries.get(name)
+            if kind in ('thumb', 'manual'):
+                if not archived:
+                    if kind == 'manual' and manifest.get('retained_media') and not target.is_file():
+                        missing.append(name)
+                        continue
+                    prior = current.get(name, {})
+                    for item in rows:
+                        if not target.is_file() or any(prior.get(k) != item.get(k) for k in
+                                                       ('sha256', 'video_thumb_seconds', 'video_thumb_automatic')):
+                            item['thumb_rel'] = None
+                    continue
+                if target.is_file():
+                    if self._hash_file(target) == archived:
+                        continue
+                    name = 'thumbnails/restored-' + archived + target.suffix
+                    target = self._checkpoint_target(name)
+                    for item in rows:
+                        item['thumb_rel'] = name
+            if target.exists():
+                if not target.is_file() or self._hash_file(target) != (expected or archived):
+                    changed.append(name)
+            elif not target.parent.is_dir() and any(parent.is_file() for parent in target.parents):
+                changed.append(name)
+            elif not archived:
+                missing.append(name)
+            else:
+                install[target] = (source, archived)
+        token = hashlib.sha256((archive_sha + self.revision).encode())
+        if self.battles.path.exists():
+            token.update(self._hash_file(self.battles.path).encode())
+        count = lambda data: {k:len(data.get(k, [])) for k in ('media','sets','characters')}
+        preview = {'id':ident, 'token':token.hexdigest(), 'archive_sha256':archive_sha, 'restore_protocol':1,
+                   'current':count(self.data), 'restore':count(library),
+                   'missing_media':missing, 'changed_media':changed,
+                   'includes_battles':'battles.json' in files, 'include_media':manifest['include_media']}
+        return preview, path, files, library, install
+
+    @staticmethod
+    def _restore_event_id(operation):
+        if not isinstance(operation, str) or not re.fullmatch('[0-9a-f]{32}', operation):
+            raise ValueError('Invalid project restore operation.')
+        return uuid.uuid5(uuid.NAMESPACE_URL, 'workbench-restore/' + operation).hex
+
+    def _restore_state(self):
+        # Omit the outbox itself, which carries this fingerprint.
+        state = {key:value for key,value in self.data.items() if key != '_tracking_pending'}
+        return hashlib.sha256(TrackingJournal.encode(state).encode()).hexdigest()
+
+    def _restore_status(self, operation):
+        import sqlite3
+        event_id = self._restore_event_id(operation)
+        for event in self.data.get('_tracking_pending', ()):
+            if event['id'] != event_id:
+                continue
+            payload = event['payload']
+            battles = self._hash_file(self.battles.path) if self.battles.path.exists() else None
+            if (event['kind'] == 'checkpoint.restore' and payload.get('operation') == operation
+                    and payload.get('state') == self._restore_state() and payload.get('battles') == battles):
+                return 'applied'
+            return 'superseded'
+        # A later edit replaces the outbox. Its predecessor was flushed to the
+        # durable journal first. Never roll that edit back for a lost response.
+        with closing(sqlite3.connect(self.tracking.path)) as db:
+            seen = db.execute('SELECT 1 FROM tracking_events WHERE id=?', (event_id,)).fetchone()
+        return 'superseded' if seen else 'absent'
+
+    def _require_rollback_media(self, install):
+        # The previous state must be recoverable if the other application fails.
+        # A full restore may itself supply an absent file with the right digest.
+        assets, _ = self._checkpoint_assets(self.data)
+        for name, (expected, kind, _) in assets.items():
+            if kind == 'thumb':
+                continue
+            path = self._checkpoint_target(name)
+            if path in install and expected and install[path][1] == expected:
+                continue
+            if not path.is_file() or (expected and self._hash_file(path) != expected):
+                raise ValueError('Cannot safely roll back this project restore. Recover the current file first: ' + name)
 
     def checkpoint_preview(self,body):
         with self.lock:
-            path,manifest,files,library=self._read_checkpoint(body.get('id'))
-            missing=[]
-            for item in library['media']+library.get('rapid_queue',[])+self._discard_media(library):
-                rel=item.get('stored_rel','');target=(self.root/rel).resolve()
-                if not target.is_relative_to(self.media_dir.resolve()):missing.append(rel);continue
-                if not target.is_file() and rel not in manifest['files']:missing.append(rel)
-            token=hashlib.sha256(path.read_bytes()+self.revision.encode()+(self.battles.path.read_bytes() if self.battles.path.exists() else b'')).hexdigest()
-            return {'id':manifest['id'],'token':token,'current':{k:len(self.data.get(k,[])) for k in ('media','sets','characters')},
-                'restore':{k:len(library.get(k,[])) for k in ('media','sets','characters')},'missing_media':missing,
-                'includes_battles':'battles.json' in files,'include_media':manifest['include_media']}
+            preview = self._checkpoint_plan(body.get('id'))[0]
+            if 'probe_operation' in body:
+                preview['restore_status'] = self._restore_status(body['probe_operation'])
+            return preview
 
     def checkpoint_restore(self,body):
         import zipfile
         with self.lock:
-            preview=self.checkpoint_preview(body)
+            preview, path, files, library, install = self._checkpoint_plan(body.get('id'))
             if preview['token']!=body.get('token'):raise ValueError('State changed. Preview restore again.')
             if preview['missing_media']:raise ValueError('Required media is missing. Restore those files first.')
-            path,manifest,files,library=self._read_checkpoint(body['id'])
+            if preview['changed_media']:raise ValueError('A media file differs from the checkpoint: ' + preview['changed_media'][0])
+            operation = body.get('restore_operation')
+            if 'restore_operation' in body:
+                if self._restore_status(operation) != 'absent':
+                    raise ValueError('Project restore already applied. Preview again.')
+                self._require_rollback_media(install)
             rollback=self.create_checkpoint({'label':'Before checkpoint restore'})
             journal=self.root/'.restore-pending';journal.mkdir(exist_ok=False)
-            if self.db_path.exists():(journal/'library.json').write_bytes(self.db_path.read_bytes())
-            if self.battles.path.exists():(journal/'battles.json').write_bytes(self.battles.path.read_bytes())
-            (journal/'ready').write_text('1')
             try:
-                with zipfile.ZipFile(path) as z:
-                    for name,digest in manifest['files'].items():
-                        if name in ('library.json','battles.json','tracking.jsonl'):continue
-                        target=self.root/name
-                        if target.is_file() and self._hash_file(target)==digest:continue
-                        # Stored media names are unique. Do not overwrite changed originals.
-                        if target.exists():raise ValueError('A media file differs from the checkpoint: '+name)
-                        target.parent.mkdir(parents=True,exist_ok=True);temporary=target.with_suffix(target.suffix+'.restore')
-                        try:
-                            with z.open(name) as src,temporary.open('wb') as dst:shutil.copyfileobj(src,dst)
-                            if self._hash_file(temporary)!=digest:raise ValueError('Media checkpoint verification failed.')
-                            os.replace(temporary,target)
-                        finally:temporary.unlink(missing_ok=True)
+                for current in (self.db_path, self.battles.path):
+                    if current.exists():
+                        shutil.copyfile(current, journal/current.name)
+                targets = [p.relative_to(self.root).as_posix() for p in install]
+                (journal/'targets.json').write_text(json.dumps(targets), encoding='utf-8')
+                (journal/'ready').write_text('1')
+                with zipfile.ZipFile(path) as archive:
+                    for index, (target, (name, digest)) in enumerate(install.items()):
+                        staged = journal/str(index)
+                        with archive.open(name) as src, staged.open('xb') as dst:
+                            if self._checkpoint_digest(src, dst) != digest:
+                                raise ValueError('Media checkpoint verification failed.')
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        self._checkpoint_target(targets[index])
+                        # Rename is create-only on Windows. Keep the staged file's
+                        # identity so rollback never removes an unrelated arrival.
+                        stat = staged.stat()
+                        (journal/f'{index}.id').write_text(json.dumps([stat.st_dev, stat.st_ino, digest]))
+                        if os.name == 'nt':
+                            os.rename(staged, target)
+                        else:
+                            os.link(staged, target)
                 self._tracking_flush()
                 restored_events=TrackingJournal.decode(files['tracking.jsonl']) if 'tracking.jsonl' in files else []
                 self.tracking.ingest(restored_events)
@@ -6254,29 +6463,48 @@ class LibraryStore:
                 # The durable journal retains later activity after a restore.
                 library.setdefault('_set_recency_restore_event',restored_events[-1]['id'] if restored_events else '')
                 library['_tracking_store']=self.data['_tracking_store']
+                self._apply_library_defaults(library)
                 self.data=library
                 self._recover_set_discards()
                 self._refresh_set_metadata()
                 library['_tracking_pending']=self._tracking_changes()
                 library['_tracking_batch']=uuid.uuid4().hex
-                library['_tracking_pending'].append(self._tracking_event('checkpoint.restore',body['id'],{'actor':'manual','checkpoint':body['id']}))
+                event = self._tracking_event('checkpoint.restore',body['id'],{'actor':'manual','checkpoint':body['id']})
+                if operation:
+                    event['id'] = self._restore_event_id(operation)
+                    event['payload'].update(operation=operation, state=self._restore_state(),
+                        battles=hashlib.sha256(files['battles.json']).hexdigest() if 'battles.json' in files else None)
+                library['_tracking_pending'].append(event)
                 self._write_atomic(library)
                 if 'battles.json' in files:
-                    temp=self.battles.path.with_suffix('.restore');temp.write_bytes(files['battles.json']);os.replace(temp,self.battles.path)
+                    temp = journal/'next-battles.json'
+                    temp.write_bytes(files['battles.json'])
+                    os.replace(temp, self.battles.path)
                 else:self.battles.path.unlink(missing_ok=True)
                 self.data=library;self._saved_data=copy.deepcopy(library);self._encoded_media=None;self._media_lookup=None;self.battles.data=None;self.revision=uuid.uuid4().hex
                 self._organizer_sessions={}
+                self._thumbnail_revisions.clear()
                 self._legacy_set_dates=None
-                shutil.rmtree(journal)
+                # Once committed, interrupted cleanup must not trigger another rollback.
+                (journal/'ready').unlink()
+                self._thumbnail_generation += 1
             except Exception:
-                self._recover_restore();self.data=self._load();self._saved_data=copy.deepcopy(self.data);self.battles.data=None
+                self._recover_restore()
+                self._encoded_media = self._media_lookup = None
+                self.data = self._load()
+                self._saved_data = copy.deepcopy(self.data)
+                self.battles.data = None
                 raise
+            shutil.rmtree(journal, ignore_errors=True)
             self._tracking_queue=[]
             self._saved_positions={m['id']:i for i,m in enumerate(self.data['media'])}
             # Replay happens only after both application files committed.
             try:self._tracking_flush()
             except Exception as error:self.recent_errors.append({'operation':'tracking_replay','error':str(error),'at':now_iso()})
-            return {'restored':body['id'],'rollback':rollback['id']}
+            result = {'restored':body['id'],'rollback':rollback['id']}
+            if operation:
+                result['restore_operation'] = operation
+            return result
 
     def _recover_restore(self):
         journal=self.root/'.restore-pending'
@@ -6286,6 +6514,20 @@ class LibraryStore:
                 source=journal/name;target=self.root/name
                 if source.exists():shutil.copyfile(source,target)
                 else:target.unlink(missing_ok=True)
+            targets = journal/'targets.json'
+            if targets.exists():
+                for index, name in enumerate(json.loads(targets.read_text(encoding='utf-8'))):
+                    identity = journal/f'{index}.id'
+                    if not identity.is_file():
+                        continue
+                    target = self._checkpoint_target(name)
+                    if target.is_file():
+                        device, inode, digest = json.loads(identity.read_text())
+                        stat = target.stat()
+                        if (inode and (stat.st_dev, stat.st_ino) == (device, inode)
+                                and self._hash_file(target) == digest):
+                            target.unlink()
+            (journal/'ready').unlink()
         shutil.rmtree(journal)
 
 
@@ -8276,7 +8518,9 @@ class LibraryStore:
             return None, None, None
         folder = self.thumb_dir / safe_component(character_name, "Character")
         folder.mkdir(parents=True, exist_ok=True)
-        out = folder / f"{media_id}.webp"
+        # A decode can finish after a source replacement or restore. Never
+        # overwrite the file owned by a different version of this media ID.
+        out = folder / f"{uuid.uuid4().hex}.webp"
         try:
             with Image.open(original) as im:
                 source_width, source_height = im.size
@@ -8314,7 +8558,7 @@ class LibraryStore:
         # full-size image decoders and compete with imports, Review, and the browser.
         # Enqueue only: saving the original remains the entire import critical path.
         with self.lock:
-            self._thumbnail_queue.put((original, media_id, character_name))
+            self._thumbnail_queue.put((original, media_id, character_name, self._thumbnail_generation))
             if self._thumbnail_worker is None or not self._thumbnail_worker.is_alive():
                 self._thumbnail_worker = threading.Thread(
                     target=self._run_thumbnail_queue,
@@ -8330,9 +8574,11 @@ class LibraryStore:
             try:
                 if job is None:
                     return
-                original, media_id, character_name = job
+                original, media_id, character_name, generation = job
                 # Skip items deleted/replaced while waiting, before decoding anything.
                 with self.lock:
+                    if generation != self._thumbnail_generation:
+                        continue
                     item = self.media_item(media_id) or self.rapid_item(media_id)
                     if not item or (self.root / str(item.get("stored_rel") or "")).resolve() != original.resolve():
                         continue
@@ -8350,7 +8596,8 @@ class LibraryStore:
                     continue
                 with self.lock:
                     item = self.media_item(media_id) or self.rapid_item(media_id)
-                    if not item or (self.root / str(item.get("stored_rel") or "")).resolve() != original.resolve():
+                    if (generation != self._thumbnail_generation or not item
+                            or (self.root / str(item.get("stored_rel") or "")).resolve() != original.resolve()):
                         (self.root / thumb_rel).unlink(missing_ok=True)
                         continue
                     item["thumb_rel"] = thumb_rel

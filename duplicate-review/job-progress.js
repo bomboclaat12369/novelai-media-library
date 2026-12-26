@@ -31,6 +31,8 @@ const workbenchProgress = (() => {
   const path=String(url).split('?')[0].split('/').pop();
   if(['state','progress','match-progress','status','session','video-results','draft','pick'].includes(path))return fn();
   const label=({'likely-groups':'Finding matching photos','related':'Finding suggestions','transfer-preview':'Preparing import',
+    'checkpoint-preview':'Checking the saved files','checkpoint-restore':'Restoring both apps',
+    'checkpoint-create':'Saving both apps',
     'scan':'Starting scan','index':'Preparing analysis','prepare-matches':'Preparing matches','collections':'Loading collections',
     'search':'Searching photos','preview':'Preparing preview','save':'Saving changes','page':'Loading photos',
     'folders':'Reading folders','compare':'Comparing photos','refresh':'Refreshing collection'})[path] || 'Working…';

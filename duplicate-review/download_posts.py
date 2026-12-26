@@ -90,6 +90,13 @@ def verified_slot(path, stamp, digest):
     return (verified_file(path, digest, path.stat().st_size) and file_stamp(path) == stamp)
 
 
+def verified_original(engine, path, record):
+    stamp=file_stamp(path)
+    if linked(path) or (stamp!=record['stamp'] and not engine.recovered_original(record)):
+        return False
+    return verified_slot(path,stamp,record['sha'])
+
+
 def library_relinks(catalog, files, owner):
     """Only recover missing paths from the connected character's live inventory."""
     rows = {'library:'+r['id']:r for r in files if r.get('id') and r.get('character_id',owner)==owner}
@@ -156,8 +163,7 @@ def current_library_paths(catalog, engine, directory, live=None):
                 path.parent != Path(item['path']).parent or not path.name.startswith(mid[8:]+'_')):
             continue
         try:
-            if (path.suffix.lower() not in EXTENSIONS or linked(path) or file_stamp(path) != rec['stamp']
-                    or not verified_slot(path,rec['stamp'],rec['sha'])):
+            if path.suffix.lower() not in EXTENSIONS or not verified_original(engine,path,rec):
                 continue
         except (OSError,ValueError):
             continue
@@ -194,8 +200,7 @@ def project_kept_versions(catalog, engine):
         path=Path(dest[0])
         kept=catalog[sid]
         try:
-            if (linked(path) or file_stamp(path)!=kept['stamp']
-                    or not verified_slot(path,kept['stamp'],dest[1])):
+            if not verified_original(engine,path,kept):
                 continue
         except (OSError,ValueError):
             continue

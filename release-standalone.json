@@ -57,7 +57,7 @@
     "payload/userscript-2.9.80.search-clear.txt",
     "ui-src/video-workflow-library.js",
     "payload/userscript-2.9.63.missing-files.txt",
-    "payload/userscript-2.9.63.project-tools.txt",
+    "payload/userscript-2.9.81.project-tools.txt",
     "ui-src/library-controls.js",
     "ui-src/library-actions.js",
     "ui-src/set-viewer-preview.js",
@@ -69,8 +69,8 @@
     "ui-src/photo-dates.js",
     "payload/userscript-2.8.3.transport-end.txt"
   ],
-  "release_build": 234,
-  "version": "2.9.80",
+  "release_build": 235,
+  "version": "2.9.81",
   "title_artwork": {
     "team_captain": "assets/cards/captain-royal-ink.webp",
     "former_number_one": "assets/cards/former-number-one-legacy-gold.webp"
@@ -82,7 +82,7 @@
     "payload/userscript-2.9.37.encore.txt": "ui-src/encore-card.js",
     "payload/userscript-2.9.63.missing-files.txt": "duplicate-review/missing-files.js",
     "payload/userscript-2.9.63.card-debug.txt": "ui-src/card-debug.js",
-    "payload/userscript-2.9.63.project-tools.txt": "ui-src/project-tools.js",
+    "payload/userscript-2.9.81.project-tools.txt": "ui-src/project-tools.js",
     "payload/userscript-2.9.63.battles.txt": "ui-src/battles.js",
     "payload/userscript-2.9.63.profiles.txt": "ui-src/profiles.js",
     "payload/userscript-2.9.63.stats.txt": "ui-src/stats.js",

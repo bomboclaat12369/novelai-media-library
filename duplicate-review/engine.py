@@ -27,7 +27,7 @@ import crop_match
 import same_photo
 from search_index import SearchIndexes
 
-VERSION = '2.0.165'
+VERSION = '2.0.166'
 ALGORITHM = 1
 QUARANTINE = '_Duplicate_Review_Quarantine'
 EXTENSIONS = {'.jpg', '.jpeg', '.jpe', '.jfif', '.png', '.webp', '.bmp', '.tif', '.tiff', '.avif', '.gif'}
@@ -924,9 +924,13 @@ class Engine:
     def authorize_original_recovery(self, record):
         # Authorize only this user-selected, hash-verified restoration. Store
         # intent before file publication so a crash cannot strand its new inode.
+        self.authorize_original_recoveries([(record['path'],record['sha256'])])
+
+    def authorize_original_recoveries(self, paths):
         with self.db() as db:
             db.execute('CREATE TABLE IF NOT EXISTS recovered_originals(path TEXT PRIMARY KEY,sha TEXT)')
-            db.execute('INSERT OR REPLACE INTO recovered_originals VALUES (?,?)',(record['path'],record['sha256']))
+            db.executemany('INSERT OR REPLACE INTO recovered_originals VALUES (?,?)',paths)
+        self._recovered_checks={}
 
     def recovered_original(self, record):
         """An explicitly recovered original may have new filesystem timestamps."""

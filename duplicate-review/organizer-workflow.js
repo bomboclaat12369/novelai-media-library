@@ -306,12 +306,39 @@ const diagnosticButton=button('Diagnostics',()=>task(async()=>{
 async function openCheckpoints(){
  await saveDraft();const dialog=el('dialog');dialog.style.cssText='width:min(720px,94vw);height:auto;max-height:88vh;overflow:auto;padding:24px';
  const status=el('p'),list=el('div'),include=el('input'),label=el('label');include.type='checkbox';label.append(include,document.createTextNode(' Include original media and source files (can be large)'));
- const create=button('Create complete checkpoint',()=>task(async()=>{create.disabled=true;status.textContent='Saving library, battles, organizer and duplicate history…';try{const result=await api('checkpoint-create',{include_media:include.checked});status.textContent='Saved checkpoint '+result.id;await reload()}finally{create.disabled=false}}),'primary');
+ status.setAttribute('role','status');
+ const exclusions=result=>result.source_exclusions>0?' Earlier source paths unavailable when saved: '+result.source_exclusions+'.':'';
+ async function checkpoint(path,body,message){
+  status.textContent=message;
+  try{const result=await api(path,body);status.textContent='';return result}
+  catch(error){status.textContent=error.message;throw error}
+ }
+ const create=button('Create complete checkpoint',()=>task(async()=>{
+  create.disabled=true;
+  try{
+   const result=await checkpoint('checkpoint-create',{include_media:include.checked},'Saving Library, Battles, organizer and duplicate history…');
+   status.textContent='Saved checkpoint '+result.id+'.'+exclusions(result);await reload();
+  }finally{create.disabled=false}
+ }),'primary');
  async function reload(){const data=await api('checkpoints');list.replaceChildren();for(const item of data.checkpoints){const row=el('div');row.className='row';row.append(el('span',item.at+' · '+item.label),button('Preview restore',()=>task(async()=>{
-  const plan=await api('checkpoint-preview',{id:item.id});const issues=[...plan.missing_files,...plan.changed_files,...plan.companion.missing_media];
+  const plan=await checkpoint('checkpoint-preview',{id:item.id},'Checking Library and Workbench files…');
+  const missing=[...plan.missing_files,...plan.companion.missing_media];
+  const changed=[...plan.changed_files,...(plan.companion.changed_media||[])];
+  const needsUpdate=plan.companion.restore_protocol!==1;
   list.replaceChildren(el('h3','Restore preview'),el('p','Library: '+plan.companion.current.media+' → '+plan.companion.restore.media+' items; '+plan.companion.current.sets+' → '+plan.companion.restore.sets+' sets.'),el('p','Restores battle history, all organizer collections, stars, deferred posts, and duplicate decisions. A recovery checkpoint is made first.'));
-  for(const issue of issues.slice(0,30))list.append(el('p','Unavailable or changed: '+issue,'error'));
-  const confirm=button('Restore this checkpoint',()=>task(async()=>{confirm.disabled=true;status.textContent='Restoring…';try{await api('checkpoint-restore',{id:item.id,token:plan.token});dialog.close();location.reload()}finally{confirm.disabled=false}}),'primary');confirm.disabled=!!issues.length;
+  if(plan.source_exclusions)list.append(el('p',exclusions(plan)));
+  if(needsUpdate)list.append(el('p','Update the Media Library companion before restoring both apps.','error'));
+  if(missing.length||changed.length){
+   list.append(el('p','Restore blocked. '+missing.length+' missing, '+changed.length+' changed. Recover the original files and preview again.','error'));
+   for(const name of changed.slice(0,15))list.append(el('p','Changed: '+name,'error'));
+   for(const name of missing.slice(0,15))list.append(el('p','Missing: '+name,'error'));
+  }
+  const confirm=button('Restore this checkpoint',()=>task(async()=>{
+   confirm.disabled=true;
+   await checkpoint('checkpoint-restore',{id:item.id,token:plan.token},'Restoring both apps…');
+   dialog.close();location.reload();
+  }),'primary');
+  confirm.disabled=needsUpdate||!!(missing.length||changed.length);
   list.append(confirm,button('Back',()=>task(reload)));
  })));list.append(row)}}
  dialog.append(el('h2','Complete project checkpoints'),el('p','Includes library metadata, cards, battle history, and Workbench databases. Original media is optional.'),label,create,status,list,button('Close',()=>dialog.close()));
