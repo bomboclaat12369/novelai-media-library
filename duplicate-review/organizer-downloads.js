@@ -31,8 +31,19 @@
     if (sourceReport && dialog.open) loadSourceReport();
   });
   const reviewPost = button('Review matches by post', () => postReview.open());
-  const reviewVideos = button('Review videos without audio',downloadVideoReview(()=>job,()=>{
-    refreshDownloads();
+  const retryNote=el('p','','muted');
+  retryNote.setAttribute('role','status');
+  retryNote.hidden=true;
+  let retryStarted=0;
+  const reviewVideos = button('Review held videos',downloadVideoReview(()=>job,state=>{
+    if(state && dialog.open) {
+      retryStarted=Date.now();
+      present(state);
+      retryNote.scrollIntoView({block:'nearest'});
+    } else {
+      if(!retryStarted)retryNote.hidden=true;
+      refreshDownloads();
+    }
     if(sourceReport && dialog.open)loadSourceReport();
   }));
   reviewVideos.hidden = true;
@@ -856,7 +867,17 @@
     excludedList.textContent='Excluded from recovery ('+(state.excluded_count || 0)+')';
     if(completed && sourceReport && dialog.open)loadSourceReport();
     reviewVideos.hidden = !state.held_videos;
-    reviewVideos.textContent = 'Review videos without audio ('+(state.held_videos || 0)+')';
+    reviewVideos.textContent = 'Review held videos ('+(state.held_videos || 0)+')';
+    if(retryStarted) {
+      retryNote.hidden=false;
+      if(state.running) {
+        const elapsed=Math.max(0,Math.floor((Date.now()-retryStarted)/1000));
+        retryNote.replaceChildren(el('progress'),' Checking one saved video · '+elapsed+'s');
+      } else {
+        retryStarted=0;
+        retryNote.textContent=[state.message,state.held_videos?'Open Review held videos to check the result.':''].filter(Boolean).join(' ');
+      }
+    }
     dashboard(state);
     hero.hidden=!!state.auto?.sources?.length && !state.threads?.length && (!state.running||!!state.auto?.batch?.running);
     intakeSummary.textContent = state.intake_counts ? 'Collection intake · '+(state.intake_counts.complete || 0).toLocaleString()+' files saved' : '';
@@ -877,7 +898,7 @@
     recent.replaceChildren();
     const states = {complete:'Saved to intake', reused:'Already verified', failed:'Failed',
       quarantined:'In quarantine', located:'Located by archive ID', recovery:'Review for recovery',
-      archive_review:'Archive entry needs review', unsupported:'Unsupported source', review_streams:'Review video without audio',
+      archive_review:'Archive entry needs review', unsupported:'Unsupported source', review_streams:'Held for video review',
       protected:'Skipped because a prior file or decision was found',excluded:'Excluded from recovery',
       check_file:'Inspect archived file',limited:'More items remain beyond the pilot limit'};
     for (const attempt of state.attempts) {
@@ -935,7 +956,7 @@
   const review = el('div');
   review.append(el('p','Finished photos appear in Posts. Start a comparison batch to review possible copies side by side. It replaces the current duplicate scan. Downloads can continue.'),compare);
   review.className='dl-review';
-  review.append(reviewVideos,olderVideos);
+  review.append(reviewVideos,olderVideos,retryNote);
   body.append(autoBox,hero,progress,otherRuns,failurePanel,pilot,archivePanel,activity,review);
   activity.append(storage);
   dialog.append(header,body);
@@ -961,6 +982,8 @@
     failureRequest++;
     dashboardKey=undefined;
     if (job !== data.job) {
+      retryStarted=0;
+      retryNote.hidden=true;
       resumeToken='';
       autoResume.hidden=autoPause.hidden=true;
       autoKey=undefined;scanMode.value='auto';autoUrl.value=autoPaths.value=autoAlert.textContent='';

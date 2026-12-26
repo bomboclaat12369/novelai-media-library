@@ -87,6 +87,9 @@ def restore(queue,key):
 
 
 def execute(queue,install,plan,*,forum=run_post,transfer=instagram.transfer_post):
+    if plan.get('type')=='video-retry':
+        from download_stream_review import retry
+        return retry(queue,install,plan,transfer)
     posts=defaultdict(list)
     for item in plan['items']:
         posts[item['post_url']].append(item)

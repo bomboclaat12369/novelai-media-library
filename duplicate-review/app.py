@@ -444,6 +444,16 @@ def make_server(engine, port=0, token=None):
                         return self.send(200, result)
                     finally:
                         download_preview_lock.release()
+                if path == '/api/organizer/held-video-retry':
+                    with download_preview_lock, bulk.lock:
+                        directory = stream_directory(body.get('job'))
+                        current = bulk.current
+                        collection = str(current.get('collection_id') or current['id'])
+                        plan = stream_review.retry_plan(DownloadQueue(directory, collection), body.get('selection'))
+                        result = downloads.start(current['id'], tuple(current['config']['roots']), collection,
+                                                 plan['source'], [], no_archive=True,
+                                                 catalog=current.get('source_catalog'), recovery=plan)
+                    return self.send(200, result)
                 if path in ('/api/organizer/held-video-list','/api/organizer/held-video-accept'):
                     queue = DownloadQueue(stream_directory(body.get('job')))
                     if path.endswith('-accept'):

@@ -6,6 +6,7 @@ from datetime import date
 from functools import lru_cache
 from html.parser import HTMLParser
 import json
+import math
 from pathlib import Path
 import re
 import shutil
@@ -34,13 +35,17 @@ class SourceTransferError(ValueError):
 
 NO_AUDIO = "No audio track or matching audio file was found."
 SEPARATE_AUDIO = "A separate stream needs inspection."
+INCOMPLETE_VIDEO = "Video saved for inspection. The source did not confirm the transfer completed."
+_PART = re.compile(r'(.+?)([._-]fdash[-_])[\w-]+\.(?:m4a|aac|mp4|webm|opus|ogg)(\.part)?',re.I)
 
 
 def stream_parts(path):
-    """Only components bearing this transfer's exact basename and DASH naming convention."""
-    stem = re.split(r'\.fdash-',path.stem,maxsplit=1,flags=re.I)[0]
-    pattern = re.compile(re.escape(stem)+r'\.fdash-[\w-]+\.(?:m4a|aac|mp4|webm|opus|ogg)$',re.I)
-    return [p for p in path.parent.iterdir() if p != path and pattern.fullmatch(p.name)]
+    """Exact-base evidence only. A match here is not permission to merge."""
+    part = _PART.fullmatch(path.name)
+    stem = (part[1] if part else path.stem).casefold()
+    return [p for p in path.parent.iterdir() if p != path and
+            (p.name.casefold()==path.name.casefold()+'.part' or
+             (match := _PART.fullmatch(p.name)) and match[1].casefold()==stem)]
 
 
 def staged_media(expected):
@@ -48,7 +53,7 @@ def staged_media(expected):
         return expected
     parts = stream_parts(expected)
     videos = [part for part in parts if re.search(r'v\.(?:mp4|webm)$',part.name,re.I)]
-    return videos[0] if len(videos)==1 and len(parts)>1 else expected
+    return videos[0] if len(videos)==1 else expected
 
 
 def stop_on_storage_error(error):
@@ -230,7 +235,7 @@ class ArchivedRedirect(Exception):
         self.outcome = outcome
 
 
-def validate_media(path, *, check_parts=True):
+def validate_media(path, *, check_parts=True, transfer_failed=False):
     images = {"jpeg_pipe":".jpg", "png_pipe":".png", "webp_pipe":".webp", "gif":".gif", "apng":".png",
               "bmp_pipe":".bmp", "tiff_pipe":".tif", "avif":".avif"}
     formats = ",".join([*images, "image2", "mov", "matroska", "webm", "avi", "mpegts", "asf"])
@@ -253,41 +258,50 @@ def validate_media(path, *, check_parts=True):
     if is_image:
         return ext
     ext = {"mov":".mp4", "matroska":".mkv", "avi":".avi", "asf":".wmv", "mpegts":".ts"}[fmt.split(",")[0]]
+    if transfer_failed:
+        # Decoding one frame cannot prove a failed transfer delivered a whole video.
+        return PreparedVideo(path,ext,INCOMPLETE_VIDEO)
+    parts = stream_parts(path) if check_parts else []
+    if any(part.suffix.lower()=='.part' for part in parts):
+        return PreparedVideo(path,ext,SEPARATE_AUDIO)
+    for source in (path,*parts):
+        component = _PART.fullmatch(source.name)
+        if component and (component[2].lower()!='.fdash-' or component[3]):
+            return PreparedVideo(path,ext,SEPARATE_AUDIO)
+    if _PART.fullmatch(path.name) and not parts:
+        return PreparedVideo(path,ext,SEPARATE_AUDIO)
     if "audio" in types:
         return ext
-    parts = stream_parts(path) if check_parts else []
     if not parts:
         return PreparedVideo(path,ext,NO_AUDIO)
-    audio = []
-    for part in parts:
-        if not part.is_file() or part.resolve() != part:
-            return PreparedVideo(path,ext,SEPARATE_AUDIO)
-        probe = subprocess.run(["ffprobe","-v","error","-protocol_whitelist","file,pipe","-format_whitelist",
-                                "mov,matroska,webm,ogg,aac","-show_entries","stream=codec_type:format=duration","-of","json",str(part)],
-                               capture_output=True,timeout=60)
-        if probe.returncode:
-            return PreparedVideo(path,ext,SEPARATE_AUDIO)
+    if len(parts)!=1:
+        return PreparedVideo(path,ext,SEPARATE_AUDIO)
+    audio,=parts
+    if not audio.is_file() or audio.resolve()!=audio:
+        return PreparedVideo(path,ext,SEPARATE_AUDIO)
+    probe = subprocess.run(["ffprobe","-v","error","-protocol_whitelist","file,pipe","-format_whitelist",
+                            "mov,matroska,webm,ogg,aac","-show_entries","stream=codec_type:format=duration","-of","json",str(audio)],
+                           capture_output=True,timeout=60)
+    if probe.returncode:
+        return PreparedVideo(path,ext,SEPARATE_AUDIO)
+    try:
         sidecar = json.loads(probe.stdout)
         streams = [s["codec_type"] for s in sidecar["streams"]]
-        if streams == ["audio"]:
-            try:
-                seconds=float(info["format"]["duration"])
-                audio_seconds=float(sidecar["format"]["duration"])
-            except (ValueError,KeyError):
-                return PreparedVideo(path,ext,SEPARATE_AUDIO)
-            if min(seconds,audio_seconds)<=0 or abs(seconds-audio_seconds)>max(0.5,min(2.0,seconds*0.02)):
-                return PreparedVideo(path,ext,SEPARATE_AUDIO)
-            audio.append(part)
-    if len(audio) != 1:
+        seconds=float(info["format"]["duration"])
+        audio_seconds=float(sidecar["format"]["duration"])
+    except (TypeError,ValueError,KeyError):
         return PreparedVideo(path,ext,SEPARATE_AUDIO)
-    output_ext = '.mp4' if ext=='.mp4' and audio[0].suffix.lower() in ('.m4a','.aac','.mp4') else '.mkv'
+    if (streams!=["audio"] or not (math.isfinite(seconds) and math.isfinite(audio_seconds))
+            or min(seconds,audio_seconds)<=0 or abs(seconds-audio_seconds)>max(0.5,min(2.0,seconds*0.02))):
+        return PreparedVideo(path,ext,SEPARATE_AUDIO)
+    output_ext = '.mp4' if ext=='.mp4' and audio.suffix.lower() in ('.m4a','.aac','.mp4') else '.mkv'
     merged = path.with_name('audio-'+uuid.uuid4().hex+output_ext)
     local_flags = ["-protocol_whitelist","file,pipe","-format_whitelist","mov,matroska,webm,ogg,aac,avi,asf,mpegts"]
     mux = subprocess.run(["ffmpeg","-nostdin","-v","error","-n",*local_flags,"-i",str(path),*local_flags,
-                          "-i",str(audio[0]),"-map","0:v:0","-map","1:a:0","-c","copy",str(merged)],
+                          "-i",str(audio),"-map","0:v:0","-map","1:a:0","-c","copy",str(merged)],
                          capture_output=True,timeout=1800)
     if mux.returncode == 0 and validate_media(merged,check_parts=False)==output_ext:
-        components=tuple({'path':str(p),'bytes':p.stat().st_size} for p in (path,audio[0]))
+        components=tuple({'path':str(p),'bytes':p.stat().st_size} for p in (path,audio))
         return PreparedVideo(merged,output_ext,components=components)
     return PreparedVideo(path,ext,SEPARATE_AUDIO)
 
@@ -492,11 +506,10 @@ def run_post(queue, url, archived, cookies, max_items=50, *, thread=None, should
                         hooks.remove(observe_response)
                         config.set(("extractor",), "base-directory", prior_base)
                     expected = Path(download.pathfmt.realpath)
-                    staged = staged_media(expected)
-                    if download.status and staged == expected:
+                    if download.status:
                         status = f"HTTP {responses[-1]}" if responses and responses[-1]>=400 else "transfer did not complete"
                         raise SourceTransferError(f"Media host: {status}")
-                    return staged
+                    return staged_media(expected)
                 def validate_item(path):
                     nonlocal stage
                     stage = "Validating media"

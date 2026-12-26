@@ -190,6 +190,22 @@ with tempfile.TemporaryDirectory() as temp:
                       post_date=None,position=3,child='[]',source_url='post',original_name='Silent clip.mp4')
             q.receive('silent',lambda scratch:make_stream(scratch/'silent.mp4'),validate_media)
             info['held_video']=True
+            if '--retry-video' in sys.argv:
+                import download_instagram as ig
+                from test_download_stream_review import sound_clip
+                sample_clip=sound_clip(Path(temp)/'original.mp4')
+                row=ig.row_from('WB|example|Post_A|11111|1|2026-12-01|mp4|','example','posts')
+                ig.install_tables(q)
+                ig.register(q,row,{})
+                def fake_transfer(_,stage,rows):
+                    if [r['media'] for r in rows]!=[row['media']]:
+                        raise ValueError('Expected one requested item.')
+                    shutil.copyfile(sample_clip,stage/'11111_1.mp4')
+                    return True
+                def interrupted(*args):
+                    fake_transfer(*args)
+                    return False
+                ig.save_post(q,None,[row],interrupted)
         import download_source_preview as source_preview
         intake=database(engine.state_dir,bulk.current).parent
         folder=intake/'source-preview'
@@ -233,6 +249,12 @@ with tempfile.TemporaryDirectory() as temp:
         real_download=DownloadPilot.start
         def fixture_download(pilot,job,roots,collection,url,archives,**options):
             recovery=options.get('recovery')
+            if '--retry-video' in sys.argv:
+                if (not recovery or recovery['type']!='video-retry' or archives or not options.get('no_archive')
+                        or url!=ig.profile('example') or pilot.directory(collection)!=q.directory):
+                    raise ValueError('Unexpected retry request.')
+                verified=download_recovery.execute(q,None,recovery,transfer=fake_transfer)
+                return dict(pilot.status(collection),message='Verified saved copy.' if verified else 'Verification failed.')
             if not recovery:
                 return real_download(pilot,job,roots,collection,url,archives,**options)
             def forum(q,post,states,cookies,limit,*,thread,recovery_keys):

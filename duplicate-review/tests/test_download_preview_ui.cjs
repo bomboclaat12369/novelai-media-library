@@ -5,8 +5,9 @@ const {once} = require('node:events');
 const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES + '/playwright');
 
 (async () => {
+  const retryOnly=process.argv.includes('--retry-video');
   const fixture = spawn(process.env.WORKBENCH_PYTHON || 'python3',
-    ['-B','duplicate-review/tests/serve_organizer.py','--download-preview'], {stdio:['pipe','pipe','inherit']});
+    ['-B','duplicate-review/tests/serve_organizer.py','--download-preview',...(retryOnly?['--retry-video']:[])], {stdio:['pipe','pipe','inherit']});
   let browser;
   try {
     const lines = createInterface({input:fixture.stdout});
@@ -18,6 +19,49 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES + '/pl
     await page.goto(info.url);
     await page.waitForFunction(() => typeof data !== 'undefined' && data?.job);
     await page.getByRole('button',{name:'Downloads…',exact:true}).click();
+    if(retryOnly) {
+      assert.ok(info.held_video,'Retry fixture requires FFmpeg');
+      page.setDefaultTimeout(7000);
+      const open=page.getByRole('button',{name:/Review held videos/});
+      const held=page.getByRole('dialog',{name:'Review held videos'});
+      const silent=held.getByRole('checkbox',{name:'Silent clip.mp4'});
+      const verified=held.getByRole('checkbox',{name:'11111_1.mp4'});
+      const retry=held.getByRole('button',{name:'Retry this video'});
+      const requests=[];
+      page.on('request',r=>{if(r.url().endsWith('held-video-retry'))requests.push(r.postDataJSON());});
+      await open.click();
+      await verified.waitFor();
+      assert.equal(await verified.isDisabled(),true);
+      assert.equal(await retry.count(),1);
+      await silent.check();
+      await retry.click();
+      await held.getByText(/Accept or clear/).waitFor();
+      assert.ok(await silent.isChecked());
+      await silent.uncheck();
+      page.once('dialog',d=>d.dismiss());
+      await retry.click();
+      assert.equal(requests.length,0);
+      page.once('dialog',d=>d.accept());
+      await retry.click();
+      await page.getByText(/Verified saved copy\. Open Review held videos/).waitFor();
+      assert.equal(requests.length,1);
+      assert.deepEqual(Object.keys(requests[0].selection).sort(),['digest','key','retryToken']);
+      await open.click();
+      await held.getByText(/Audio track present/).waitFor();
+      assert.equal(await retry.count(),0);
+      assert.equal(await verified.isChecked(),false);
+      await verified.check();
+      const accept=held.getByRole('button',{name:'Accept selected videos'});
+      await accept.waitFor();
+      await silent.check();
+      await accept.click();
+      await held.getByText('All videos reviewed.').waitFor();
+      await held.getByRole('button',{name:'Close'}).click();
+      await open.waitFor({state:'hidden'});
+      assert.deepEqual(errors,[]);
+      console.log('Single retry, cancel, protected selections and separate audio acceptance passed.');
+      return;
+    }
     if(info.held_video) {
       await page.getByRole('button',{name:'Review older videos…'}).click();
       const old=page.getByRole('dialog',{name:'Review older videos',exact:true});
@@ -31,9 +75,9 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES + '/pl
       await old.getByRole('button',{name:'Accept selected as silent'}).click();
       await older.waitFor({state:'hidden'});
       await old.getByRole('button',{name:'Close'}).click();
-      const open=page.getByRole('button',{name:/Review videos without audio/});
+      const open=page.getByRole('button',{name:/Review held videos/});
       await open.click();
-      const held=page.getByRole('dialog',{name:'Review videos without audio'});
+      const held=page.getByRole('dialog',{name:'Review held videos'});
       const check=held.getByRole('checkbox',{name:'Silent clip.mp4'});
       await check.waitFor();
       assert.equal(await check.isChecked(),false);

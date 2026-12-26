@@ -1,10 +1,9 @@
 {
   "schema": 1,
-  "id": "compare-copies-2.7.110-2.0.168-catalog",
+  "id": "video-streams-2.0.169",
   "components": [
-    "runtime",
     "workbench"
   ],
-  "workbench_notes": "Compare matched originals side by side at their actual pixel size. Check the center and corners for detail, crops and watermarks. Update the Library companion to see replacement flags. All decisions stay manual.",
+  "workbench_notes": "Interrupted Instagram videos and uncertain audio tracks stay in Review held videos. Retry an eligible video individually, check its verified copy, then decide whether to accept it. Older silent videos stay available for review.",
   "publish": true
 }

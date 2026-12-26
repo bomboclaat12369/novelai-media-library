@@ -2,6 +2,7 @@
 import argparse
 from contextlib import closing
 from datetime import date
+import hashlib
 import json
 from itertools import groupby
 import os
@@ -9,13 +10,14 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 from threading import Thread
 import uuid
 from urllib.parse import urlsplit
 
-from download_post import staged_media, stop_on_storage_error, stream_parts, validate_media
+from download_post import INCOMPLETE_VIDEO, SEPARATE_AUDIO, staged_media, stop_on_storage_error, stream_parts, validate_media
 from download_failures import failure_fields, instagram_diagnostic
-from download_queue import DownloadQueue, single_worker
+from download_queue import DownloadQueue, PreparedVideo, single_worker
 import tracking
 
 
@@ -110,11 +112,11 @@ def discover(install,user,feed,cursor,limited):
 
 
 def transfer_post(install,stage,rows):
-    ids = [int(r['media']) for r in rows]
+    ids = [(int(r['media']),r['num']) for r in rows]
     first = rows[0]
     # Every component is validated before it reaches gallery-dl's filter.
     expression = (f"username.lower() == {first['user']!r} and post_shortcode == {first['post']!r} "
-                  f"and int(media_id) in {tuple(ids)!r}")
+                  f"and (int(media_id), int(num)) in {tuple(ids)!r}")
     args = arguments(install)+['-D',str(stage),'-f','{media_id}_{num}.{extension}','--filter',expression,first['url']]
     done = subprocess.run(args,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,timeout=900)
     done.check_returncode()
@@ -143,6 +145,14 @@ def register(q,row,archive):
                    tuple(row[k] for k in ('user','post','media','num','date','ext')))
 
 
+VIDEO_EXTENSIONS = ('mp4','m4v','webm','mov','mkv','avi','ts','wmv')
+
+
+def video_receipt(row,digest,reason):
+    identity=[row[k] for k in ('user','post','media','num','date','ext','url','key')]
+    return hashlib.sha256(json.dumps(['ig-video-1',identity,digest,reason]).encode()).hexdigest()
+
+
 def save_post(q,install,rows,transfer,*,recover=False,continue_on_error=False):
     if not rows:
         return
@@ -156,8 +166,13 @@ def save_post(q,install,rows,transfer,*,recover=False,continue_on_error=False):
         else:
             outcomes.append({'key':row['key'],'position':row['num'],'status':'reused' if state=='complete' else state})
     if pending:
-        stage = q.directory/('ig-post-'+rows[0]['post'])
-        stage.mkdir(exist_ok=True)
+        prefix='ig-post-'+rows[0]['post']
+        if any(row['ext'] in VIDEO_EXTENSIONS for row in pending):
+            # Never pair components left behind by a different attempt.
+            stage = Path(tempfile.mkdtemp(dir=q.directory,prefix=prefix+'-'))
+        else:
+            stage = q.directory/prefix
+            stage.mkdir(exist_ok=True)
         if stage.resolve()!=stage:
             raise ValueError('Instagram staging folder is linked.')
         transfer_failure = {}
@@ -171,18 +186,34 @@ def save_post(q,install,rows,transfer,*,recover=False,continue_on_error=False):
             transfer_failure = dict(error=type(error).__name__,**failure_fields(error))
         for row in pending:
             name = f"{row['media']}_{row['num']}.{row['ext']}"
+            video = row['ext'] in VIDEO_EXTENSIONS
             def staged(scratch):
                 path = staged_media(stage/name)
                 if not path.is_file() or path.resolve()!=path:
                     raise ValueError('Instagram did not return this verified media item.')
-                for part in stream_parts(path) if row['ext'] in ('mp4','m4v','webm','mov','mkv') else ():
+                for part in stream_parts(path) if video else ():
                     if part.resolve()!=part or not part.is_file():
                         raise ValueError('Instagram returned a linked stream file.')
                     part.rename(scratch/part.name)
                 return path.rename(scratch/path.name)
             diagnostic = {}
+            def validate(path):
+                result=validate_media(path,transfer_failed=True) if video and not succeeded else validate_media(path)
+                if video and isinstance(result,str) and result.lstrip('.') not in VIDEO_EXTENSIONS:
+                    raise ValueError('The returned file is not a video.')
+                if isinstance(result,PreparedVideo) and result.review in (INCOMPLETE_VIDEO,SEPARATE_AUDIO):
+                    diagnostic['video_review']=result.review
+                    if not succeeded:
+                        diagnostic.update(transfer_failure or {'error':'TransferIncomplete'})
+                    evidence=tuple({'path':str(p),'bytes':p.stat().st_size} for p in stream_parts(path))
+                    return PreparedVideo(result.path,result.extension,result.review,evidence)
+                return result
             try:
-                result = q.receive(row['key'],staged,validate_media,recover=recover)
+                result = q.receive(row['key'],staged,validate,recover=recover)
+                if result=='review_streams' and diagnostic.get('video_review'):
+                    with closing(q.connect()) as db:
+                        digest,=db.execute('SELECT digest FROM media WHERE media_key=?',(row['key'],)).fetchone()
+                    diagnostic['video_receipt']=video_receipt(row,digest,diagnostic['video_review'])
             except Exception as error:
                 stop_on_storage_error(error)
                 result = getattr(error,'queue_status','failed')

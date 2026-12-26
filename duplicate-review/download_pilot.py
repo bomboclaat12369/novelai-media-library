@@ -161,6 +161,14 @@ class DownloadPilot:
 
     def start(self, job, roots, collection, url, archives, *, whole_thread=False, no_archive=False, catalog=None, recovery=None):
         ig_user = instagram.account(url)
+        retry = recovery and recovery.get('type')=='video-retry'
+        if retry:
+            if not ig_user or whole_thread or url!=recovery['source'] or len(recovery['items'])!=1:
+                raise ValueError('Choose one saved Instagram video to verify.')
+            held = recovery['items'][0]['digest']
+            if any(item.get('sha')==held or any(c.get('sha')==held for c in item.get('copies',[]))
+                   for item in (catalog or {}).values()):
+                raise ValueError('This video already has a catalog record. Refresh the list.')
         if ig_user:
             url = instagram.profile(ig_user)
         elif whole_thread:
@@ -179,7 +187,7 @@ class DownloadPilot:
         with self.lock, ExitStack() as pending:
             if self.active:
                 raise ValueError("A source pilot is already running.")
-            states, located = self.archive_evidence(job,roots,archives,no_archive)
+            states, located = ({}, []) if retry else self.archive_evidence(job,roots,archives,no_archive)
             token = uuid.uuid4().hex if whole_thread else None
             pending.enter_context(download_session(self.directory(collection), token))
             self.active = collection
@@ -188,19 +196,20 @@ class DownloadPilot:
             if ig_user:
                 self.message[collection] = "Downloading Instagram posts and reels…" if whole_thread else "Testing one post item and one reel…"
             if recovery:
-                self.message[collection] = f"Recovering {len(recovery['items'])} selected files…"
+                self.message[collection] = "Verifying one saved video…" if retry else f"Recovering {len(recovery['items'])} selected files…"
             session = pending.pop_all()
         def work():
             message = "The source pilot stopped before completion."
             try:
                 queue = DownloadQueue(self.directory(collection), collection)
                 keepers = {}
-                for item in (catalog or {}).values():
+                for item in (() if retry else (catalog or {}).values()):
                     if item.get("quarantine_only"):
                         continue
                     keepers[item["path"]] = item["sha"]
                     keepers.update({c["path"]:c["sha"] for c in item.get("copies", []) if not c["quarantine"]})
-                queue.index_keepers((digest, path) for path, digest in keepers.items())
+                if not retry:
+                    queue.index_keepers((digest, path) for path, digest in keepers.items())
                 with closing(queue.connect()) as db, db:
                     if whole_thread:
                         self.save_resume_archives(db,url,archives)
@@ -228,6 +237,9 @@ class DownloadPilot:
                     message = "Instagram check finished. See the item outcomes below." if result.returncode == 0 else "Instagram stopped. Check the target owner, Instagram session, available disk space and FFmpeg before retrying."
                 if recovery:
                     message = "Selected recovery finished." if result.returncode==0 else "Some selected files still need review. Check the source results and recent attempts."
+                if retry:
+                    message = ("The source confirmed the saved video. Review it before accepting." if result.returncode==0
+                               else "The source could not confirm this exact video. The original remains held for review.")
             except (OSError, subprocess.TimeoutExpired):
                 message = "The source pilot could not finish. Completed files remain in the intake."
             return message
