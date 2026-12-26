@@ -22,7 +22,7 @@ class LibraryTests(unittest.TestCase):
     def image(self, size, name='source.png'):
         data=io.BytesIO();Image.new('RGB',size).save(data,'PNG')
         return self.store.import_bytes(data.getvalue(),name,self.owner['id'],[],{},'image/png')[0]
-    def test_copy_comparison_uses_current_flags_and_leaves_placement_unchanged(self):
+    def test_copy_comparison_uses_current_flags_in_both_catalog_forms(self):
         small=self.image((500,800));large=self.image((500,1000))
         owner=self.owner['id']
         def status():
@@ -34,8 +34,9 @@ class LibraryTests(unittest.TestCase):
         self.store.set_needs_replacement(small['id'],False)
         self.store.set_needs_replacement(large['id'],True)
         self.assertEqual(status(),{small['id']:'cleared',large['id']:'manual'})
-        self.assertTrue(all('replacement_status' not in f for f in
-                            self.store.duplicate_catalog(owner,placement_only=True)['files']))
+        partial=self.store.duplicate_catalog(owner,placement_only=True)['files']
+        self.assertTrue(all('path' not in row for row in partial))
+        self.assertEqual(status(), {row['id']:row['replacement_status'] for row in partial})
         data=io.BytesIO();Image.new('RGB',(400,500),'red').save(data,'PNG')
         self.store.replace_media_bytes(data.getvalue(),'replacement.png',small['id'],'image/png')
         self.assertEqual(status()[small['id']],'automatic')

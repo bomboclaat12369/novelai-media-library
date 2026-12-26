@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "id": "compare-copies-2.7.110-2.0.168",
+  "id": "compare-copies-2.7.110-2.0.168-catalog",
   "components": [
     "runtime",
     "workbench"
