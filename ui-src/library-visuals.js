@@ -12,8 +12,9 @@
   menus.append(id('naiLibView'),id('naiLibTools'));
   const search=id('search');
   const fitSearch=()=>{
-    const full=id('naiSearchScope')?.value==='sets'?'Search Sets…':'Search filenames or set names…';
-    const hint=search.clientWidth<185?'Search…':full;
+    const sets=id('naiSearchScope')?.value==='sets';
+    const full=sets?'Search Sets or outfits…':'Files, Sets or outfits…';
+    const hint=search.clientWidth<180?'Search…':full;
     if(search.placeholder!==hint)search.placeholder=hint;
   };
   new ResizeObserver(fitSearch).observe(search);

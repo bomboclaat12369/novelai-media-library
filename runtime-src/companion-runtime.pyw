@@ -6973,6 +6973,28 @@ class LibraryStore:
             raise ValueError('A Set or reference changed. Run a fresh outfit review.')
         return group
 
+    def wardrobe_search(self):
+        """Local, read-only index of current saved wording. Never opens the seed."""
+        with self.lock:
+            groups = {g['id']:g['character_id'] for g in self.data.get('sets', [])
+                      if g.get('kind','set') == 'set' and not any(g.get(k) for k in
+                      ('in_purgatory','in_review','under_review','flagged_for_removal'))}
+            rows = []
+            for outfit in self.data.get('_wardrobe', {}).values():
+                owner, sid = outfit.get('owner'), outfit.get('sid')
+                if not owner or not sid or groups.get(sid) != owner:
+                    continue
+                fields = [outfit.get(k) for k in ('title','kind','quick','standard','detail')]
+                for key in ('colors', 'tags'):
+                    if isinstance(outfit.get(key), list):
+                        fields.extend(outfit[key])
+                # Only search words leave the store, not sentences, notes or original suggestions.
+                words = sorted({word for field in fields if isinstance(field, str)
+                                for word in field.lower().split()})
+                if words:
+                    rows.append(dict(owner=owner, sid=sid, words=words))
+            return dict(revision=self.revision, items=rows)
+
     def _check_outfit_report(self, report):
         if (not isinstance(report, dict) or report.get('schema') != 1 or report.get('automatic') is not False
                 or report.get('writingEligible') is not False or not isinstance(report.get('items'), list)
@@ -10863,7 +10885,7 @@ class MediaHandler(BaseHTTPRequestHandler):
         try:
             path = urllib.parse.urlparse(self.path).path
             if path in ('/api/wardrobe/open', '/api/wardrobe/save', '/api/wardrobe/drafts',
-                        '/api/wardrobe/preview', '/api/wardrobe/decide'):
+                        '/api/wardrobe/preview', '/api/wardrobe/decide', '/api/wardrobe/search'):
                 if not self._wardrobe_origin() or self.headers.get('X-Library-Wardrobe') != '1':
                     self._send_json(403, {'error':'Local Library only'})
                     return
@@ -10879,6 +10901,8 @@ class MediaHandler(BaseHTTPRequestHandler):
                     self.send_header('X-Content-Type-Options', 'nosniff')
                     self.end_headers()
                     self.wfile.write(raw)
+                elif path.endswith('/search'):
+                    self._send_json(200, self.store.wardrobe_search())
                 elif path.endswith('/drafts'):
                     self._send_json(200, self.store.wardrobe_drafts(body))
                 elif path.endswith('/decide'):

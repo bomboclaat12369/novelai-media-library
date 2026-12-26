@@ -65,16 +65,16 @@
     return body;
   }
   button(tools,'naiUndoActions','Undo history',()=>id('undoBtn').click());
-  id('search').title='Search within this view. See Tools → Search help for optional filters.';
+  id('search').title='Search this view by name or saved outfit words. Try “black dress”. See Tools → Search help for filters.';
   button(tools,'naiSearchHelp','Search help',()=>{
     const body=info('Search photos');
-    add(body,'p','Search within the current image view or open Set. Combine words and filters to narrow the results.');
+    add(body,'p','Search within the current image view or open Set. Try black dress to find Sets and their media by saved Wardrobe wording. Combine words and filters to narrow the results.');
     add(body,'p','Sort by Photo date to browse oldest first. A tilde (~) marks an estimate. Sets use their earliest dated photo. Date searches match any member and never assign a date to the rest.');
     for(const s of ['date:2022','date:2022-11','before:2023','from:2022-11 to:2023-01','date:unknown','date:estimated','date:post','excluded:yes','set:"Blue Hour" excluded:no','category:"Summer" main:no','category:none replacement:yes','width:>2000 height:>=1500'])add(body,'div',s);
     add(body,'p','Reference exclusions are manual flags. They are separate from date rules and categories. Use category:"Old" to search your Old category. A Set button changes all its current photos.');
     add(body,'p','Use yes or no for flags. All shows Main photos only. For Sets, use Filters to find Sets without Main photos or with a specific image category.');
   });
-  root.naiSearchTerms=(q,lib)=>{
+  root.naiSearchTerms=(q,lib,within=null,plain=null)=>{
     const dates=root.naiDateSearch?.(q);
     const tests=dates?[dates.match]:[];
     const rest=(dates?dates.rest:q).toLowerCase().replace(/(?:^|\s)(main|favorite|replacement|excluded|old|category|set|width|height):("[^"]+"|\S+)/g,(term,key,raw)=>{
@@ -98,12 +98,24 @@
       }
       return ' ';
     }).trim();
-    if(!tests.length)return null;
+    const outfits=rest&&root.naiOutfitSearch?.(lib,rest);
+    if(!tests.length&&!outfits)return null;
     if(rest){
-      const ids=matchingSets(lib,rest);
-      tests.push(m=>ids.has(m.id)||(m.original_name||'').toLowerCase().includes(rest));
+      const ids=tests.length?matchingSets(lib,rest):null;
+      const links=new Map();
+      if(outfits)for(const group of lib.sets||[]){
+        if(!outfits.has(group.id)||(within&&group.id!==within))continue;
+        for(const mid of group.media_ids||[])links.set(mid,group.character_id);
+      }
+      const literal=ids?m=>ids.has(m.id)||(m.original_name||'').toLowerCase().includes(rest)
+        :plain||normalText(lib,rest);
+      tests.push(m=>literal(m)||links.get(m.id)===m.character_id);
     }
     return m=>tests.every(test=>test(m));
+  };
+  function normalText(lib,text){
+    const members=new Set((lib.sets||[]).filter(g=>(g.kind||'set')==='set'&&(g.name||'').toLowerCase().includes(text)).flatMap(g=>g.media_ids||[]));
+    return m=>(m.original_name||'').toLowerCase().includes(text)||members.has(m.id);
   };
   function matchingSets(lib,text){
     return new Set((lib.sets||[]).filter(s=>[s.name,...(s.aliases||[])].some(name=>name?.toLowerCase().includes(text))).flatMap(s=>s.media_ids));

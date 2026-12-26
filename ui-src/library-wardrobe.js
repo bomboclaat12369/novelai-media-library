@@ -605,6 +605,30 @@ function wardrobe(doc,api) {
     if(!response.ok)throw Error(data.error||'Cannot access Wardrobe.');
     return data;
   }
+  // One local request per Library revision. The query stays in this window.
+  let index;
+  const normalize=text=>text.toLowerCase().replace(/\bgrey\b/g,'gray');
+  root.naiOutfitSearch=(lib,text)=>{
+    if(!lib?.revision||!text)return null;
+    if(index?.revision!==lib.revision){
+      const current=index={revision:lib.revision};
+      request('search').then(data=>{
+        if(index!==current)return;
+        if(data.revision!==current.revision){index=null;return;}
+        current.rows=data.items.map(({sid,owner,words})=>({sid,owner,text:normalize(words.join(' '))}));
+        if(root.getElementById('search').value.trim())
+          root.naiReapplyCombinedFilters();
+      }).catch(()=>{if(index===current)index=null;}); // Leave ordinary search available and retry on the next query.
+    }
+    if(!index.rows)return null;
+    const words=normalize(text).trim().split(/\s+/);
+    const matches=new Set();
+    for(const {sid,owner,text:hay} of index.rows){
+      const group=root.naiFindSet(sid,lib);
+      if(group?.character_id===owner&&words.every(w=>hay.includes(w)))matches.add(sid);
+    }
+    return matches.size?matches:null;
+  };
   root.naiOpenWardrobe=(sid=null)=>{
     const lib=root.naiGetLibrary();
     if(session||!lib)return;

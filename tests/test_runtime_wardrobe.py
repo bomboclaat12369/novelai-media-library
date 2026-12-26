@@ -42,6 +42,38 @@ class OutfitReviewTests(unittest.TestCase):
         self.store.wardrobe_preview(request)
         return request
 
+    def test_search_only_indexes_current_saved_outfit_terms(self):
+        store = self.store
+        body = self.request()
+        self.assertEqual(store.wardrobe_search()['items'], [])
+        store.decide_outfit(dict(body, standard='Velvet ribbon.'))
+        index = store.wardrobe_search()
+        item, = index['items']
+        self.assertEqual(index['revision'], store.revision)
+        self.assertEqual((item['owner'], item['sid']), (self.owner, self.group['id']))
+        self.assertTrue({'black', 'dress', 'velvet'}.issubset(item['words']))
+        store.undo_last(store.undo_history()['entries'][0]['id'])
+        self.assertEqual(store.wardrobe_search()['items'], [])
+
+        saved = store.wardrobe(dict(owner=self.owner, sid=self.group['id'], title='Event',
+            colors=['Green'], kind='Coat', detail='Collar', quick='Wool', notes='PrivateMarker'))['item']
+        store.wardrobe(dict(saved, kind='Jacket', colors=['Blue']))
+        snapshot = store.db_path.read_bytes()
+        record = store.data['_wardrobe'][saved['id']]
+        record['tags'] = ['Rainwear']
+        index = store.wardrobe_search()
+        self.assertEqual(index['items'][0]['words'], ['blue','collar','event','jacket','rainwear','wool'])
+        self.assertEqual(store.db_path.read_bytes(), snapshot)
+        self.assertNotIn('_wardrobe', store.public_library())
+        record['owner'] = 'different'
+        self.assertEqual(store.wardrobe_search()['items'], [])
+        record['owner'] = self.owner
+        record['sid'] = 'removed'
+        self.assertEqual(store.wardrobe_search()['items'], [])
+        record['sid'] = self.other['id']
+        next(s for s in store.data['sets'] if s['id']==self.other['id'])['in_purgatory'] = True
+        self.assertEqual(store.wardrobe_search()['items'], [])
+
     def test_holds_and_skip_never_write_or_read_alternate(self):
         report = self.report()
         original = self.store.db_path.read_bytes()

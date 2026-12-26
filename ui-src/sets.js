@@ -457,12 +457,13 @@
       items=items.filter(item=>picks(set)[item.id]);
     if(set?.id===RECENT_SET_ID){
       const type=latestImport?.type ?? recentType, outside=latestImport?.outside ?? recentOnlyOutsideMain;
-      const advanced=q&&root.naiSearchTerms?.(q,library);
       const names=new Map();for(const group of setsForCurrentCharacter())for(const id of group.media_ids||[])names.set(id,(names.get(id)||'')+' '+searchText(group));
-      items=items.filter(m=>(type==='all' || (m.media_type||'image')===type) && (!outside || !isInMain(m)) && (!q || (advanced?advanced(m):String(searchScope==='sets' ? names.get(m.id)||'' : m.original_name||'').toLowerCase().includes(q))));
+      const plain=m=>String(searchScope==='sets' ? names.get(m.id)||'' : m.original_name||'').toLowerCase().includes(q);
+      const match=q&&root.naiSearchTerms?.(q,library,null,plain)||plain;
+      items=items.filter(m=>(type==='all'||(m.media_type||'image')===type)&&(!outside||!isInMain(m))&&(!q||match(m)));
     }else if(q){
-      const advanced=root.naiSearchTerms?.(q,library);
-      items=items.filter(m=>advanced?advanced(m):String(m.original_name || '').toLowerCase().includes(q));
+      const plain=m=>String(m.original_name||'').toLowerCase().includes(q);
+      items=items.filter(root.naiSearchTerms?.(q,library,set.id,plain)||plain);
     }
     items = root.naiApplyCombinedFilters?.(items,library) || items;
     const dateMode=usesAliceSetSort(set)?aliceSetSort:root.naiImageDateMode?.();
@@ -879,7 +880,7 @@
         const updated=await gmRequest({method:'POST',path:`/api/sets/${encodeURIComponent(set.id)}`,headers:{'Content-Type':'application/json'},data:JSON.stringify({favorite:!set.favorite})});
         if(typeof updated.favorite!=='boolean')throw Error('Restart the companion to enable Favorite Sets.');
         await refreshLibrary();
-        if(openSetId)renderOpenSet();else if(setsView)renderSetsView();
+        root.naiRenderNormalGrid(library);
       }catch(error){alert(error.message || String(error));}finally{button.disabled=false;}
     };return button;
   }
@@ -1356,6 +1357,8 @@
   function visibleCollections(stats=new Map()) {
     const q=String(searchInput.value || '').trim().toLowerCase();
     const dates=root.naiDateSearch?.(q);
+    const text=dates?dates.rest:q;
+    const outfits=text&&root.naiOutfitSearch?.(library,text);
     let sets=setsForCurrentCharacter(true).filter(s=>{
       if(!!s.in_purgatory!==setPurgatory)return false;
       if(favoriteSetsOnly && !s.favorite)return false;
@@ -1376,8 +1379,8 @@
         return m && !m.in_review && m.media_type!=='video' && m.categories?.includes(imageCategory);
       }))return false;
       if(videoPresence==='yes' && !count.videos || videoPresence==='no' && count.videos)return false;
-      if(dates)return (!dates.rest||searchText(s).includes(dates.rest))&&s.media_ids.some(mid=>dates.match(mediaById(mid)));
-      return !q || searchText(s).includes(q);
+      if(text&&!searchText(s).includes(text)&&!outfits?.has(s.id))return false;
+      return !dates||s.media_ids.some(mid=>dates.match(mediaById(mid)));
     });
     const name=(a,b)=>String(a.name||'').localeCompare(String(b.name||''),undefined,{numeric:true,sensitivity:'base'});
     if(collectionSort==='images-desc')sets.sort((a,b)=>stats.get(b.id).images-stats.get(a.id).images || name(a,b));

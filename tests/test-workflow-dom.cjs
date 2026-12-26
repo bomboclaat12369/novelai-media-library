@@ -180,6 +180,38 @@ for (const [person,ownerId] of [['Alice','744a53a2ad5b4aa59696ea97e7c645f4'],['M
   });
 }
 
+test('Saved outfit words match one current Set and compose with existing media filters',async()=>{
+ const f=await fixture({media:[image]});
+ try{
+  const {root,w}=f,lib=root.naiGetLibrary();
+  lib.sets=[{id:'one',name:'Night',character_id:'character',media_ids:['photo']},
+            {id:'two',name:'Day',character_id:'character',media_ids:['photo']}];
+  lib.revision='r1';
+  let calls=0;
+  w.fetch=async(path,{headers})=>{
+   calls++;
+   assert.equal(path,'/api/wardrobe/search');
+   assert.equal(headers['X-Library-Wardrobe'],'1');
+   return {ok:true,json:async()=>({revision:'r1',items:[
+    {sid:'one',owner:'character',words:['black','dress']},
+    {sid:'two',owner:'character',words:['linen','jacket']},
+    {sid:'one',owner:'other',words:['secret']},
+    {sid:'deleted',owner:'character',words:['removed']}
+   ]})};
+  };
+  assert.equal(root.naiSearchTerms('black dress',lib),null);
+  await delay(10);
+  assert.ok(root.naiSearchTerms('dress black',lib)(image));
+  assert.ok(!root.naiSearchTerms('black dress favorite:yes',lib)(image));
+  assert.ok(!root.naiSearchTerms('black dress',lib,'two',()=>false)(image));
+  assert.ok(!root.naiSearchTerms('black dress',lib)({...image,character_id:'other'}));
+  for(const word of ['black jacket','secret','removed'])assert.equal(root.naiSearchTerms(word,lib),null);
+  lib.sets[0].media_ids=[];
+  assert.ok(!root.naiSearchTerms('black dress',lib)(image));
+  assert.equal(calls,1);
+ }finally{f.dom.window.close()}
+});
+
 test('Library advanced terms preserve plain search and limit selections to eligible photos',async()=>{
  const f=await fixture({media:[image,{...image,id:'second',categories:['dress'],in_all:false,width:2400}]});
  try{
