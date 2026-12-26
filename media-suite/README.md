@@ -4,7 +4,7 @@ Open Media Library, Battles, Workbench and After Hours in one regular Microsoft 
 
 ## Install
 
-For first-time setup, run **Install-Media-Suite.cmd** from the [Windows suite release](https://github.com/bomboclaat12369/novelai-media-library/releases/tag/media-suite-v1.9.6). Your Desktop and Start shortcuts use the frontmost Edge browser window and its profile. If that window already has a suite tab, the shortcut selects it. When all Edge windows are closed, the shortcut starts Edge normally. To install from the ZIP, extract it and double-click **Install Media Suite.cmd**.
+For first-time setup, run **Install-Media-Suite.cmd** from the [Windows suite release](https://github.com/bomboclaat12369/novelai-media-library/releases/tag/media-suite-v1.9.7). Your Desktop and Start shortcuts use the frontmost Edge browser window and its profile. If that window already has a suite tab, the shortcut selects it. When all Edge windows are closed, the shortcut starts Edge normally. To install from the ZIP, extract it and double-click **Install Media Suite.cmd**.
 
 From version 1.4.0, choose **Mode → Updates… → Update Media Suite**. One press checks the Windows launcher, Media Library and Battles, Workbench, and After Hours and applies available verified releases. Each open tab keeps its Edge window, profile, address and selected mode. The updater refreshes a changed app when needed. Open reviews and active operations can defer an update. The dialog shows each program’s result and tells you when to retry.
 
@@ -28,12 +28,18 @@ Running services are recognized on their normal loopback addresses. For a cold s
 | --- | --- |
 | Media folder | Your existing folder containing library.json. |
 | Media Library program | Your installed folder containing companion.pyw, run.bat and its .venv. |
-| Workbench program | Your installed duplicate-review folder with app.py and its .venv. Its parent is also accepted. |
+| Workbench program | Your trusted local `duplicate-review` folder containing `app.py`, `organizer.py` and `.venv\Scripts\python.exe`. Its parent is also accepted. |
 | After Hours program | The game folder containing Launch.ps1. Its project or After-Hours-Codex parent is also accepted. |
 
 The companion starts in the background for Library, Battles and Workbench. Workbench launches with its installed updater and normal review database. After Hours launches through its own Launch.ps1 and reads its configured library and save. Closing the Edge tab leaves the local services available for ongoing jobs and the next launch. Quit in Workbench and Restart game retain their usual behavior.
 
 The launcher reads your existing suite locations from %LOCALAPPDATA%\NovelAI Media Suite. Edge stores browser-only preferences in the selected profile, so a new profile can require selecting a character again. The original programs manage media, queue data, rankings and game saves. Each program has its own loopback browser origin. The launcher streams media and uploads to the selected local services.
+
+### Workbench recovery in 1.9.7
+
+If Workbench cannot find its installation, **Choose Workbench folder…** opens Locations directly at the Workbench field. Select the trusted installation and click **Save locations** to reconnect. If you restore the original installation in place, click **Retry** instead. A running Workbench can still reconnect while the folder is missing.
+
+Cached updates in AppData still need the original installation’s Python environment. Restore the complete installation from a trusted copy. If only the environment is missing, run **Start Duplicate Review.bat** once from that installation. Initial dependency setup may require internet access. The suite does not run that setup for you.
 
 ## Development
 

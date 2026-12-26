@@ -30,6 +30,68 @@ internal static class Checks
         }
     }
 
+    private static async Task WorkbenchRecovery(string root)
+    {
+        var state=Path.Combine(root,"Workbench state");
+        var parent=Path.Combine(root,"Restored");
+        var folder=Path.Combine(parent,"duplicate-review");
+        var settings=new Preferences {WorkbenchFolder=folder};
+        var version=Path.Combine(state,"updates","versions","2.0.9");
+        var active=Path.Combine(version,"duplicate-review","app.py");
+        Directory.CreateDirectory(Path.GetDirectoryName(active));
+        File.WriteAllText(active,"");
+        var marker=JsonSerializer.Serialize(new {version="2.0.9"});
+        File.WriteAllText(Path.Combine(state,"updates","active.json"),marker);
+        File.WriteAllText(Path.Combine(version,"ready.json"),marker);
+        var mock=new Mock();
+        var starts=new List<System.Diagnostics.ProcessStartInfo>();
+        var api=new Services(settings,state,mock,info=>{
+            starts.Add(info);
+            mock.Workbench=true;
+            File.WriteAllText(Path.Combine(state,"running-url.txt"),"http://127.0.0.1:49493/organizer");
+        },TimeSpan.FromSeconds(2));
+        async Task Missing()
+        {
+            try { await api.Workbench(CancellationToken.None); throw new Exception("Started an incomplete installation"); }
+            catch (WorkbenchLocationException error)
+            {
+                Check(starts.Count==0 && error.Message.Contains(folder) && error.Message.Contains("Start Duplicate Review.bat"),
+                    "Incomplete Workbench needs manual repair even with a staged app");
+            }
+        }
+        await Missing();
+        Directory.CreateDirectory(folder);
+        File.WriteAllText(Path.Combine(folder,"app.py"),"");
+        Check(Installations.WorkbenchSelection(parent)==null && Installations.WorkbenchSelection(version)==null,
+            "Do not select incomplete or update-only folders");
+        File.WriteAllText(Path.Combine(folder,"organizer.py"),"");
+        await Missing();
+        Directory.CreateDirectory(Path.GetDirectoryName(Installations.Python(folder)));
+        File.WriteAllText(Installations.Python(folder),"");
+        Check(Installations.WorkbenchSelection(parent)==folder && Installations.WorkbenchSelection(folder)==folder,
+            "Accept an explicit installation or its parent");
+        Check(Installations.WorkbenchSelection("duplicate-review")==null,
+            "Never resolve a relative repair selection against the launcher's working directory");
+        await api.Workbench(CancellationToken.None);
+        Check(starts.Count==1 && starts[0].FileName==Installations.Python(folder) && starts[0].Arguments.Contains(active),
+            "Retry uses the restored interpreter and the active app");
+        settings.WorkbenchFolder=null;
+        Check((await api.Workbench(CancellationToken.None)).Port==49493 && starts.Count==1,
+            "A running Workbench remains available without the base");
+        settings.WorkbenchFolder=folder;
+        mock.Workbench=false;
+        var refused=new Services(settings,state,mock,_=>throw new IOException("Test launch refused"));
+        try { await refused.Workbench(CancellationToken.None); throw new Exception("Expected launch error"); }
+        catch (IOException error) { Check(error.Message=="Test launch refused","Do not mislabel other launch failures"); }
+        Directory.CreateDirectory(Path.GetDirectoryName(Installations.Python(parent)));
+        File.WriteAllText(Installations.Python(parent),"");
+        File.WriteAllText(Path.Combine(parent,"app.py"),"");
+        Check(!Installations.Workbench(parent),"An installation without organizer.py is incomplete");
+        File.WriteAllText(Path.Combine(parent,"organizer.py"),"");
+        Check(Installations.WorkbenchSelection(parent)==null && Installations.WorkbenchSelection(folder)==folder,
+            "Do not guess between a parent and child that both contain programs");
+    }
+
     private static async Task Main()
     {
         var root=Path.Combine(Path.GetTempPath(),"Suite checks "+Guid.NewGuid().ToString("N"));
@@ -80,6 +142,7 @@ internal static class Checks
             refused=false;try{await api.Library(ct);}catch(InvalidOperationException){refused=true;}
             Check(refused && !Directory.Exists(settings.LibraryFolder),"Foreign service cannot create/reset a library");
             await ApplicationUpdateChecks.Verify(root,settings);
+            await WorkbenchRecovery(root);
             Console.WriteLine(count+" service and settings checks passed.");
         }
         finally { Directory.Delete(root,true); }

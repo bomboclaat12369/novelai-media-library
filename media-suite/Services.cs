@@ -12,6 +12,16 @@ namespace NovelAI.MediaSuite
 {
     internal enum Section { Library, Battles, Workbench, AfterHours }
 
+    internal sealed class WorkbenchLocationException : InvalidOperationException
+    {
+        internal WorkbenchLocationException(string folder) : base(
+            (string.IsNullOrWhiteSpace(folder) ? "No Workbench folder is selected."
+                : $"Workbench can’t find a complete installation in “{folder}”.") +
+            @" Choose a trusted folder containing app.py, organizer.py and .venv\Scripts\python.exe, or restore it and retry. " +
+            "If only the Python environment is missing, run Start Duplicate Review.bat once in that trusted installation.")
+        { }
+    }
+
     [DataContract]
     internal sealed class Health
     {
@@ -157,8 +167,8 @@ namespace NovelAI.MediaSuite
 
         private void LaunchWorkbench()
         {
-            if (!Installations.Workbench(settings.WorkbenchFolder))
-                throw new InvalidOperationException("In Locations, choose the installed Workbench folder containing app.py and its .venv.");
+            var folder = settings.WorkbenchFolder;
+            if (!Installations.Workbench(folder)) throw new WorkbenchLocationException(folder);
             // During a native restart the next process can hold the state lock
             // before posting its port. A second launcher would open a browser.
             var lockPath = Path.Combine(workbenchState,"app.lock");
@@ -172,8 +182,8 @@ namespace NovelAI.MediaSuite
                 }
                 catch (IOException) { return; }
             }
-            string program = ActiveWorkbench() ?? Path.Combine(settings.WorkbenchFolder,"app.py");
-            Start(Installations.Python(settings.WorkbenchFolder),Path.GetDirectoryName(program),program,"--no-browser");
+            string program = ActiveWorkbench() ?? Path.Combine(folder,"app.py");
+            Start(Installations.Python(folder),Path.GetDirectoryName(program),program,"--no-browser");
         }
 
         private string ActiveWorkbench()

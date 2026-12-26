@@ -75,6 +75,13 @@ namespace NovelAI.MediaSuite
         internal static bool Library(string root) => Has(root, "library.json");
         internal static bool Companion(string root) => Has(root, "companion.pyw") && File.Exists(Python(root));
         internal static bool Workbench(string root) => Has(root, "app.py") && Has(root, "organizer.py") && File.Exists(Python(root));
+        internal static string WorkbenchSelection(string root)
+        {
+            // Resolve only the explicit selection or its standard child. Never search for a replacement.
+            if (string.IsNullOrWhiteSpace(root) || !Path.IsPathFullyQualified(root) ||
+                (OperatingSystem.IsWindows() && root[1] != ':')) return null;
+            return ChooseUnique(new[] { root, Path.Combine(root,"duplicate-review") }, Workbench);
+        }
         internal static bool Game(string root) => Has(root, "Launch.ps1") && Has(root, "server.py") &&
             File.Exists(Path.Combine(root, "..", "runtime-src", "companion-runtime.pyw"));
 

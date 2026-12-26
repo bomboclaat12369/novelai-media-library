@@ -91,6 +91,10 @@ internal sealed class ApplicationUpdates
             string result = await action(timeout.Token).ConfigureAwait(false);
             if (result != null) lock (sync) messages[app] = result;
         }
+        catch (WorkbenchLocationException) when (app == Bench)
+        {
+            lock (sync) messages[app] = "Open Workbench to choose or restore its installation folder.";
+        }
         catch (Exception e)
         {
             Trace.TraceWarning("{0} update deferred: {1}", app, e.GetBaseException().Message);

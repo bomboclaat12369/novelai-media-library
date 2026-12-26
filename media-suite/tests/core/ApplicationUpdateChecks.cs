@@ -115,6 +115,11 @@ internal sealed class ApplicationUpdateChecks : HttpMessageHandler
             throw new Exception("The updater retried an already applied release.");
         if (mock.installs!=1 || calls.Count(c=>c=="Stage")!=1 || !Report().Contains("Up to date"))
             throw new Exception("An unchanged release was downloaded again.");
+        File.WriteAllText(Path.Combine(root,"running-url.txt"),"");
+        settings.WorkbenchFolder=Path.Combine(root,"Missing Workbench");
+        await apps.Check();
+        if (!Report().Contains("Open Workbench to choose or restore") || mock.installs!=1)
+            throw new Exception("Missing Workbench installation was reported as a transient update error.");
         Console.WriteLine("Unified update checks passed for independent releases, open tabs, busy jobs, corrupt downloads and offline game launch.");
     }
 }

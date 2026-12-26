@@ -132,9 +132,39 @@ def verify(page, address, root):
     page.set_viewport_size(desktop)
     full_viewport(library_frame)
 
+    # A stale installation must leave a route to repair even when Workbench cannot start.
+    toggle.click()
+    with page.expect_response(address + "api/open/Workbench") as failed:
+        picker.get_by_role("button", name="Workbench", exact=True).click()
+    assert failed.value.status == 400 and failed.value.json()["code"] == "workbench_location"
+    feedback = page.locator("#panel-Workbench .feedback")
+    expect(feedback).to_contain_text("Missing Workbench")
+    expect(feedback).to_contain_text("Start Duplicate Review.bat")
+    expect(feedback.get_by_role("button", name="Retry")).to_be_visible()
+    choose = feedback.get_by_role("button", name="Choose Workbench folder…")
+    choose.click()
+    locations = page.get_by_role("dialog", name="Suite locations")
+    field = locations.locator("#workbenchFolder")
+    expect(field).to_be_focused()
+    expect(field).to_have_value(str(root / "Missing Workbench"))
+    field.fill(str(root / "Workbench data"))
+    locations.get_by_role("button", name="Save locations").click()
+    expect(locations.get_by_role("alert")).to_contain_text("organizer.py")
+    locations.get_by_role("button", name="Cancel").click()
+    choose.click()
+    expect(field).to_have_value(str(root / "Missing Workbench"))
+    field.fill(str(root / "Workbench program"))
+    with page.expect_response(address + "api/open/Workbench") as reopened:
+        locations.get_by_role("button", name="Save locations").click()
+    assert reopened.value.ok
+    expect(page.locator("#panel-Workbench iframe")).to_be_visible(timeout=120_000)
+    expect(choose).to_be_hidden()
+    until(page, "async () => !(await request('updates')).checking")
+    page.evaluate("() => request('updates/check')")
+    section("Library", "Media Library")
+
     toggle.click()
     picker.get_by_role("button", name="Locations…").click()
-    locations = page.get_by_role("dialog", name="Suite locations")
     locations.wait_for(state="visible")
     actual_library = Path(locations.locator("#libraryFolder").input_value())
     assert actual_library == root / "Media data", f"Unexpected library in Locations: {actual_library}"

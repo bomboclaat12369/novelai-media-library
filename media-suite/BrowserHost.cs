@@ -244,12 +244,18 @@ internal sealed partial class BrowserHost : IDisposable
                     if (input == null || !input.TryGetValue(key, out var raw)) throw new ArgumentException("A location is missing from the form.");
                     var value = Environment.ExpandEnvironmentVariables((raw ?? "").Trim().Trim('"'));
                     if (value.Length == 0) return null;
+                    if (key == "workbenchFolder")
+                    {
+                        if (StringComparer.OrdinalIgnoreCase.Equals(value, settings.WorkbenchFolder) && test(value)) return value;
+                        return Installations.WorkbenchSelection(value) ?? throw new IOException(
+                            @"Choose one trusted local Workbench folder containing app.py, organizer.py and .venv\Scripts\python.exe, or its parent.");
+                    }
                     if (key == "libraryFolder") value = Installations.LibraryDirectory(value);
                     return Installations.InFolder(value, test, relatives) ?? throw new IOException("Could not find the selected installation or library in " + value);
                 }
                 var library = Resolve("libraryFolder", Installations.Library, "");
                 var companion = Resolve("companionFolder", Installations.Companion, "");
-                var workbench = Resolve("workbenchFolder", Installations.Workbench, "", "duplicate-review");
+                var workbench = Resolve("workbenchFolder", Installations.Workbench);
                 var game = Resolve("gameFolder", Installations.Game, "", "game", Path.Combine("project","game"));
                 var changed = new List<Section>();
                 lock (preferencesLock)
@@ -274,6 +280,11 @@ internal sealed partial class BrowserHost : IDisposable
                 await res.WriteAsJsonAsync(new {path = await ChooseFolder(initial)}); return;
             }
             res.StatusCode = 404;
+        }
+        catch (WorkbenchLocationException e)
+        {
+            res.StatusCode = 400;
+            await res.WriteAsJsonAsync(new {error = e.Message, code = "workbench_location"});
         }
         catch (Exception e) when (e is not OperationCanceledException)
         {

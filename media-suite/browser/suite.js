@@ -31,7 +31,9 @@ async function request(path, data) {
   if (response.status === 403) await session();
   if (!response.ok) {
     const message = await response.json().catch(() => ({}));
-    throw Error(message.error || 'The program could not connect. Check Locations and retry.');
+    const error = Error(message.error || 'The program could not connect. Check Locations and retry.');
+    error.code = message.code;
+    throw error;
   }
   if (response.status !== 204) return response.json();
 }
@@ -57,6 +59,7 @@ async function connect(page) {
   if (page.busy) return;
   const attempt = Symbol();
   page.busy = attempt; page.loaded = false; page.retry.hidden = true;
+  if (page.repair) page.repair.hidden = true;
   page.feedback.hidden = false; page.progress.hidden = false; page.message.textContent = 'Opening ' + page.button.textContent + '…';
   try {
     const {url} = await request('open/' + page.button.id);
@@ -84,6 +87,10 @@ async function connect(page) {
     page.frame?.remove(); page.frame = frame; page.panel.append(frame);
   } catch (error) {
     if (page.busy !== attempt) return;
+    if (page.repair) {
+      if (page.frame) page.frame.hidden = true;
+      page.repair.hidden = error.code !== 'workbench_location';
+    }
     page.progress.hidden = true; page.message.textContent = error.message; page.retry.hidden = false;
   } finally { if (page.busy === attempt) page.busy = false; }
 }
@@ -116,6 +123,12 @@ for (const button of picker.querySelectorAll('nav button')) {
   const page = {button, panel, feedback, message, progress, retry};
   retry.onclick = () => connect(page);
   feedback.append(message, progress, retry); panel.append(feedback);
+  if (button.id === 'Workbench') {
+    page.repair = document.createElement('button');
+    page.repair.textContent = 'Choose Workbench folder…'; page.repair.hidden = true;
+    page.repair.onclick = () => openLocations(true);
+    retry.before(page.repair);
+  }
   document.querySelector('main').append(panel); pages.set(button.id, page);
   button.onclick = () => { select(button.id); picker.close(); };
 }
@@ -139,16 +152,23 @@ picker.onkeydown = event => {
 };
 
 const fields = Array.from(dialog.querySelectorAll('input'));
+const workbenchField = byId('workbenchFolder');
 
-byId('locations').onclick = async () => {
+byId('locations').onclick = () => openLocations(false);
+async function openLocations(repairWorkbench) {
   picker.close();
   byId('settings-error').textContent = '';
+  let current;
   try {
-    const current = await session();
-    for (const field of fields) field.value = current.locations[field.id] || '';
-    dialog.showModal();
-  } catch (error) { dialog.showModal(); byId('settings-error').textContent = error.message; }
-};
+    current = await session();
+  } catch (error) { byId('settings-error').textContent = error.message; }
+  if (tabPreparation || dialog.open) return;
+  for (const field of fields) field.value = current?.locations[field.id] || '';
+  byId('save-locations').disabled = !current;
+  workbenchField.required = repairWorkbench;
+  dialog.showModal();
+  if (repairWorkbench) workbenchField.focus();
+}
 for (const button of dialog.querySelectorAll('[data-for]')) button.onclick = async () => {
   const input = byId(button.dataset.for);
   button.disabled = true;
@@ -160,6 +180,8 @@ byId('cancel').onclick = () => dialog.close();
 dialog.querySelector('form').onsubmit = async event => {
   event.preventDefault();
   try {
+    if (workbenchField.required && !workbenchField.value.replaceAll('"', '').trim())
+      throw Error('Choose the trusted Workbench installation folder.');
     const result = await request('locations', Object.fromEntries(fields.map(field => [field.id, field.value])));
     for (const id of result.changed) {
       const affected = pages.get(id);
