@@ -1211,14 +1211,28 @@ class Organizer:
             if isinstance(value.get(key),str):result[key]=value[key][:500]
         for key in ('unassignedOnly','hideAssigned','highlight','relatedVisible'):
             if isinstance(value.get(key),bool):result[key]=value[key]
-        # A bookmark only. Never restore a temporary server session, proposed
-        # membership, or a pending action from browser preferences.
+        # The bookmark may carry unfinished inputs, never a review token,
+        # pending action, discard list or approved membership.
         match=value.get('match')
         if isinstance(match,dict) and match.get('list') in ('matched','shoots','started','closest','broader','partial','filmstrip','batch','pairs'):
             if all(isinstance(match.get(k),str) and len(match[k])<=500 for k in ('key','stamp')):
                 result['match']={'list':match['list'],'key':match['key'],'stamp':match['stamp'],
                                  'latest':match.get('latest') is True,'finished':match.get('finished') is True,
                                  'shootsDone':match.get('shootsDone') is True,'additionsDone':match.get('additionsDone') is True}
+                drafts=match.get('shootDrafts')
+                if isinstance(drafts,list):
+                    for draft in drafts:
+                        if not isinstance(draft,dict) or not all(
+                                isinstance(draft.get(k),str) and len(draft[k])<=500 for k in ('key','target')):
+                            continue
+                        if not all(isinstance(draft.get(k),list) and len(draft[k])<=15000
+                                   and all(isinstance(i,str) and 0<len(i)<=128 for i in draft[k])
+                                   and len(set(draft[k]))==len(draft[k]) for k in ('group','members','picked')):
+                            continue
+                        clean={k:draft[k] for k in ('key','target','group','members','picked')}
+                        if isinstance(draft.get('name'),str):clean['name']=draft['name'][:250]
+                        if isinstance(draft.get('anchor'),str):clean['anchor']=draft['anchor'][:128]
+                        result['match'].setdefault('shootDrafts',[]).append(clean)
                 for key,maximum in [('visited',10000000000000),('offset',1000000)]:
                     number=match.get(key)
                     if type(number) is int and 0<=number<=maximum:result['match'][key]=number

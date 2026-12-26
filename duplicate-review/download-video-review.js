@@ -7,20 +7,41 @@ function downloadVideoReview(currentJob, finished, legacy=false) {
   const status=el('p','','muted');
   status.setAttribute('role','status');
   const rows=el('div'), controls=el('div',undefined,'row');
+  controls.style.flexWrap='wrap';
   const prev=button('Previous videos',()=>load(offset-24));
   const next=button('Next videos',()=>load(offset+24));
   const save=button('Accept selected as silent',()=>load(offset,'accept'),'primary');
+  const count=el('span',undefined,'muted');
+  count.setAttribute('role','status');
+  const clear=button('Clear all checks',()=>{
+    picked.clear();
+    rows.querySelectorAll('input:checked').forEach(check=>check.checked=false);
+    updateSelection();
+  });
   const scan=button('Scan collection folders',()=>load(0,'scan'));
   scan.hidden=!legacy;
   const close=button('Close',()=>dialog.close());
-  controls.append(scan,prev,next,save,close);
+  controls.append(scan,prev,next,save,close,count,clear);
   dialog.append(el('h2',title),status,controls,rows);
   document.body.append(dialog);
   let job,offset=0,busy=false,timer,retryState;
   const picked=new Map();
+  let pageKeys=[];
+  const selectedHere=()=>pageKeys.filter(key=>picked.has(key)).map(key=>picked.get(key));
+  function updateSelection(){
+    const selected=selectedHere(),other=picked.size-selected.length;
+    save.disabled=!selected.length;
+    save.textContent=(selected.some(x=>x.hasAudio)?'Accept selected videos':'Accept selected as silent')+
+      (other?' on this page':'');
+    clear.hidden=count.hidden=!picked.size;
+    count.textContent=selected.length+' checked here'+(other?' · '+other+' on other pages':'');
+  }
   function render(result) {
     offset=result.offset;
-    picked.clear();
+    pageKeys=result.running?[]:result.items.map(item=>item.key);
+    if(!result.running && offset===0 && result.items.length===result.total){
+      for(const key of picked.keys())if(!pageKeys.includes(key))picked.delete(key);
+    }
     rows.replaceChildren();
     status.textContent=result.total ? (offset+1)+'–'+(offset+result.items.length)+' of '+result.total+' videos' : 'All videos reviewed.';
     if(legacy) {
@@ -33,22 +54,24 @@ function downloadVideoReview(currentJob, finished, legacy=false) {
     }
     prev.disabled=offset===0;
     next.disabled=offset+result.items.length>=result.total;
-    save.disabled=true;
-    save.textContent='Accept selected as silent';
     for (const item of result.items) {
       const row=el('section',undefined,'match');
       row.style.cssText='display:block;margin:8px 0';
       const label=el('label'), check=el('input');
       check.type='checkbox';
       check.disabled=!item.eligible || !!result.running;
+      const entry=legacy?{key:item.key,stamp:item.stamp}:{key:item.key,digest:item.digest};
+      if(!legacy && item.verifiedRetry)Object.assign(entry,{verifiedRetry:true,hasAudio:!!item.hasAudio});
+      const previous=picked.get(item.key);
+      if(previous && !result.running){
+        if(item.eligible && previous.stamp===entry.stamp && previous.digest===entry.digest &&
+           previous.verifiedRetry===entry.verifiedRetry && previous.hasAudio===entry.hasAudio)check.checked=true;
+        else picked.delete(item.key);
+      }
       check.onchange=()=>{
-        if(check.checked) {
-          const entry=legacy?{key:item.key,stamp:item.stamp}:{key:item.key,digest:item.digest};
-          if(!legacy && item.verifiedRetry)Object.assign(entry,{verifiedRetry:true,hasAudio:!!item.hasAudio});
-          picked.set(item.key,entry);
-        } else picked.delete(item.key);
-        save.disabled=!picked.size;
-        save.textContent=Array.from(picked.values()).some(x=>x.hasAudio)?'Accept selected videos':'Accept selected as silent';
+        if(check.checked)picked.set(item.key,entry);
+        else picked.delete(item.key);
+        updateSelection();
       };
       label.append(check,' '+item.name);
       row.append(label,el('p',item.reason,'muted'));
@@ -78,6 +101,7 @@ function downloadVideoReview(currentJob, finished, legacy=false) {
       }
       rows.append(row);
     }
+    updateSelection();
   }
   async function load(start,action='list',item) {
     if(busy)return;
@@ -86,7 +110,7 @@ function downloadVideoReview(currentJob, finished, legacy=false) {
     rows.inert=controls.inert=true;
     try {
       const args={job,offset:start};
-      if(action==='accept')args.selections=Array.from(picked.values());
+      if(action==='accept')args.selections=selectedHere();
       if(action==='retry'){
         args.selection={key:item.key,digest:item.digest,retryToken:item.retryToken};
         status.textContent='Starting one video retry…';
@@ -94,6 +118,7 @@ function downloadVideoReview(currentJob, finished, legacy=false) {
       }
       const result=await api(endpoint+'-'+action,args);
       if(job!==currentJob() || !dialog.open)return;
+      if(action==='accept')for(const selection of args.selections)picked.delete(selection.key);
       if(action==='retry'){retryState=result;dialog.close();}
       else render(result);
     } catch(e) { status.textContent=e.message; }
@@ -104,6 +129,7 @@ function downloadVideoReview(currentJob, finished, legacy=false) {
   return ()=>{
     job=currentJob();
     retryState=undefined;
+    updateSelection();
     prev.disabled=next.disabled=save.disabled=true;
     status.textContent='Checking saved videos…';
     dialog.showModal();

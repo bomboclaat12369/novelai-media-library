@@ -978,6 +978,19 @@ def page(organizer, review, body, state):
                   source_posts=[{'id': key, 'label': organizer.posts[key].get('label') or key}
                                 for key in matching_posts(organizer, row, include_browsed=False)],
                   photos=[photo(i) for i in row['members']], references=[photo(i) for i in refs])
+    if review.breadth == 'shoots' and body.get('restore_draft') is True:
+        # A browser bookmark is not evidence that an extra photo was offered.
+        # Check the new session without expanding its permissions.
+        with organizer.db() as db:
+            live, _, mixed, free = reviewable_photos(organizer, state, db)
+        extras = set(checked) - set(row['members'])
+        visible = {i for post in matching_posts(organizer, row) if post not in mixed
+                   for i in organizer.post_ids(post)} if extras or body.get('draft_anchor') else set()
+        visible.update(review.visual.get(row['key'], {}))
+        allowed = eligible_additions(organizer, state, extras & free, live) if extras else set()
+        answer['draft_excluded'] = sorted(extras - (allowed & (visible | unposted_offers(organizer, row))))
+        anchor = body.get('draft_anchor')
+        answer['draft_anchor_valid'] = not anchor or (anchor in visible and anchor in answer.get('destination_members', ()))
     return answer
 
 

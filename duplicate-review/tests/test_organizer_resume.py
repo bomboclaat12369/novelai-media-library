@@ -45,6 +45,26 @@ class ResumeTests(unittest.TestCase):
   for malformed in (None, 'shoots', dict(place,key='x'*501),dict(place,list='delete'),dict(place,stamp=[])):
    self.assertEqual(Organizer.session_preferences({'match':malformed}),{})
 
+ def test_shoot_inputs_are_inert_and_scoped(self):
+  with tempfile.TemporaryDirectory() as temp:
+   _,_,org,ids=fixture(temp)
+   stamp=['fixture-job',org.scope,0,org.image_revision,23,23,'photoshoot']
+   draft=dict(key='likely:example',target='',name='Unfinished',group=ids[:3],picked=ids[:2],members=[])
+   def save(version,when,drafts):
+    match=dict(list='shoots',key=draft['key'],stamp=json.dumps(version),visited=when,shootDrafts=drafts)
+    org.mutate('session',dict(job='fixture-job',ui=dict(savedAt=when,match=match)))
+   save(stamp,1,[dict(draft,action='approve_likely',discards=ids,hold_for_review=True,session='expired'),
+                 dict(draft,picked='not a list'),dict(draft,group=[{}])])
+   self.assertEqual(org.state()['ui']['match']['shootDrafts'],[draft])
+   for index in range(4):
+    changed=stamp.copy()
+    changed[index]='another' if index<2 else 1
+    save(changed,2+index,[dict(draft,name='Wrong scope or revision')])
+    self.assertEqual(org.state()['ui']['match']['shootDrafts'],[draft])
+   save(stamp,10,[])
+   save(stamp,9,[draft])
+   self.assertNotIn('shootDrafts',org.state()['ui']['match'])
+
  def test_session_survives_restart_and_stale_saves_without_touching_drafts(self):
   with tempfile.TemporaryDirectory() as temp:
    engine,bulk,org,ids=fixture(temp)

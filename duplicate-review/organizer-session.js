@@ -28,8 +28,7 @@ controls=function(){
  $('unassignedOnly').disabled=busy||hideAssigned;
 };
 const sessionKey=()=>data?.scope?'organizer-session:'+data.scope:null;
-// Only remember navigation. A changed inventory, list mode or decision invalidates
-// the old pointer. The request always resolves a fresh queue by content key.
+// The bookmark and unfinished inputs expire together. Always resolve a fresh queue.
 const reviewLists={matched:'matched Sets',shoots:'suggested shoots',started:'additions',closest:'closest matches',
  broader:'post order',partial:'partial Sets',filmstrip:'post filmstrip',batch:'batch review',pairs:'photo pairs'};
 let reviewPlace=null;
@@ -39,8 +38,22 @@ function reviewStamp(){
 function rememberReview(list,key,latest=false,finished=false,offset=0){
  if(!finished&&!key)return;
  const stamp=reviewStamp(),last=reviewPlace?.stamp===stamp?reviewPlace:null;
- reviewPlace={list,key:key||'',latest,finished,stamp,offset,visited:Date.now(),
+ reviewPlace={list,key:key||'',latest,finished,stamp,offset,visited:Math.max(Date.now(),(last?.visited||0)+1),
+  shootDrafts:Array.isArray(last?.shootDrafts)?last.shootDrafts:[],
   shootsDone:list==='shoots'?finished:!!last?.shootsDone,additionsDone:list==='started'?finished:!!last?.additionsDone};
+ scheduleSession();
+}
+function shootDraft(key){
+ if(reviewPlace?.stamp!==reviewStamp()||!Array.isArray(reviewPlace.shootDrafts))return;
+ return reviewPlace.shootDrafts.find(d=>d?.key===key);
+}
+function rememberShootDraft(key,draft){
+ if(reviewPlace?.list!=='shoots'||reviewPlace.key!==key||reviewPlace.stamp!==reviewStamp())return;
+ const previous=shootDraft(key);
+ if(!draft&&!previous)return;
+ const others=reviewPlace.shootDrafts.filter(d=>d&&d.key!==key);
+ reviewPlace={...reviewPlace,visited:Math.max(Date.now(),reviewPlace.visited+1),
+  shootDrafts:draft?[draft,...others]:others};
  scheduleSession();
 }
 function reviewBookmark(){
@@ -125,7 +138,7 @@ function drawCollectionStep(){
  nextStep.dataset.action=step.action;
  nextStep.textContent=step.label+' →';
  nextStep.title=step.action==='first'?'Analyze photos and create draft Sets for your review. Nothing is imported.':
-  step.action==='resume'?'Return to the last review. Only saved decisions carry over.':step.label;
+  step.action==='resume'?'Return to the last review. Unfinished shoot choices still need approval.':step.label;
 }
 const collectionControls=controls;
 controls=function(){collectionControls();drawCollectionStep()};

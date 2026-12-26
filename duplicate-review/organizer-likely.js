@@ -191,8 +191,16 @@ async function openLikelyGroups(breadth='started',at,focusPost,resumeKey){
  const job=data.job, scope=data.scope;
  let closed=false, saving=false, dirty=false, serial=0, queueChanged=true, invalidateSide=()=>{}, sideControls=null;
  let mode=suggestionMode();
- const viewKey=()=>breadth==='started'?breadth+'-'+mode:breadth;
+ const viewKey=()=>breadth==='started'||breadth==='shoots'?breadth+'-'+mode:breadth;
+ function leaveDiscard(){
+  const state=breadth==='shoots'&&page&&choices.get(page.key);
+  if(state?.discards){
+   const {discards,discardRangeStart,...keepers}=state;
+   choices.set(page.key,keepers);
+  }
+ }
  function remember(){
+  leaveDiscard();
   if(page&&!page.unavailablePost)recentLikelyViews.set(viewKey(),{job,scope,revision:pageRevision,session,index,choices});
  }
  function recalled(){
@@ -272,7 +280,8 @@ async function openLikelyGroups(breadth='started',at,focusPost,resumeKey){
   im.loading='lazy';im.decoding='async';im.src=imageURL(photo.id,1000);im.alt=photo.name;
   b.append(im);figure.append(b);return figure;
  }
- async function load(at=0, destination,post,focusGroup,afterSave=false){
+ async function load(at=0, destination,post,focusGroup,afterSave=false,restoring=null){
+  leaveDiscard();
   const request=++serial;
   invalidateSide();sideControls=null;likelyViewerActions=null;
   matchWorkspace.right.replaceChildren();body.inert=true;tier.disabled=modePicker.disabled=true;
@@ -299,9 +308,11 @@ async function openLikelyGroups(breadth='started',at,focusPost,resumeKey){
    timer=setInterval(tick,1000);
   }
   try{
-   const checked=destination===undefined?undefined:choices.get(page?.key)?.selected;
-   const result=await api('likely-groups',{job,session,breadth,filmstrip_post:post,focus_group:focusGroup,suggestion_mode:mode,offset:at,include_queue:queueChanged,...(destination===undefined?{}:{destination,checked_ids:[...(checked||[])]})});
-   if(closed||request!==serial)return;
+   const checked=restoring?.picked??choices.get(page?.key)?.selected;
+   const result=await api('likely-groups',{job,session,breadth,filmstrip_post:post,focus_group:focusGroup,suggestion_mode:mode,offset:at,include_queue:queueChanged,
+    ...(restoring?{restore_draft:true,draft_anchor:restoring.anchor}:{}),
+    ...(destination===undefined?{}:{destination,checked_ids:[...(checked||[])]})});
+   if(closed||request!==serial||job!==data?.job||scope!==data.scope)return;
    session=result.session;index=result.offset;page=result;pageRevision=data.state.revision;queueChanged=false;
    if(page.no_pairs)index=-1;
    if(breadth==='filmstrip'&&post&&page.post!==post&&page.total){
@@ -314,11 +325,38 @@ async function openLikelyGroups(breadth='started',at,focusPost,resumeKey){
    if(page.destination_set?.id&&!data.sets.some(g=>g.id===page.destination_set.id))data.sets.push(page.destination_set);
    const saved=choices.get(page.key);
    if(destination===undefined&&saved&&saved.target!==page.destination){await load(index,saved.target);return}
+   if(restoring&&page.key!==restoring.key){await load(index);return}
+   const draft=breadth==='shoots'&&page.key&&!saved&&shootDraft(page.key);
+   if(draft){
+    const group=new Set(page.photos.map(p=>p.id));
+    const same=(ids,current)=>Array.isArray(ids)&&ids.length===current.size&&new Set(ids).size===ids.length&&ids.every(id=>current.has(id));
+    const valid=same(draft.group,group)&&typeof draft.target==='string'&&(!draft.anchor||typeof draft.anchor==='string')&&
+     Array.isArray(draft.picked)&&draft.picked.length<=15000&&draft.picked.every(id=>typeof id==='string')&&
+     (!draft.target||data.sets.some(s=>s.id===draft.target&&!s.in_purgatory));
+    if(valid&&!restoring&&(draft.target!==page.destination||draft.anchor||draft.picked.some(id=>!group.has(id)))){
+     await load(index,draft.target,undefined,page.key,false,draft);return;
+    }
+    if(valid&&draft.target===page.destination&&same(draft.members,new Set(page.destination_members||[]))&&page.draft_anchor_valid!==false){
+     const blocked=new Set([...(page.draft_excluded||[]),...(page.blocked_checked||[]),...page.photos.filter(p=>p.unavailable_reason).map(p=>p.id)]);
+     const selected=new Set(draft.picked.filter(id=>!blocked.has(id)));
+     choices.set(page.key,{selected,target:draft.target,details:new Map(),destinationAnchor:draft.anchor,
+      name:draft.name,named:typeof draft.name==='string'});
+     const skipped=draft.picked.length-selected.size;
+     if(skipped)toast('Restored draft. Recheck '+skipped+' photos that could no longer be verified.');
+    }else{
+     rememberShootDraft(page.key,null);
+     toast('The group or destination changed. Review the current photos again.');
+     if(restoring){await load(index);return}
+    }
+   }
    render();
   }catch(e){
    if(closed||request!==serial)return;
    status.textContent=e.message;
    body.replaceChildren();footer.replaceChildren(status,button('Refresh groups',()=>task(restart)));
+   if(restoring)footer.append(button('Clear draft',()=>task(async()=>{
+    rememberShootDraft(restoring.key,null);await load(index);
+   })));
    prev.disabled=next.disabled=true;
   }finally{clearInterval(timer);if(!closed&&request===serial){body.inert=false;tier.disabled=modePicker.disabled=false}}
  }
@@ -455,9 +493,34 @@ async function openLikelyGroups(breadth='started',at,focusPost,resumeKey){
    applyPendingSetDetails=values=>{
     state.details.set(target,values);
     if(!target){state.named=true;state.name=values.name;name.value=values.name}
-    showDestination();
+    showDestination();updateDraft();
    };
   }));
+  const draftLabel=el('span',undefined,'muted');
+  const defaultChecks=page.check_individually?[]:eligible.filter(id=>!page.blocked_checked?.includes(id));
+  const clearDraft=button('Clear draft',()=>task(async()=>{
+   rememberShootDraft(page.key,null);choices.delete(page.key);
+   await load(index);
+  }),'small');
+  if(breadth==='shoots'&&!discarding){
+   draftLabel.setAttribute('role','status');
+   clearDraft.title='Reset this group’s name, destination and checks. Saved Sets stay unchanged.';
+   destination.append(draftLabel,clearDraft);
+   name?.addEventListener('input',updateDraft);
+  }
+  function updateDraft(){
+   if(breadth!=='shoots'||discarding||!destination.isConnected||page.key!==groupKey||closed)return;
+   const edited=state.named||state.target!==(page.proposed_target||'')||
+    defaultChecks.length!==state.selected.size||defaultChecks.some(id=>!state.selected.has(id));
+   draftLabel.hidden=clearDraft.hidden=!edited;
+   if(edited){
+    const inGroup=page.photos.filter(p=>state.selected.has(p.id)).length,extra=state.selected.size-inGroup;
+    draftLabel.textContent='Draft · '+inGroup+' of '+page.photos.length+' checked'+(extra?' + '+extra+' more':'');
+    draftLabel.title='Not approved. Resume restores the name, destination and checks.';
+   }
+   rememberShootDraft(groupKey,edited?{key:groupKey,target:state.target,name:state.named?state.name:undefined,
+    anchor:state.destinationAnchor,group:page.photos.map(p=>p.id),members:page.destination_members||[],picked:[...state.selected]}:null);
+  }
   const sizeLabel=el('label','Photo size','likely-size'),size=el('input');
   size.type='range';size.min='150';size.max='420';size.step='10';
   size.value=localStorage.getItem('organizer-likely-photo-size')||'230';
@@ -963,6 +1026,7 @@ async function openLikelyGroups(breadth='started',at,focusPost,resumeKey){
    }
   };
   function updateSelection(){
+   updateDraft();
    updateMemberStrip();
    for(const check of [...comparison.querySelectorAll('input[type=checkbox]'),...matchWorkspace.right.querySelectorAll('.match-photo input[type=checkbox]')])check.checked=!check.disabled&&(discarding?state.discards:state.selected).has(check.value);
    bulkSelect.disabled=!currentPage||!selectableIds?.length;
@@ -996,6 +1060,7 @@ async function openLikelyGroups(breadth='started',at,focusPost,resumeKey){
   }
   function canJoin(fragment){
    const other=choices.get(fragment.join_key||fragment.key);
+   if(shootDraft(fragment.join_key||fragment.key))return false;
    return !discarding&&!state.splitting&&!state.separateFrom&&!state.target&&!state.reference&&
     (!state.showAll||fragment.browse)&&page.key===groupKey&&state.selected.size===page.photos.length&&
     page.photos.every(p=>state.selected.has(p.id))&&
