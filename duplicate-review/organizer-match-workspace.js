@@ -30,8 +30,15 @@ const matchWorkspace = (() => {
   $('autoSets').setAttribute('aria-pressed','false');
   if(priorMode!==suggestionMode())related().catch(e=>toast(e.message));
  }
+ function setBusy(value){
+  // The first-run panel contains only progress and Back/Stop. Review panes stay locked.
+  center.inert=value&&!center.firstElementChild?.classList.contains('match-intake');
+  center.setAttribute('aria-busy',String(center.inert));
+  right.inert=queue.inert=value;
+ }
  function mount(panel,cleanup){
   enter();onLeave?.();onLeave=cleanup;center.replaceChildren(panel);right.replaceChildren();side(false);
+  setBusy(busy);
   queue.replaceChildren();
  }
  const sections=[
@@ -150,7 +157,7 @@ const matchWorkspace = (() => {
   leave();
  },true);
  return {center,menu,queue,tools,right,get active(){return active},enter,leave,mount,navigation,setQueue,side,browse,
-  closeDrawer,onToolsClose(fn){cleanupTools=fn}};
+  closeDrawer,setBusy,onToolsClose(fn){cleanupTools=fn}};
 })();
 
 // Posts and Auto-match share the ordering, controls and paging of related results.

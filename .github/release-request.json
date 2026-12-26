@@ -1,11 +1,9 @@
 {
   "schema": 1,
-  "id": "workbench-receipts-2.9.79",
+  "id": "workbench-stop-2.0.164",
   "components": [
-    "standalone",
-    "runtime",
     "workbench"
   ],
-  "workbench_notes": "Reopening Workbench now recognizes a running download. Check a lost import response against the Library before retrying. Open Filters → Latest import in the updated Library to review the last verified batch for this character.",
+  "workbench_notes": "When starting Auto-match from Downloads, Back and Stop now respond to clicks and the keyboard. Stopping a comparison also tells other tabs using that comparison to stop before saving drafts.",
   "publish": true
 }

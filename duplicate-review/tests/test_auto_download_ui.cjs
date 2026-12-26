@@ -4,6 +4,79 @@ const {createInterface} = require('node:readline');
 const {once} = require('node:events');
 const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES + '/playwright');
 
+// Hold one real request until the test has exercised the controls that should be live.
+async function duringRequest(page, path, start, check) {
+  const url='**/api/organizer/'+path;
+  let release;
+  const gate=new Promise(resolve=>{release=resolve});
+  await page.route(url,async route=>{await gate;await route.continue()},{times:1});
+  try {
+    const [request]=await Promise.all([page.waitForRequest(url),start()]);
+    await check(request);
+  } finally {release()}
+}
+
+async function stopFirstRun(page,matchCleared) {
+  const panel=page.locator('#matchWorkspace > .match-intake');
+  const attempts=[];
+  function observe(request) {
+    const action=new URL(request.url()).pathname.split('/').pop();
+    if(['prepare-matches','cancel-matching','auto_sets'].includes(action))attempts.push(action);
+  }
+  page.on('request',observe);
+  async function reopen() {
+    await page.waitForFunction(()=>!busy&&!data.progress.running);
+    assert.equal(await page.evaluate(()=>data.sets.length),0);
+    assert.equal(await panel.count(),0);
+    assert.equal(await page.locator('[data-match-stop]:visible').count(),0);
+    assert.equal(await page.locator('[data-match-stop]',{hasText:'Stop'}).count(),0);
+    await page.locator('#openDownloads').click();
+    await matchCleared.waitFor();
+  }
+  // Exiting while the real indexer finishes must not continue to matching.
+  await duringRequest(page,'progress',()=>matchCleared.click(),async()=>{
+    await panel.getByRole('button',{name:'Back to Workbench'}).click();
+  });
+  await reopen();
+  assert.deepEqual(attempts,[]);
+  const desktop=page.viewportSize();
+  const stopped=new Set();
+  for(const keyboard of [false,true]){
+    if(keyboard)await page.setViewportSize({width:390,height:844});
+    let prepared,other;
+    await page.route('**/api/organizer/prepare-matches',async route=>{
+      const response=await route.fetch();
+      prepared=await response.json();
+      other=await (await route.fetch()).json(); // A second client watches this same job.
+      await route.fulfill({response,json:{...prepared,running:true}});
+    },{times:1});
+    await duringRequest(page,'match-progress?*',()=>matchCleared.click(),async poll=>{
+      const token=new URL(poll.url()).searchParams.get('token_id');
+      assert.ok(token&&!stopped.has(token));
+      assert.equal(prepared.token,token);
+      assert.equal(other.token,token);
+      const stop=panel.getByRole('button',{name:'Stop',exact:true});
+      assert.ok(await stop.isVisible());
+      assert.ok(await page.evaluate(()=>busy&&!matchWorkspace.center.inert&&matchWorkspace.queue.inert&&matchWorkspace.right.inert));
+      const cancelled=page.waitForResponse('**/api/organizer/cancel-matching');
+      if(keyboard){
+        await stop.focus();
+        assert.ok(await stop.evaluate(b=>document.activeElement===b));
+        await page.keyboard.press('Enter');
+      }else await stop.click();
+      const response=await cancelled;
+      assert.equal(response.request().postDataJSON().match_token,token);
+      assert.equal((await response.json()).phase,'Matching stopped');
+      stopped.add(token);
+    });
+    if(keyboard)await page.setViewportSize(desktop);
+    await reopen();
+    assert.deepEqual(attempts.splice(0),['prepare-matches','cancel-matching']);
+  }
+  page.off('request',observe);
+  return stopped;
+}
+
 (async () => {
   const fixture = spawn(process.env.WORKBENCH_PYTHON || 'python3',
     ['-B','duplicate-review/tests/serve_organizer.py','--download-preview','--auto-download','--auto-repost','--fresh-matching'], {stdio:['pipe','pipe','inherit']});
@@ -52,9 +125,20 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES + '/pl
     const matchCleared=page.getByRole('button',{name:'Auto-match cleared photos',exact:true});
     await matchCleared.waitFor();
     assert.equal(await page.evaluate(()=>data.sets.length),0);
-    await matchCleared.click();
+    const stopped=await stopFirstRun(page,matchCleared);
+    const retry=page.waitForResponse('**/api/organizer/prepare-matches');
+    const commit=page.waitForRequest('**/api/organizer/auto_sets');
+    await duringRequest(page,'match-review',()=>matchCleared.click(),async()=>{
+      const {token}=await (await retry).json();
+      assert.ok(token&&!stopped.has(token));
+      assert.equal((await commit).postDataJSON().match_token,token);
+      assert.ok(await page.evaluate(()=>busy&&matchWorkspace.center.inert&&matchWorkspace.queue.inert&&matchWorkspace.right.inert));
+    });
     await page.locator('#matchedDialog').waitFor();
     await page.waitForFunction(()=>!busy&&data.sets.length&&data.match_analyzed===data.match_stills);
+    assert.ok(await page.evaluate(()=>!matchWorkspace.center.inert&&!matchWorkspace.queue.inert&&!matchWorkspace.right.inert));
+    assert.equal(await page.locator('.match-intake, [data-match-stop]:visible').count(),0);
+    assert.equal(await page.locator('[data-match-stop]',{hasText:'Stop'}).count(),0);
     assert.equal(await page.evaluate(()=>data.sets.some(s=>s.auto_reviewed?.length)),false);
     await page.locator('#postsTab').click();
     await page.locator('#openDownloads').click();
@@ -161,7 +245,7 @@ const {chromium} = require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES + '/pl
     await page.getByRole('button',{name:'Download new',exact:true}).click();
     await page.getByText(/This link is still unsaved/).waitFor();
     await page.getByRole('button',{name:'Retry affected sources'}).waitFor();
-    console.log('Auto-download source persistence, repeat, duplicate gate, numbered Groups, filters and reload passed.');
+    console.log('Auto-download source persistence, repeat, duplicate gate, first-run Back, pointer and keyboard Stop, retry, numbered Groups, filters and reload passed.');
   } finally {
     if(browser) await browser.close();
     fixture.stdin.end('\n');

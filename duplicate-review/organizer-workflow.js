@@ -15,8 +15,7 @@ function workflowControls(){
   if(busy&&!b.disabled){b.disabled=true;b.dataset.matchBusy='1'}
   else if(!busy&&b.dataset.matchBusy){b.disabled=false;delete b.dataset.matchBusy}
  }
- matchWorkspace.center.inert=busy;matchWorkspace.right.inert=busy;matchWorkspace.queue.inert=busy;
- matchWorkspace.center.setAttribute('aria-busy',String(busy));
+ matchWorkspace.setBusy(busy);
  upNextButton.textContent='★ Up next · '+(data.up_next||[]).length;
  laterButton.textContent='Later · '+(data.later_count||0);
  returnButton.classList.toggle('hidden',currentKind!=='post'||data.posts.find(p=>p.id===currentId)?.status!=='deferred');
@@ -377,12 +376,14 @@ async function openAutoSets(start,focusPost,matchCleared=false){
  }
  matchOptions.replaceChildren(holdLabel,status,meter,actions);
  status.textContent=missing?data.match_analyzed+' photos have saved analysis. '+missing+' still need analysis.':'Visual analysis ready. Match photos makes high-confidence assignments. Suggestion mode only changes manual review.';
- async function run(analyze){
+ async function run(analyze,intake){
   const revision=data.state.revision;
   holdNew.disabled=true;stage();matchWorkspace.tools.open=true;
   actions.replaceChildren(close);
+  if(intake)intake.append(status,meter,close);
   try{
    await saveDraft();
+   if(!matchWorkspace.active||closed)return;
    if(analyze){
     const started=await api('index',{job:sourceJob,revision,for_set_matching:true});
     const progress=await followAnalysis(started,()=>matchWorkspace.active&&!closed,p=>{
@@ -399,6 +400,7 @@ async function openAutoSets(start,focusPost,matchCleared=false){
    token=progress.token;
    if(!matchWorkspace.active||closed){await api('cancel-matching',{match_token:token});return}
    close.textContent='Stop';
+   close.title='Stop this comparison in every Workbench tab using it.';
    while(progress.running&&matchWorkspace.active&&!closed){
     stage(progress);status.textContent=progress.phase+(progress.total?' · '+progress.done+' / '+progress.total+' groups':'…');
     await new Promise(resolve=>setTimeout(resolve,600));
@@ -407,7 +409,7 @@ async function openAutoSets(start,focusPost,matchCleared=false){
    }
    if(!matchWorkspace.active||closed)return;
    if(progress.error)throw Error(progress.error);
-   const matchToken=token;token=null;close.textContent='Back to Workbench';
+   const matchToken=token;token=null;close.textContent='Back to Workbench';close.title='';
    stage();status.textContent='Saving draft matches…';
    const result=await api('auto_sets',{job:sourceJob,revision,match_token:matchToken,hold_for_review:holdNew.checked});
    const counts=result.auto_result;
@@ -429,7 +431,7 @@ async function openAutoSets(start,focusPost,matchCleared=false){
    meter.hidden=true;
    if(counts.new_members||counts.added_members)await openMatchReview('latest');
    else await openLikelyGroups('shoots');
-  }catch(error){token=null;close.textContent='Back to Workbench';status.textContent=error.message;actions.replaceChildren(close)}
+  }catch(error){token=null;close.textContent='Back to Workbench';close.title='';status.textContent=error.message;actions.replaceChildren(close)}
   finally{meter.hidden=true}
  }
  if(missing)actions.append(button('Analyze and match',()=>task(()=>run(true)),'primary'));
@@ -443,13 +445,13 @@ async function openAutoSets(start,focusPost,matchCleared=false){
  matchWorkspace.tools.open=firstPass||!data.match_analyzed;workflowControls();
  if(matchCleared&&firstPass&&data.match_stills){
   const panel=el('section',undefined,'match-intake');
-  panel.append(el('h2','Finding draft Sets'),matchOptions);
+  panel.append(el('h2','Finding draft Sets'));
   matchWorkspace.mount(panel);
   matchWorkspace.tools.hidden=true;
-  try{await run(missing>0)}
+  try{await run(missing>0,panel)}
   finally{
    matchWorkspace.tools.hidden=false;
-   matchWorkspace.tools.append(matchOptions);
+   actions.before(status,meter);
    if(panel.isConnected){
     panel.replaceChildren(el('h2','Matching paused'),el('p',status.textContent),
      button('Reopen Auto-match Sets',()=>task(async()=>{matchWorkspace.leave();await refresh();await openAutoSets()})));

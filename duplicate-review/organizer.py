@@ -1878,6 +1878,9 @@ class Organizer:
         prep=self.match_preparation
         if not prep or prep.token!=token:raise ValueError('This matching session has ended.')
         if cancel:prep.cancel.set()
+        # Another tab can stop a completed preparation before its plan is applied.
+        if prep.cancel.is_set():
+            return dict(prep.status,running=False,phase='Matching stopped',error='Matching stopped.')
         return dict(prep.status)
 
     def review_matches(self,body):
