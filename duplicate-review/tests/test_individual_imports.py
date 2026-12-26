@@ -240,10 +240,12 @@ class IndividualHTTPTests(unittest.TestCase):
             with self.assertRaisesRegex(OSError,'local save failed'):org.transfer('apply',body)
         self.assertEqual(len(org.individual_imports()),2)
         reopened=Organizer(self.engine,org.bulk)
+        self.assertTrue(reopened.summary()['pending_receipt'])
         with patch.object(self.engine.library,'request',wraps=self.engine.library.request) as requests:
             result=reopened.transfer('preview',dict(job=job,check_pending=True))['recovered']
             self.assertEqual([c.args[0] for c in requests.call_args_list],['/api/organizer/receipt'])
         self.assertFalse(reopened.individual_imports())
+        self.assertFalse(reopened.summary()['pending_receipt'])
         self.assertEqual(result['rapid_ids'],result['media_ids'])
         self.assertEqual(len(result['media_ids']),2)
         url=self.engine.library.base+'/api/organizer/latest?character_id='+owner

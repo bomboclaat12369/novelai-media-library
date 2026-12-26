@@ -9,6 +9,7 @@ import post_filmstrip
 import post_pairs
 import outfit_evidence
 import download_posts
+from set_matching import independent_photos
 from likely_shoots import PHOTO_REVIEW_RULE, FOCUSED_SCORE, FRAGMENT_SCORE
 from likely_sets import RULE, proposal_key, review_queue
 from likely_shoots import RULE as COMPLETION_RULE, ShootFinder, eligible_additions, eligible_families, without_post
@@ -17,6 +18,7 @@ from organizer_finish_shoot import blocked_hashes, dispositions
 from organizer_splits import pair_key, pending
 
 DISMISSED = 'likely-set-group'
+SEPARATE_GROUPS = 'separate-pending-shoots'
 SHOOT_DECISION = 'Marked Hold or Different shoot for this Set. Reconsider in Finish this shoot.'
 
 
@@ -88,6 +90,7 @@ class Review:
         self.seen_additions = {}
         self.visual = {}
         self.connected = {}
+        self.compared = set()
 
     def current(self, organizer, state):
         return (self.job == organizer.bound and self.scope == organizer.scope
@@ -530,31 +533,128 @@ def comparison_groups(organizer, rows, current, window, existing, available, mix
     return result
 
 
+def linked_groups(organizer, rows, current, window, pool, existing, available, mixed, dismissed,
+                  unassigned_only, *, browsing=None):
+    """Open the rest of a related proposal for individual review, including other posts."""
+    members = current['members']
+    if not 2 <= len(members) <= 32 or not set(members) <= available:
+        return []
+    hits = {i:n for n,(i,score) in enumerate(window.items()) if score >= FOCUSED_SCORE}
+    if browsing is None and len(hits) < 2:
+        return []
+    options = []
+    result = []
+    for number,other in enumerate(rows,1):
+        ids = other['members']
+        if (number in existing or other is current or other.get('target') or other.get('parent_group')
+                or other.get('check_individually') or other.get('outfit_warning') or not 2 <= len(ids) <= 32):
+            continue
+        matched = [i for i in ids if i in hits]
+        if browsing is not None and browsing.isdisjoint(ids):
+            continue
+        if browsing is None and len(matched) < 2:
+            continue
+        if not set(ids) <= pool or not set(ids) <= available:
+            continue
+        combined = members + ids
+        if (not independent_photos(organizer.catalog,combined)
+                or any(mixed.intersection(organizer.catalog[i]['sources']) for i in combined)
+                or proposal_key(organizer.catalog,combined,None) in dismissed
+                or not suggested_shoots.compatible_profiles(current,other,organizer.vector_by_id,extended=True)
+                or suggested_shoots.outfit_warning(combined,organizer.vector_by_id)):
+            continue
+        if browsing is not None:
+            # Show all preserves the original ranks. This is a link back to
+            # the photo's own group, never a recommendation or a bulk action.
+            result.append(dict(number=number,key=other['key'],ids=ids,strong=[],individual=True,browse=True))
+        else:
+            options.append((min(hits[i] for i in matched),number,matched))
+    for _,number,matched in sorted(options)[:2]:
+        other = rows[number-1]
+        reverse, reverse_pool = {}, set()
+        organizer.related(dict(ids=other['members'],focused=True,unassigned_only=unassigned_only),
+                          review=True,group_window=reverse,group_pool=reverse_pool)
+        back = sum(reverse.get(i,0) >= FOCUSED_SCORE for i in members)
+        # Use the same peak as the existing individual comparison. A cluster
+        # of borderline matches can come from unrelated shoots in one room.
+        if (back < 2 or not set(members) <= reverse_pool or
+                max(max(window[i] for i in matched), max(reverse.get(i,0) for i in members)) < .90):
+            continue
+        result.append(dict(number=number,key=other['key'],ids=other['members'],strong=[],
+                           individual=True,linked=matched,reverse_count=back,reverse_total=len(members)))
+    return result
+
+
+def comparison_key(first, second):
+    # Each proposal key already binds the full, ordered-by-hash membership.
+    return '|'.join(sorted((first['key'],second['key'])))
+
+
+def separated_photos(db, scope, review, row):
+    pairs = {r[0] for r in db.execute('SELECT id FROM rejected WHERE scope=? AND context=?',
+                                     (scope,SEPARATE_GROUPS))}
+    if not pairs:
+        return set()
+    return {i for other in review.rows if comparison_key(row,other) in pairs for i in other['members']}
+
+
+def separate_groups(organizer, body, state, db):
+    review, row, groups, mixed, free = current_offer(organizer,body,state,db)
+    _, other, _, _, _ = current_offer(organizer,dict(body,key=body.get('other_key')),state,db)
+    key = comparison_key(row,other)
+    ids = row['members'] + other['members']
+    if (review.breadth!='shoots' or row is other or key not in review.compared
+            or body.get('target') or len(set(ids))!=len(ids)
+            or any(mixed.intersection(organizer.catalog[i]['sources']) for i in ids)
+            or not set(ids) <= eligible_additions(organizer,state,set(ids)&free,groups)
+            or any(r.get('parent_group') or r.get('target') or r.get('check_individually')
+                   or r['key']!=proposal_key(organizer.catalog,r['members'],None) for r in (row,other))):
+        raise ValueError('These groups changed. Refresh suggestions before separating them.')
+    if not db.execute('INSERT OR IGNORE INTO rejected VALUES (?,?,?)',(organizer.scope,SEPARATE_GROUPS,key)).rowcount:
+        raise ValueError('These groups are already marked separate.')
+    state['undo'] = dict(action='reject',context=SEPARATE_GROUPS,ids=[key],likely_review=key)
+    tracking.journal().event(db,'decision.separate_pending_groups',organizer.scope,dict(
+        key=key,groups={r['key']:r['members'] for r in (row,other)},
+        source_hashes={i:organizer.catalog[i]['sha'] for i in ids}))
+    return review
+
+
 def related_page(organizer, review, body, state):
     """Use the Posts ranker, keeping manual picks scoped to this review offer."""
     row = next((r for r in review.rows if r['key'] == body.get('key')), None)
     if not row:
         raise ValueError('Choose a pending group.')
-    # Show all changes the page, not the outfit evidence. Only the focused
-    # first page may offer shortcuts for joining or comparing whole groups.
-    check_groups = (review.breadth=='shoots' and not body.get('target') and not body.get('suggestion_reference')
-                    and body.get('suggestion_mode') != 'outfit' and not row.get('check_individually')
-                    and not row.get('parent_group') and not row.get('target'))
+    # Only the focused first page can recommend groups. On wider searches
+    # the user can inspect a visible photo's group in its original context.
+    original = set(row['members']) == set(organizer.valid_ids(body.get('ids',[])))
+    inspect = (original and review.breadth=='shoots' and not body.get('target')
+               and not body.get('suggestion_reference') and not row.get('check_individually')
+               and not row.get('parent_group') and not row.get('target'))
+    check_groups = inspect and body.get('suggestion_mode') != 'outfit'
     compare = check_groups and body.get('focused') and not body.get('offset')
-    window = {}
+    browse = inspect and (not check_groups or not body.get('focused'))
+    window, pool = {}, set()
     with organizer.db() as db:
         groups, _, mixed, free = reviewable_photos(organizer, state, db)
         destination = destination_group(organizer, groups, body.get('target'))
+        skipped = separated_photos(db,organizer.scope,review,row) if inspect else set()
         result = organizer.related(body,review=True,group_window=window if compare else None,
-                                   shoots=review.breadth=='shoots')
-        if check_groups and set(row['members']) != set(body.get('ids',())):
-            check_groups = False
-            window.clear()
+                                   shoots=review.breadth=='shoots',group_pool=pool if browse or compare else None,
+                                   skip_focused=skipped)
+        if skipped:
+            for i in skipped:
+                window.pop(i,None)
+            result['fragment_candidates'] = [i for i in result.get('fragment_candidates',()) if i not in skipped]
         ids = {photo['id'] for photo in result['images']} | window.keys()
+        if window or browse:
+            ids.update(row['members'])
+            for other in review.rows:
+                if len(other['members']) <= 32 and not ids.isdisjoint(other['members']):
+                    ids.update(other['members'])
         available = eligible_additions(organizer, state, ids & free, groups)
         blocked = blocked_for_destination(organizer, db, destination, ids)
         dismissed = {r[0] for r in db.execute('SELECT id FROM rejected WHERE scope=? AND context=?',
-                     (organizer.scope,DISMISSED))} if window or result.get('fragment_candidates') else set()
+                     (organizer.scope,DISMISSED))} if window or browse or result.get('fragment_candidates') else set()
     seen = review.visual.setdefault(row['key'], {})
     connected = review.connected.setdefault(row['key'], set())
     # A pinned visual reference narrows the sidebar, while the post browser
@@ -574,12 +674,17 @@ def related_page(organizer, review, body, state):
     result['shoot_posts'] = sorted(posts.values(), key=lambda p: (-p['shared'], p['label'], p['id']))
     connected.update((p['id'], p['anchor_id']) for p in [*result['posts'], *result['shoot_posts']])
     comparisons = []
+    browsing = []
     checks = set(result.pop('outfit_checks',()))
     conflicts = set()
-    if check_groups and set(row['members']) <= free:
+    if inspect and set(row['members']) <= free:
         visible = {p['id'] for p in result['images']} - checks
-        conflicts = suggested_shoots.group_outfit_checks(row,review.rows,visible,organizer.vector_by_id)
-        checks.update(conflicts)
+        if check_groups:
+            conflicts = suggested_shoots.group_outfit_checks(row,review.rows,visible,organizer.vector_by_id)
+            checks.update(conflicts)
+        if browse:
+            browsing = linked_groups(organizer,review.rows,row,{},pool-checks-skipped,set(),
+                                     available-blocked,mixed,dismissed,False,browsing=visible)
     if window and set(row['members']) <= free:
         if conflicts:
             for i in conflicts:
@@ -589,8 +694,11 @@ def related_page(organizer, review, body, state):
                                                    if i in available and i not in blocked])
         comparisons = comparison_groups(organizer,review.rows,row,window,{f['number'] for f in first},
                                         available-blocked,mixed,dismissed,body.get('unassigned_only') is True)
+        comparisons.extend(linked_groups(organizer,review.rows,row,window,pool-conflicts,
+                           {f['number'] for f in first+comparisons},available-blocked,mixed,dismissed,
+                           body.get('unassigned_only') is True))
     photos = {photo['id']:photo for photo in result['images']}
-    for part in comparisons:
+    for part in comparisons+browsing:
         for i in part['ids']:
             if i not in photos:
                 photos[i] = dict(organizer.image(i),reason='Group comparison',sets=[])
@@ -612,15 +720,22 @@ def related_page(organizer, review, body, state):
             seen[ident].update(check_outfit=True,outfit_check_source='group' if ident in conflicts else 'photo')
         if review.breadth == 'matched':
             seen[ident]['seed_hashes'] = seed_hashes
-    for part in comparisons:
+    for part in comparisons+browsing:
         part['photos'] = [photos[i] for i in part['ids']]
         for i in part['ids']:
+            if part.get('browse'):
+                if i not in visible:
+                    seen[i].update(comparison_group=part['key'],comparison_rule='browse-group-v1')
+                continue
             seen[i].update(comparison_group=part['key'],
-                           comparison_rule='group-review-individual-v1' if part['individual'] else 'group-review-90-v1',
+                           comparison_rule=('linked-views-v1' if part.get('linked') else
+                                            'group-review-individual-v1' if part['individual'] else 'group-review-90-v1'),
                            strong_member=i in part['strong'],reverse_count=part['reverse_count'],
                            reverse_total=part['reverse_total'])
     if comparisons:
         result['comparisons'] = comparisons
+    if browsing:
+        result['browse_groups'] = browsing
     candidates=result.pop('fragment_candidates',[])
     if (review.breadth=='shoots' and candidates and not destination and not row.get('check_individually')
             and set(row['members'])==set(body.get('ids',()))):
@@ -638,6 +753,9 @@ def related_page(organizer, review, body, state):
                 seen[ident].update(suggested_group=sibling['key'],group_rule=sibling.get('rule_version'))
                 if fragment.get('join_key'):
                     seen[ident]['mutual_group'] = 'whole-group-both-ways-v1'
+    if inspect:
+        for part in comparisons+browsing+result.get('fragments',[]):
+            review.compared.add(comparison_key(row,part))
     return result
 
 
@@ -745,7 +863,7 @@ def destination_group(organizer, groups, target):
 def page(organizer, review, body, state):
     rows = review.rows
     offset = max(0, min(int(body.get('offset',0)), len(rows)-1))
-    if review.breadth == 'shoots' and body.get('focus_group'):
+    if body.get('focus_group'):
         offset = next((i for i, row in enumerate(rows) if row['key'] == body['focus_group']), offset)
     answer = {'session': review.token, 'total': len(rows), 'offset': offset,
               'photos_left': sum(len(r['members']) for r in rows), 'training': review.training}
@@ -784,6 +902,10 @@ def page(organizer, review, body, state):
             hits[ident] = seen[ident]
     with organizer.db() as db:
         blocked = blocked_for_destination(organizer, db, destination, [*row['members'], *checked, *hits])
+        if review.breadth=='shoots' and not destination and hits:
+            for i in separated_photos(db,organizer.scope,review,row):
+                if i not in checked:
+                    hits.pop(i,None)
         available = set()
         if hits:
             live, _, _, free = reviewable_photos(organizer, state, db)
@@ -904,6 +1026,8 @@ def validate(organizer, action, body, state, db):
         _, other, _, _, _ = current_offer(organizer, dict(body,key=body['join_key']), state, db)
         combined = row['members'] + other['members']
         if (row is other or len(set(combined)) != len(combined)
+                or db.execute('SELECT 1 FROM rejected WHERE scope=? AND context=? AND id=?',
+                              (organizer.scope,SEPARATE_GROUPS,comparison_key(row,other))).fetchone()
                 or body.get('ids') != combined
                 or any(mixed.intersection(organizer.catalog[i]['sources']) for i in combined)
                 or any(not visual.get(i,{}).get('mutual_group') or

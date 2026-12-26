@@ -161,6 +161,12 @@ const matchWorkspace = (() => {
 })();
 
 // Posts and Auto-match share the ordering, controls and paging of related results.
+function separateGroupButton(part,action){
+ const b=button('Keep separate',()=>action(part),'small quiet');
+ b.title='Hide this comparison in both directions while both groups stay unchanged. Keep both groups.';
+ b.setAttribute('aria-description',b.title);
+ return b;
+}
 function paintRelatedResults(area,r,actions){
  area.replaceChildren();
  const matches=el('div');
@@ -190,9 +196,22 @@ function paintRelatedResults(area,r,actions){
   heading.append(button(actions.focused?'Show all ('+r.available_total+')':'Show best',actions.expand,'small'));
  }
  additions.append(heading);
+ const siblings=new Map();
+ for(const part of r.browse_groups||[]){
+  if(actions.compare&&actions.canJoin?.(part))for(const id of part.ids)siblings.set(id,part);
+ }
  function grid(photos,parent=additions){
   const node=el('div',undefined,'suggest-grid related-photo-grid');
-  node.append(...photos.map(i=>actions.tile(i,photos)));parent.append(node);
+  for(const photo of photos){
+   const tile=actions.tile(photo,photos),part=siblings.get(photo.id);
+   if(part){
+    const b=button('Group '+part.number,()=>actions.compare([part]),'small match-group-link');
+    b.title='View all '+part.ids.length+' photos in Group '+part.number;
+    b.setAttribute('aria-label',b.title);tile.append(b);
+   }
+   node.append(tile);
+  }
+  parent.append(node);
  }
  const grouped=new Set(), groups=[];
  if(actions.checkFragment)for(const fragment of r.fragments||[]){
@@ -203,6 +222,7 @@ function paintRelatedResults(area,r,actions){
   if(actions.canJoin?.(fragment))groups.push({...fragment,photos,strong:fragment.ids});
   row.append(el('strong','Group '+fragment.number+(join?' · Two-way match':'')),
    button('Check all '+photos.length,()=>actions.checkFragment(photos),'small'));
+  if(actions.separate&&actions.canJoin?.(fragment))row.append(separateGroupButton(fragment,actions.separate));
   const block=join?el('section',undefined,'mutual-group'):additions;
   block.append(row);grid(photos,block);
   if(join){
@@ -223,7 +243,8 @@ function paintRelatedResults(area,r,actions){
    heading.after(review);
   }
   for(const part of comparisons){
-   const label='Compare group '+part.number+' · '+(part.individual?'Check individually':part.strong.length+' of '+part.ids.length+' strong');
+   const label='Compare group '+part.number+' · '+(part.linked?part.linked.length+' matches in '+part.ids.length+' photos':
+    part.individual?'Check individually':part.strong.length+' of '+part.ids.length+' strong');
    const compare=button(label,()=>actions.compare([part]),'small compare-group');
    compare.title='Review this group separately before adding any photos';
    additions.append(compare);
@@ -307,6 +328,8 @@ matchLayout.textContent=`
  #matchRelated .right-head label{display:flex;align-items:center;gap:5px;font-size:12px}
  #matchRelated .match-related-list{min-height:0;overflow:auto;padding:0 12px 16px}
  #matchRelated .match-photo{min-width:0;margin:0;padding:3px}
+ #matchRelated .match-photo:has(.match-group-link){position:relative}
+ #matchRelated .match-group-link{position:absolute;top:6px;left:6px;background:var(--panel);padding:3px 6px}
  #matchRelated .mutual-group{margin:8px 0 12px;padding:8px;border:1px solid var(--accent);border-radius:9px}
  #matchRelated .mutual-group>.row{flex-wrap:wrap;justify-content:space-between}
  #matchRelated .mutual-group>button{width:100%;margin-top:6px}
@@ -367,7 +390,10 @@ function groupRelatedPanel(context){
   const params={ids:[...context.state.selected],target:context.state.target,focused:!context.state.showAll,
    suggestion_reference:context.state.reference||'',suggestion_mode:suggestionMode(),unassigned_only:only.checked};
   // Checking a photo should not replace the comparison before the next pick.
-  if(comparison&&!force&&comparison.keep(params))return;
+  if(comparison&&!force&&comparison.keep(params)){
+   for(const [b,part] of comparison.buttons)b.disabled=!context.canJoin(part);
+   return;
+  }
   comparison=null;
   const signature=JSON.stringify(params);
   if(signature===previous&&!force)return;
@@ -391,6 +417,7 @@ function groupRelatedPanel(context){
     paintRelatedResults(list,r,{inline:true,only:only.checked,focused:params.focused,checkFragment:context.checkFragment,
      compare:parts=>{if(current(n)&&parts.every(context.canJoin))compareGroups(parts,params)},
      canJoin:context.canJoin,join:fragment=>{if(current(n))context.join(fragment)},
+     separate:context.separate&&((part)=>{if(current(n))context.separate(part)}),
      expand:()=>{context.state.showAll=params.focused;list.scrollTop=0;schedule()},
      disableUse:g=>g.in_purgatory||g.id===context.state.target,
      tile:(item,items)=>context.tile(item,items),goPage:at=>{offset=at;schedule(true);list.scrollTop=0},
@@ -404,12 +431,12 @@ function groupRelatedPanel(context){
  }
  function compareGroups(parts,params){
   const allowed=new Set([...params.ids,...parts.flatMap(part=>part.ids)]);
-  comparison={keep:next=>next.target===params.target&&next.focused===params.focused&&
+  comparison={top:list.scrollTop,buttons:new Map(),keep:next=>next.target===params.target&&next.focused===params.focused&&
    next.suggestion_mode===params.suggestion_mode&&next.unassigned_only===params.unassigned_only&&
    !next.suggestion_reference&&next.ids.every(i=>allowed.has(i))&&
    params.ids.every(i=>context.state.selected.has(i))};
   const tools=el('div',undefined,'comparison-tools');
-  const back=button('Back to matches',()=>schedule(true),'small quiet');
+  const back=button('Back to matches',()=>{restoreTop=comparison?.top||0;schedule(true)},'small quiet');
   tools.append(back);
   list.replaceChildren(tools,el('p','Your checks stay selected when you go back.','muted'));
   for(const part of parts){
@@ -417,13 +444,18 @@ function groupRelatedPanel(context){
    const matches=part.photos.filter(p=>strong.has(p.id)), rest=part.photos.filter(p=>!strong.has(p.id));
    const row=el('div',undefined,'row');
    row.append(el('h3','Group '+part.number));
+   if(context.separate){
+    const b=separateGroupButton(part,context.separate);
+    row.append(b);comparison.buttons.set(b,part);
+   }
    if(matches.length){
     const check=button('Check '+matches.length+' strong',()=>context.checkFragment(matches),'small');
     if(parts.length>1)check.setAttribute('aria-label',check.textContent+' in group '+part.number);
     (parts.length===1?tools:row).append(check);
    }
    list.append(row);
-   if(part.reverse_total)list.append(el('p',part.reverse_count+' of '+part.reverse_total+' photos in the open group also match.','muted'));
+   if(part.linked)list.append(el('p','These groups share several visual matches. Check only the photos that belong together.','muted'));
+   else if(part.reverse_total)list.append(el('p',part.reverse_count+' of '+part.reverse_total+' photos in the open group also match.','muted'));
    for(const [label,photos] of [['Strong matches',matches],['Check individually',rest]]){
     if(!photos.length)continue;
     const grid=el('div',undefined,'suggest-grid related-photo-grid');
@@ -448,7 +480,7 @@ function groupRelatedPanel(context){
   }catch(error){if(current(n)){status.textContent=error.message;list.inert=false;list.replaceChildren(button('Back to suggestions',()=>schedule(true)))}}
  }
  only.onchange=()=>{unassignedOnly=only.checked;$('unassignedOnly').checked=only.checked;scheduleSession();schedule()};
- return {reference,schedule,position:()=>({offset,top:list.scrollTop}),
+ return {reference,schedule,position:()=>({offset,top:comparison?.top??list.scrollTop}),
   restoreScroll(position){restoreTop=position.top;offset=position.offset;if(offset)schedule(true)},
   dispose(){alive=false;++seq;clearTimeout(timer)}};
 }

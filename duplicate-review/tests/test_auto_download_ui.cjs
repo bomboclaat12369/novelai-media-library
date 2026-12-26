@@ -241,6 +241,7 @@ async function stopFirstRun(page,matchCleared) {
     await page.getByRole('button',{name:/^Downloads/}).first().click();
     await page.getByText('Auto-download · Incomplete',{exact:true}).waitFor();
     await page.getByText('Manage sources',{exact:true}).click();
+    await page.getByText(/0 exact repeats across sources/).first().waitFor();
     await page.getByLabel('Auto-download link').fill('https://example.org/unsupported');
     await page.getByRole('button',{name:'Download new',exact:true}).click();
     await page.getByText(/This link is still unsaved/).waitFor();

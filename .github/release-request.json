@@ -1,9 +1,11 @@
 {
   "schema": 1,
-  "id": "video-streams-2.0.169",
+  "id": "collection-review-2.0.170",
   "components": [
+    "standalone",
+    "runtime",
     "workbench"
   ],
-  "workbench_notes": "Interrupted Instagram videos and uncertain audio tracks stay in Review held videos. Retry an eligible video individually, check its verified copy, then decide whether to accept it. Older silent videos stay available for review.",
+  "workbench_notes": "Resume the last photo review, compare related groups across posts and keep different groups separate. See repeated photos by source and retry failed forum posts while preserving your media choices. Review outfit drafts in Library Wardrobe.",
   "publish": true
 }

@@ -132,6 +132,9 @@
  #workspace>nav>.row button.primary{background:var(--tint);color:var(--gold)}
  #workspace>nav>.row #startedSetAdditions{grid-column:1/-1}
  #workspace .progressbox{background:var(--canvas);padding:10px;margin:12px 0}
+ #workspace #collectionNext{width:100%;margin:0 0 10px;padding:9px 10px;text-align:left;color:var(--gold);background:var(--tint);border-color:#745532;white-space:normal}
+ #workspace #collectionNext:hover:not(:disabled){border-color:var(--gold)}
+ #workspace #collectionNext[hidden]{display:none}
  #workspace .toolbar{padding:12px 16px;min-height:0;background:var(--canvas)}
  #workspace .toolbar .row{gap:6px;margin-top:7px}
  #workspace h2{font-size:18px;font-weight:600;letter-spacing:-.015em}

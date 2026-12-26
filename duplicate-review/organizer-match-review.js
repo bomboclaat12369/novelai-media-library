@@ -21,9 +21,9 @@ matchStyles.textContent=`
 `;
 document.head.append(matchStyles);
 
-async function openMatchReview(period='all',initial=''){
+async function openMatchReview(period='all',initial='',initialOffset=0){
  const job=data.job;
- let target=initial,offset=0;
+ let target=initial,offset=Number.isSafeInteger(initialOffset)&&initialOffset>=0?initialOffset:0;
  const {range}=matchWorkspace.navigation('matched',value=>openLikelyGroups(value));
  let dirty=false,jumping=false,request=0,sidePanel;
  const pendingBySet=new Map();
@@ -71,6 +71,7 @@ async function openMatchReview(period='all',initial=''){
    matchedDialog.scrollTop=body.scrollTop=0;
   }
   matchWorkspace.setQueue(page.sets,current,pick,range);
+  rememberReview('matched',target,period==='latest',!page.sets.some(g=>g.reviewed<g.count),offset);
   const done=page.sets.reduce((sum,g)=>sum+g.reviewed,0);
   const progress=el('progress');progress.max=page.total||1;progress.value=done;
   progress.setAttribute('aria-label','Matched photos reviewed');

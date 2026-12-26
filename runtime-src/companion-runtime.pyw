@@ -4764,7 +4764,9 @@ class LibraryStore:
         self.data["undo_history"] = combined[-20:]
         try:
             ids = None
-            if entry['kind'] == 'fields':
+            if entry['kind'] == 'wardrobe':
+                ids = []
+            elif entry['kind'] == 'fields':
                 ids = [entry['media_id']]
             elif entry['kind'] == 'bulk_images':
                 ids = [change['id'] for change in entry['changes']]
@@ -5227,6 +5229,9 @@ class LibraryStore:
             if not history or history[-1]["id"] != entry_id:
                 raise ValueError("History changed. Reopen Undo before trying again.")
             entry = history[-1]
+            if entry['kind'] == 'wardrobe':
+                self._undo_outfit(entry, history)
+                return dict(ok=True, media_id=entry['media_id'], label=entry['label'], kind=entry['kind'])
             if entry['kind'] in ('bulk_images','set_operation'):
                 if entry['kind']=='bulk_images':
                     self._undo_images(entry,history)
@@ -6924,6 +6929,221 @@ class LibraryStore:
             raise ValueError('Invalid Wardrobe status')
         return result
 
+    @staticmethod
+    def _outfit_suggestion(item, name):
+        """Turn only supported clothing observations into a short editable sentence."""
+        kind = item.get('type')
+        color = item['colors'].get('main')
+        for word in (kind, color):
+            if word is not None and (not isinstance(word, str) or not re.fullmatch(r"[a-zA-Z][a-zA-Z -]{0,29}", word)):
+                raise ValueError('Invalid clothing label.')
+        details = item.get('details', [])
+        notes = item.get('holds', [])
+        if any(not isinstance(lines, list) or len(lines) > 24 or any(
+                not isinstance(line, str) or len(line) > 180 for line in lines) for lines in (details, notes)):
+            raise ValueError('Invalid outfit notes.')
+        if not (kind or color or 'Continuous fabric through the waist.' in details or 'Separate upper and lower fabric.' in details):
+            return None
+        phrase = ' '.join(w for w in (color, kind or 'outfit') if w).lower()
+        article = '' if phrase.endswith(('lingerie', 'swimwear', 'shorts', 'jeans', 'pants')) else (
+            'an ' if phrase[0] in 'aeiou' else 'a ')
+        text = f'{name} wears {article}{phrase}.'
+        if 'Continuous fabric through the waist.' in details:
+            text = text[:-1] + ' with continuous fabric through the waist.'
+        if 'Separate upper and lower fabric.' in details and kind not in ('bikini', 'lingerie'):
+            text = text[:-1] + ' with separate upper and lower sections.'
+        if 'Light neutral fabric.' in details and not color:
+            text = text[:-1] + ' in a light neutral shade.'
+        if 'Mixed warm tones with brown.' in details and not color:
+            text = text[:-1] + ' in warm shades including brown.'
+        return {'kind':(kind or 'Outfit').capitalize(), 'colors':[color.title()] if color else [],
+                'standard':text, 'notes':notes, 'details':details}
+
+    def _wardrobe_reference(self, source):
+        """Resolve a report link only against current managed Library originals."""
+        owner, sid, mid = source['owner'], source['sid'], source['mid']
+        group, media = self.set_item(sid), self.media_item(mid)
+        if (not group or group.get('kind','set') != 'set' or group.get('in_purgatory')
+                or group.get('under_review') or group['character_id'] != owner
+                or mid not in group['media_ids'] or not media or media['character_id'] != owner
+                or media.get('sha256') != source['sha'] or media.get('media_type') != 'image'
+                or (media.get('source') or {}).get('organizer_pending')
+                or any(media.get(k) for k in ('in_review', 'in_purgatory', 'flagged_for_removal',
+                                              'reference_old', 'needs_replacement'))):
+            raise ValueError('A Set or reference changed. Run a fresh outfit review.')
+        return group
+
+    def _check_outfit_report(self, report):
+        if (not isinstance(report, dict) or report.get('schema') != 1 or report.get('automatic') is not False
+                or report.get('writingEligible') is not False or not isinstance(report.get('items'), list)
+                or not 1 <= len(report['items']) <= 32 or not re.fullmatch('[0-9a-f]{64}', str(report.get('policy')))):
+            raise ValueError('Choose a local outfit review report.')
+        if report.get('checkedOn') != date.today().isoformat() or report.get('snapshot') != self._hash_file(self.db_path):
+            raise ValueError('The date or Library changed. Run a fresh outfit review before loading drafts.')
+        if self._wardrobe_file('catalog.json').is_file() and not self.data.get('_wardrobe_initialized'):
+            raise ValueError('Open Wardrobe before generating a review.')
+
+    def _outfit_draft(self, item, store, existing):
+        if item['state'] != 'review' or item.get('hold') or item.get('uncertain'):
+            return None
+        primary = item['primary']
+        views = item['views']
+        if not isinstance(views, list) or not 1 <= len(views) <= 12:
+            raise ValueError('Invalid reference list.')
+        if views[0]['role'] != 'primary' or views[0]['source'] != primary or views[0]['state'] != 'eligible':
+            return None
+        sources = []
+        for index, view in enumerate(views):
+            if view['state'] != 'eligible':
+                continue
+            observation = view.get('observations')
+            if not observation or observation.get('skip'):
+                if index == 0:
+                    return None
+                continue
+            source = view['source']
+            if (view['role'] != ('alternate' if index else 'primary')
+                    or set(source) != {'store','owner','sid','mid','sha'}
+                    or any(not isinstance(source[k], str) for k in source)
+                    or source['store'] != store or source['owner'] != primary['owner']
+                    or source['sid'] != primary['sid'] or any(r['mid'] == source['mid'] for r in sources)):
+                raise ValueError('Conflicting Wardrobe references. Run a fresh review.')
+            group = self._wardrobe_reference(source)
+            sources.append(source)
+        person = self.character(primary['owner'])
+        current = existing.get(primary['sid'])
+        if not person or (current and current['owner'] != primary['owner']):
+            raise ValueError('The Wardrobe profile changed.')
+        if current and current.get('standard', '').strip():
+            return None
+        suggestion = self._outfit_suggestion(item, person['name'])
+        if not suggestion:
+            return None
+        return {**suggestion, 'sources':sources, 'person':person['name'], 'set_name':group['name'],
+                'label_source':'Desk review' if item.get('reviewedLabels') is True else 'Local analysis',
+                'title':current['title'] if current else group['name'], 'existing':bool(current),
+                'item_id':current['id'] if current else None, 'version':current['version'] if current else 0,
+                'code':item['code']}
+
+    def wardrobe_drafts(self, report):
+        # Reports stay in the local review window. Only approved evidence is saved.
+        with self.lock:
+            self._check_outfit_report(report)
+            store = hashlib.sha256(self.data['_tracking_store'].encode()).hexdigest()
+            existing = {r['sid']:r for r in self.data.get('_wardrobe', {}).values() if r.get('sid')}
+            rows, seen = [], set()
+            try:
+                for item in report['items']:
+                    draft = self._outfit_draft(item, store, existing)
+                    if not draft:
+                        continue
+                    sid = draft['sources'][0]['sid']
+                    if sid in seen or not isinstance(draft['code'], str) or not 1 <= len(draft['code']) <= 80:
+                        raise ValueError('Repeated Set or invalid report label.')
+                    seen.add(sid)
+                    rows.append(draft)
+            except (TypeError, KeyError, AttributeError, IndexError) as exc:
+                raise ValueError('Invalid outfit review report.') from exc
+            token = uuid.uuid4().hex
+            sessions = self.__dict__.setdefault('_outfit_sessions', {})
+            while len(sessions) >= 8:
+                sessions.pop(next(iter(sessions)))
+            if rows:
+                sessions[token] = {'drafts':copy.deepcopy(rows), 'revision':self.revision,
+                                   'file_stamp':self.db_path.stat().st_mtime_ns,
+                                   'until':time.monotonic()+1800,
+                                   'report':{k:report[k] for k in ('snapshot','checkedOn','policy','schema')}}
+            return {'token':token, 'items':rows, 'omitted':len(report['items'])-len(rows),
+                    'checkedOn':report['checkedOn'], 'revision':self.revision}
+
+    def _pending_outfit(self, body):
+        session = getattr(self, '_outfit_sessions', {}).get(str(body.get('token')))
+        i = body.get('index')
+        if (not session or session['revision'] != self.revision or time.monotonic() > session['until']
+                or session['file_stamp'] != self.db_path.stat().st_mtime_ns
+                or session['report']['checkedOn'] != date.today().isoformat()
+                or type(i) is not int or not 0 <= i < len(session['drafts']) or not session['drafts'][i]):
+            raise ValueError('The Library changed or review expired. Reopen Wardrobe and run a fresh review.')
+        return session, session['drafts'][i]
+
+    def wardrobe_preview(self, body):
+        with self.lock:
+            _, draft = self._pending_outfit(body)
+            index = body.get('view')
+            if type(index) is not int or not 0 <= index < len(draft['sources']):
+                raise ValueError('Unknown reference.')
+            source = draft['sources'][index]
+            self._wardrobe_reference(source)
+            path, mime = self.media_path(source['mid'])
+            if not path.is_relative_to(self.media_dir.resolve()) or not mime.startswith('image/'):
+                raise ValueError('Unavailable reference.')
+            raw = path.read_bytes()
+            if hashlib.sha256(raw).hexdigest() != source['sha']:
+                raise ValueError('The reference changed. Run a fresh review.')
+            if index == 0:
+                draft['opened'] = True
+            return raw, mime
+
+    @TrackingJournal.action("manual")
+    def decide_outfit(self, body):
+        with self.lock:
+            session, draft = self._pending_outfit(body)
+            if body.get('decision') == 'skip':
+                session['drafts'][body['index']] = None
+                return {'revision':self.revision}
+            if body.get('decision') != 'approve':
+                raise ValueError('Choose Approve or Skip.')
+            if not draft.get('opened'):
+                raise ValueError('Inspect the primary photo before approving.')
+            photos = []
+            for index, source in enumerate(draft['sources']):
+                group = self._wardrobe_reference(source)
+                original, _ = self.media_path(source['mid'])
+                if not original.is_relative_to(self.media_dir.resolve()) or self._hash_file(original) != source['sha']:
+                    raise ValueError('A reference changed on disk. Run a fresh review.')
+                photos.append(dict(mid=source['mid'], sha=source['sha'], label='Primary' if not index else 'Alternate'))
+            records = self.data.get('_wardrobe', {})
+            prior = next((r for r in records.values() if r.get('sid') == group['id']), None)
+            if ((prior or {}).get('id') != draft['item_id'] or (prior or {}).get('version', 0) != draft['version']
+                    or (prior and prior.get('standard')) or group['name'] != draft['set_name']):
+                raise ValueError('A saved outfit changed. Reopen Wardrobe.')
+            entry = copy.deepcopy(prior) if prior else dict(
+                id=uuid.uuid4().hex, sid=group['id'], owner=group['character_id'], photos=photos,
+                title=group['name'], kind=body.get('kind', draft['kind']), colors=body.get('colors', draft['colors']),
+                source='Library Set', version=0)
+            fields = self._wardrobe_text({**entry, 'standard':body.get('standard')})
+            if not fields['standard']:
+                raise ValueError('Write a description or skip this Set.')
+            if prior:
+                entry['standard'] = fields['standard']
+            else:
+                entry.update(fields)
+                entry['original'] = fields
+            entry['version'] += 1
+            entry['outfit_review'] = {**session['report'], 'code':draft['code'], 'sources':draft['sources'],
+                                      'label_source':draft['label_source'], 'kind':draft['kind'], 'colors':draft['colors'],
+                                      'suggested':draft['standard'], 'approved':fields['standard'], 'at':now_iso()}
+            self.data.setdefault('_wardrobe', {})[entry['id']] = entry
+            self._save_undo(dict(kind='wardrobe', media_id=photos[0]['mid'], label='Approve outfit description',
+                                 filename=entry['title'], before=prior, after=copy.deepcopy(entry)))
+            session['drafts'][body['index']] = None
+            session['revision'] = self.revision
+            session['file_stamp'] = self.db_path.stat().st_mtime_ns
+            return {'item':copy.deepcopy(entry), 'revision':self.revision}
+
+    @TrackingJournal.action("manual")
+    def _undo_outfit(self, entry, history):
+        records = self.data.get('_wardrobe', {})
+        key = entry['after']['id']
+        if records.get(key) != entry['after']:
+            raise ValueError('This outfit was edited after approval. Undo will not replace your changes.')
+        if entry['before'] is None:
+            del records[key]
+        else:
+            records[key] = {**entry['before'], 'version':entry['after']['version']+1}
+        self.data['undo_history'] = history[:-1]
+        self.save(media_ids=[])
+
     @TrackingJournal.action("manual")
     def wardrobe(self, body, *, opening=False):
         with self.lock:
@@ -6994,6 +7214,13 @@ class LibraryStore:
                                source='Library Set', version=0, original=self._wardrobe_text(body))
             entry = {**current, **self._wardrobe_text(body), 'version':current['version']+1}
             self.data.setdefault('_wardrobe', {})[ident] = entry
+            # Manual saves supersede this outfit's approval. A stale approval
+            # at the top of the stack would block Undo for every earlier item.
+            if self.data.get('undo_history'):
+                self.data['undo_history'] = [
+                    step for step in self.data['undo_history']
+                    if step['kind'] != 'wardrobe' or step['after']['id'] != ident
+                ]
             self.save(media_ids=[])
             return {'item':copy.deepcopy(entry), 'revision':self.revision}
 
@@ -10635,14 +10862,29 @@ class MediaHandler(BaseHTTPRequestHandler):
             return
         try:
             path = urllib.parse.urlparse(self.path).path
-            if path in ('/api/wardrobe/open', '/api/wardrobe/save'):
+            if path in ('/api/wardrobe/open', '/api/wardrobe/save', '/api/wardrobe/drafts',
+                        '/api/wardrobe/preview', '/api/wardrobe/decide'):
                 if not self._wardrobe_origin() or self.headers.get('X-Library-Wardrobe') != '1':
                     self._send_json(403, {'error':'Local Library only'})
                     return
                 body = self._read_json()
                 if not isinstance(body, dict):
                     raise ValueError('Invalid outfit')
-                self._send_json(200, self.store.wardrobe(body, opening=path.endswith('/open')))
+                if path.endswith('/preview'):
+                    raw, mime = self.store.wardrobe_preview(body)
+                    self.send_response(200)
+                    self.send_header('Content-Type', mime)
+                    self.send_header('Content-Length', str(len(raw)))
+                    self.send_header('Cache-Control', 'no-store')
+                    self.send_header('X-Content-Type-Options', 'nosniff')
+                    self.end_headers()
+                    self.wfile.write(raw)
+                elif path.endswith('/drafts'):
+                    self._send_json(200, self.store.wardrobe_drafts(body))
+                elif path.endswith('/decide'):
+                    self._send_json(200, self.store.decide_outfit(body))
+                else:
+                    self._send_json(200, self.store.wardrobe(body, opening=path.endswith('/open')))
                 return
             if path in ('/api/missing-files/start','/api/missing-files/stop','/api/missing-files/recover'):
                 body=self._read_json();finder=self.store.missing_files

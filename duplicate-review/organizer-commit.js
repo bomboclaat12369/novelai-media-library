@@ -100,6 +100,8 @@ function reportDraftError(error) {
  renderOrganizerNotices();
 }
 
+// This belongs to the editable form. A background refresh must never advance it.
+let draftSerial=0;
 function applyOrganizerDraft() {
  clearTimeout(draftTimer);
  if (!data) return Promise.resolve();
@@ -112,8 +114,10 @@ function applyOrganizerDraft() {
  };
  draftFlight=draftFlight.catch(()=>{}).then(async()=>{
   // Every write uses its original review revision, even when a previous request was delayed.
-  const result=await api('draft',payload);
+  const result=await api('draft',{...payload,draft_serial:draftSerial});
   if (!result?.saved) throw Error('Workbench did not confirm the draft.');
+  draftSerial=result.draft_serial;
+  if(data.job===payload.job&&data.scope===payload.scope)data.state.draft_serial=draftSerial;
   organizerDraftNotice=null;
   organizerDraftError=null;
   renderOrganizerNotices();

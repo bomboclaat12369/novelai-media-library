@@ -13,7 +13,7 @@ import uuid
 
 from download_post import FORUM_POST, FORUM_THREAD
 from download_queue import DownloadQueue, download_session, intake_directory, live_download
-from download_thread import thread_status, thread_url
+from download_thread import auto_forum_modes, thread_status, thread_url
 from imagepond_pacing import ImagePondPacing
 from source_relocation import SourceMove, installation
 import download_instagram as instagram
@@ -111,6 +111,10 @@ class DownloadPilot:
                 if db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='recovery_exclusions'").fetchone():
                     excluded_count, = db.execute("SELECT COUNT(*) FROM recovery_exclusions WHERE excluded=1").fetchone()
                 threads = thread_status(db) + instagram.statuses(db)
+                modes = auto_forum_modes(db)
+                for thread in threads:
+                    if thread['url'] in modes:
+                        thread['auto_mode'] = modes[thread['url']]
                 if db.execute("SELECT 1 FROM sqlite_schema WHERE name='download_resume_archives'").fetchone():
                     saved = dict(db.execute("SELECT url,archives FROM download_resume_archives"))
                     for thread in threads:
@@ -175,21 +179,28 @@ class DownloadPilot:
             url = thread_url(url)
         if not ig_user and (not isinstance(url, str) or not (FORUM_POST.fullmatch(url) or FORUM_THREAD.fullmatch(url))):
             raise ValueError("Paste an https://forums.socialmediagirls.com post or thread link.")
-        install = installation(SourceMove.read(self.state))
-        python = install / ".gallery-dl-patched" / "Scripts" / "python.exe"
-        cookies = install / "cookies.txt"
-        if ig_user and not all((install/name).is_file() for name in ('gallery-dl-instagram.exe','Instagram-Posts-Reels-By-Post.json','cookies-instagram.txt')):
-            raise ValueError(f'Instagram needs its extractor, configuration and session in {install}.')
-        if ig_user and not all(shutil.which(tool) for tool in ('ffmpeg','ffprobe')):
-            raise ValueError('Install FFmpeg and ffprobe before downloading Instagram media.')
-        if not ig_user and (not python.is_file() or not cookies.is_file()):
-            raise ValueError(f'The pilot needs the gallery-dl installation and forum session in {install}.')
         with self.lock, ExitStack() as pending:
             if self.active:
                 raise ValueError("A source pilot is already running.")
-            states, located = ({}, []) if retry else self.archive_evidence(job,roots,archives,no_archive)
             token = uuid.uuid4().hex if whole_thread else None
             pending.enter_context(download_session(self.directory(collection), token))
+            if whole_thread and not ig_user:
+                # Another window may have enrolled this thread since the manual button was shown.
+                database = self.directory(collection) / "downloads.sqlite3"
+                if database.is_file():
+                    with closing(sqlite3.connect(database.as_uri()+"?mode=ro",uri=True)) as db:
+                        if url in auto_forum_modes(db):
+                            raise ValueError("This thread uses Auto-download. Restore its source if needed, then resume or retry there.")
+            install = installation(SourceMove.read(self.state))
+            python = install / ".gallery-dl-patched" / "Scripts" / "python.exe"
+            cookies = install / "cookies.txt"
+            if ig_user and not all((install/name).is_file() for name in ('gallery-dl-instagram.exe','Instagram-Posts-Reels-By-Post.json','cookies-instagram.txt')):
+                raise ValueError(f'Instagram needs its extractor, configuration and session in {install}.')
+            if ig_user and not all(shutil.which(tool) for tool in ('ffmpeg','ffprobe')):
+                raise ValueError('Install FFmpeg and ffprobe before downloading Instagram media.')
+            if not ig_user and (not python.is_file() or not cookies.is_file()):
+                raise ValueError(f'The pilot needs the gallery-dl installation and forum session in {install}.')
+            states, located = ({}, []) if retry else self.archive_evidence(job,roots,archives,no_archive)
             self.active = collection
             self.token = token
             self.message[collection] = "Downloading thread…" if whole_thread else "Checking one post and up to three media items…"

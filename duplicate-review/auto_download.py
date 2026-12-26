@@ -22,10 +22,13 @@ import tracking
 
 def setup(queue):
     import auto_duplicates
+    from download_thread import auto_forum_modes
     with closing(queue.connect()) as db, db:
         upgrade=not db.execute("SELECT 1 FROM sqlite_schema WHERE name='auto_checkpoints'").fetchone()
+        prior_modes={} if db.execute("SELECT 1 FROM sqlite_schema WHERE name='auto_forum_modes'").fetchone() else auto_forum_modes(db)
         db.executescript("""
             CREATE TABLE IF NOT EXISTS auto_sources(url TEXT PRIMARY KEY, archives TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS auto_forum_modes(url TEXT PRIMARY KEY, mode TEXT CHECK(mode IN ('photos','both')));
             CREATE TABLE IF NOT EXISTS auto_review(digest TEXT PRIMARY KEY, media_key TEXT, url TEXT, decision TEXT, added TEXT);
             CREATE TABLE IF NOT EXISTS auto_batches(digest TEXT PRIMARY KEY, token TEXT NOT NULL, number INTEGER NOT NULL);
             CREATE INDEX IF NOT EXISTS auto_batch_run ON auto_batches(token,number);
@@ -38,11 +41,14 @@ def setup(queue):
         """)
         tracking.journal().install(db,{
             'auto_sources':(['url'],['url','archives'],'download.auto_source'),
+            'auto_forum_modes':(['url'],['url','mode'],'download.auto_forum_mode.v1'),
             'auto_source_order':(['url'],['url','posts'],'download.source_order.v1'),
             'auto_checkpoints':(['url','mode'],['url','mode','marker','updated'],'download.auto_checkpoint.v1'),
             'auto_batches':(['digest'],['digest','token','number'],'download.auto_batch.v1'),
             'auto_review':(['digest'],['digest','media_key','url','decision','added'],'download.auto_review')})
         auto_duplicates.install(db)
+        if prior_modes:
+            db.executemany("INSERT OR IGNORE INTO auto_forum_modes VALUES(?,?)",prior_modes.items())
         # Old inboxes have no reliable run boundaries. Preserve decisions, including
         # pending states referenced by duplicate Undo, and number the backlog once.
         db.execute("""INSERT OR IGNORE INTO auto_batches
@@ -89,14 +95,33 @@ def status(directory):
         sources=[dict(url=url,kind=feeds.source(url)[0],archives=json.loads(raw))
                  for url,raw in db.execute('SELECT * FROM auto_sources ORDER BY rowid')]
         photo_ids = {}
+        saved_urls={s['url'] for s in sources}
+        digest_sources={}
         for entry,key,digest,name,filename in db.execute("""SELECT DISTINCT s.entry_url,m.media_key,m.digest,s.original_name,o.filename
                 FROM source_details s JOIN media m USING(media_key) LEFT JOIN objects o USING(digest)
                 WHERE m.status IN ('complete','located')"""):
-            if any(Path(n).suffix[1:].lower() in feeds.PHOTOS for n in (filename,name) if n):
+            if entry in saved_urls and any(Path(n).suffix[1:].lower() in feeds.PHOTOS for n in (filename,name) if n):
                 photo_ids.setdefault(entry,set()).add(digest or key)
+                if digest:
+                    digest_sources.setdefault(digest,set()).add(entry)
         for source in sources:
-            source['photo_count'] = len(photo_ids.get(source['url'],()))
+            found=photo_ids.get(source['url'],())
+            source['photo_count'] = len(found)
+            if len(sources)>1:
+                source['shared_files']=sum(len(digest_sources.get(key,()))>1 for key in found)
         last=db.execute('SELECT payload FROM auto_status WHERE id=1').fetchone()
+        batch=json.loads(last[0]) if last else None
+        # Older batches counted identified images only. Recover failed posts from that same run.
+        for row in (batch or {}).get('rows',[]):
+            if (row.get('kind')=='SocialMediaGirls' and 'failed_posts' not in row
+                    and row.get('phase') in ('Finished','Needs attention')
+                    and db.execute("SELECT 1 FROM sqlite_schema WHERE name='thread_runs'").fetchone()):
+                saved=db.execute("""SELECT (SELECT count(*) FROM thread_results WHERE url=t.url AND result='failed')
+                                    FROM thread_runs t WHERE t.url=? AND t.token=?""",(row['url'],batch['token'])).fetchone()
+                if saved:
+                    row['failed_posts']=saved[0]
+                    if saved[0]:
+                        row['phase']='Needs attention'
         counts=dict(db.execute("""SELECT decision,count(*) FROM auto_review r JOIN media m USING(media_key)
                                   WHERE m.status='complete' AND m.digest=r.digest GROUP BY decision"""))
         legacy=not db.execute("SELECT 1 FROM sqlite_schema WHERE name='auto_pairs'").fetchone()
@@ -105,7 +130,7 @@ def status(directory):
         pairs=0 if legacy else db.execute('SELECT count(*) FROM auto_pairs WHERE decision IS NULL').fetchone()[0]
         undo=bool(db.execute("SELECT 1 FROM sqlite_schema WHERE name='auto_actions'").fetchone()
                   and db.execute("SELECT 1 FROM auto_actions WHERE state IN ('done','moving','restoring') LIMIT 1").fetchone())
-        return dict(sources=sources,counts=counts,batch=json.loads(last[0]) if last else None,pairs=pairs,legacy=legacy,undo=undo)
+        return dict(sources=sources,counts=counts,batch=batch,pairs=pairs,legacy=legacy,undo=undo)
 
 
 def preview_path(directory,db,digest):
@@ -523,12 +548,15 @@ def forum(queue,install,src,archives,mode,update,token,collection,current,contin
             db.executemany("INSERT OR REPLACE INTO archive_locations SELECT ?,path,digest FROM keeper_index WHERE path=?",located)
     with closing(queue.connect()) as db, db:
         DownloadPilot.save_resume_archives(db,src['url'],archives)
+        db.execute("INSERT OR REPLACE INTO auto_forum_modes VALUES(?,?)",(src['url'],mode))
         before=db.execute('SELECT count(*) FROM auto_review WHERE url=?',(src['url'],)).fetchone()[0]
     args=[str(install/'.gallery-dl-patched'/'Scripts'/'python.exe'),'-B',str(Path(__file__).with_name('download_post.py')),
           '--state',str(queue.directory),'--collection',collection,'--cookies',str(install/'cookies.txt'),
           '--preview-stdin','--auto-mode',mode,'--thread-token',token,src['url']]
     if src.get('full_scan') and not continuing:
         args.append('--full-scan')
+    if src.get('retry_failed'):
+        args.append('--retry-failed')
     result=subprocess.run(args,input=json.dumps(states),text=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
                           creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
     if result.returncode == WorkerBusy.exit_code:
@@ -539,19 +567,20 @@ def forum(queue,install,src,archives,mode,update,token,collection,current,contin
             if row['url']==src['url']:
                 src.update(checked=row['images']['found'],detail=f"{row['posts']} posts indexed",
                            page=row['page'],page_total=row.get('page_total'),from_page=row.get('from_page') or 1,
-                           failed=row['images']['attention'])
+                           failed=row['images']['attention'],failed_posts=row['failed'])
                 progress.timing(src)
                 if row['phase']=='paused':
                     return
     if result.returncode:
         raise ValueError('Forum stopped. Check the session and download failure report.')
-    src.update(phase='Finished' if not src['failed'] else 'Needs attention')
+    src.update(phase='Needs attention' if src['failed'] or src.get('failed_posts') else 'Finished')
 
 
 def start(pilot,current,collection,body):
     directory=pilot.directory(collection)
     resume=body.get('resume')
-    mode='photos' if resume else body.get('mode')
+    retry='retry' in body
+    mode='photos' if resume or retry else body.get('mode')
     if mode not in ('photos','both'):
         raise ValueError('Choose photos or photos and videos.')
     check_only=body.get('check_only') is True and not resume
@@ -570,7 +599,18 @@ def start(pilot,current,collection,body):
                 raise ValueError('A saved download is waiting. Refresh Downloads to resume or confirm a new check.')
         elif not resume and body.get('replace'):
             raise ValueError('The saved download changed. Refresh Downloads before starting a new check.')
-        if resume:
+        if retry:
+            # Bind Retry to the displayed batch. Ignore changed source checkboxes and media pickers.
+            if (resume or check_only or body.get('full_scan') or not body['retry'] or previous.get('mode') not in ('photos','both')
+                    or previous.get('token')!=body['retry'] or previous.get('paused') or previous.get('running')):
+                raise ValueError('Refresh Downloads to retry the affected sources.')
+            mode=previous['mode']
+            affected={r['url'] for r in previous['rows'] if r['phase']=='Stopped'
+                      or r['phase']=='Needs attention' and r.get('failed_posts',1)}
+            selected=[s for s in sources if s['url'] in affected]
+            if not selected or len(selected)!=len(affected):
+                raise ValueError('The affected sources changed. Refresh Downloads before retrying.')
+        elif resume:
             if previous.get('token')!=resume or not (previous.get('paused') or previous.get('running')):
                 raise ValueError('Refresh Downloads to resume the last run.')
             mode=previous['mode']
@@ -607,6 +647,10 @@ def start(pilot,current,collection,body):
             dict(url=s['url'],kind=s['kind'],phase='Waiting',detail='',full_scan=body.get('full_scan') is True,
                  saved=0,checked=0,known=0,filtered=0,
                  failed=0,silent=0,other_links=0) for s in selected])
+        if retry:
+            for row in batch['rows']:
+                if row['kind']=='SocialMediaGirls':
+                    row['retry_failed']=True
         if resume or check_only:
             batch['rows']=previous.get('rows',[])
             batch['mode']=previous.get('mode',mode)

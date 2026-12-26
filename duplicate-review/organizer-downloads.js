@@ -417,7 +417,10 @@
   function dashboard(state) {
     const threads = state.threads || [];
     const thread = threads.find(t=>t.phase==='running' || t.phase==='pausing') || threads[0];
-    const key = JSON.stringify([threads,state.running,state.can_pause]);
+    // The manual thread worker does not inherit Auto-download's media choice or duplicate queue.
+    const saved=new Set((state.auto?.sources||[]).map(s=>s.url));
+    const managed=new Set((state.auto?.batch?.rows||[]).filter(s=>s.kind==='SocialMediaGirls').map(s=>s.url));
+    const key = JSON.stringify([threads,state.running,state.can_pause,[...saved],[...managed]]);
     if (dashboardKey === key) return;
     dashboardKey = key;
     const currentPhase = (thread && (!state.running || ['running','pausing'].includes(thread.phase))) ? thread.phase :
@@ -468,12 +471,33 @@
         (post.records===1?' media item recorded':' media items recorded');
     }
     for (const child of [...command.children]) if (child!==pause) child.remove();
-    if (current && !state.running && (current.phase!=='finished' || current.failed)) command.append(resume(current));
+    function recovery(host,row){
+      if(!row||state.running||(row.phase==='finished'&&!row.failed))return;
+      if(row.instagram||(!saved.has(row.url)&&!managed.has(row.url)&&!('auto_mode' in row))){
+        host.append(resume(row));return;
+      }
+      if(saved.has(row.url)){
+        host.append(el('span','Use Auto-download above for this thread.','dl-caption'));return;
+      }
+      host.append(button('Restore source…',()=>{
+        autoSources.open=true;
+        if(autoUrl.value.trim()||autoPaths.value.trim()){
+          autoAlert.textContent='Save or clear the current source fields first.';
+        }else{
+          autoUrl.value=row.url;
+          autoPaths.value=(row.resume_archives||[]).join('\n');
+          autoMedia.value=row.auto_mode==='both'?'both':'photos';
+          autoAlert.textContent='Review the source and choose Save source. This does not start a download.';
+        }
+        autoUrl.focus();
+      }));
+    }
+    recovery(command,current);
     otherRuns.replaceChildren();
     for (const other of threads.filter(t=>t!==current)) {
       const line=el('div',undefined,'dl-run');
       line.append(el('strong',sourceName(other)),el('span',phases[other.phase] || other.phase,'muted'));
-      if (!state.running && (other.phase!=='finished' || other.failed)) line.append(resume(other));
+      recovery(line,other);
       otherRuns.append(line);
     }
   }
@@ -587,6 +611,7 @@
       (companion?'Open Media Library, then choose Check duplicates.':'Choose Check duplicates in Downloads.');
   }
   function updateBadge(state){
+    setIntakeStatus(dialog.open?job:badgeJob,state);
     const batch=state.auto?.batch,dupes=state.auto?.pairs||0;
     const active=batch?.rows.find(r=>r.phase==='Checking');
     const issues=sourceIssues(batch);
@@ -682,6 +707,11 @@
         edit.disabled=remove.disabled=state.running;
         const name=el('strong',label);name.title=s.url;
         name.append(document.createTextNode(' · '+Number(s.photo_count||0).toLocaleString()+(s.photo_count===1?' image':' images')));
+        if(s.photo_count&&Number.isInteger(s.shared_files)){
+          const shared=el('span',' · '+s.shared_files.toLocaleString()+' exact repeats across sources','muted');
+          shared.title='Identical photo files also found at another saved source in this collection. Reposts within one source count once. Different crops, quality and watermarks can change the file.';
+          name.append(shared);
+        }
         line.append(name,el('span',s.archives.length?s.archives.length+' linked archives':'Workbench history','muted'),edit,remove);
         savedList.append(line);
       }
@@ -728,8 +758,11 @@
         if(sums('failed')&&!state.running&&!resumeToken){
           autoSummary.append(el('p','Progress tracks the scan. The failed count includes individual files from all sources. Saved photos are available for review.','dl-caption'));
         }
-        const retry=button('Retry affected sources',()=>autoAction('auto-start',{mode:batch.mode,urls:issues.map(r=>r.url)}));
-        if(!state.running&&!resumeToken&&issues.every(r=>sources.some(s=>s.url===r.url)))autoSummary.append(retry);
+        const retryable=issues.filter(r=>r.phase==='Stopped'||r.failed_posts!==0);
+        if(retryable.length<issues.length)
+          autoSummary.append(el('p','Some forum items need review but have no failed posts to retry. See the download failure report and archive.','dl-caption'));
+        if(!state.running&&!resumeToken&&retryable.length&&retryable.every(r=>sources.some(s=>s.url===r.url)))
+          autoSummary.append(button('Retry affected sources',()=>autoAction('auto-start',{retry:batch.token})));
       }
       autoSummary.append(totals);
       if(resumeToken){
@@ -743,7 +776,7 @@
         const label=el('strong',r.kind);label.title=r.url;
         const phase=el('span',r.phase,'dl-phase');
         phase.dataset.state=r.phase;
-        text.append(label,el('p',[r.scan,detail,r.restart_note,r.issue,r.filtered&&r.filtered+' filtered',r.silent&&r.silent+' for audio review',r.other_links&&r.other_links+' other links'].filter(Boolean).join(' · '),'dl-caption'));
+        text.append(label,el('p',[r.scan,detail,r.failed_posts&&r.failed_posts+(r.failed_posts===1?' failed post':' failed posts'),r.restart_note,r.issue,r.filtered&&r.filtered+' filtered',r.silent&&r.silent+' for audio review',r.other_links&&r.other_links+' other links'].filter(Boolean).join(' · '),'dl-caption'));
         row.append(text,el('span',r.checked+' checked · '+r.saved+' new'+(r.failed?' · '+r.failed+' failed':'')),phase);
         const meter=sourceProgress(r);
         if(meter)row.append(meter);
@@ -782,7 +815,7 @@
       clearTimeout(timer);
       window.removeEventListener('message',onMessage);
       modal.remove();
-      if(fromPost===true && data?.job===requested)task(()=>refresh());
+      if(fromPost===true && data?.job===requested){watchBadge();task(()=>refresh())}
       else refreshDownloads();
     };
     window.addEventListener('message',onMessage);

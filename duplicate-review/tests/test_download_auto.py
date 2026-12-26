@@ -150,7 +150,16 @@ class AutoDownloads(unittest.TestCase):
         self.assertEqual(list(catalog),[digest])
         self.assertIn('twitter:123456',catalog[digest]['sources'])
         self.assertEqual(len(catalog[digest]['origins']),3)
+        # Several occurrences on one source contribute just one file. The same
+        # digest also shows up on a different saved source, with a different URL.
+        self.assertEqual([s['shared_files'] for s in auto.status(self.q.directory)['sources']],[0,0])
+        self.q.observe('twitter123456_0_2',post_url=self.profile+'p/example/',post_id='123457',
+                       post_date='2026-01-02',position=1,child='',source_url='example',
+                       entry_url=self.profile,original_name='same.jpg')
+        rows=auto.status(self.q.directory)['sources']
+        self.assertEqual([(s['photo_count'],s['shared_files']) for s in rows],[(1,1),(1,1)])
         auto.save(self.q,self.url,[],True)
+        self.assertNotIn('shared_files',auto.status(self.q.directory)['sources'][0])
         self.assertEqual(self.q.stored('twitter123456_0_2'),'complete')
 
     def test_one_bad_source_does_not_stop_another(self):

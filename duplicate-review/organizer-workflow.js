@@ -376,9 +376,10 @@ async function openAutoSets(start,focusPost,matchCleared=false){
  matchWorkspace.enter();
  const sourceJob=data.job;
  const missing=data.match_stills-data.match_analyzed;
- const hasMatches=data.sets.some(g=>g.auto_members?.length);
- const firstPass=!start&&!data.sets.length;
- start??=hasMatches?'matched':firstPass?'shoots':'started';
+ const resume=start==='resume'?reviewBookmark():null;
+ if(start==='resume')start=undefined;
+ const firstPass=!start&&!resume&&!data.sets.length;
+ start??=resume?.list||(pendingMatchedSets().length?'matched':!data.sets.length?'shoots':'started');
  const status=el('p');
  status.setAttribute('role','status');
  const actions=el('div',undefined,'row');actions.style.flexWrap='wrap';
@@ -488,8 +489,9 @@ async function openAutoSets(start,focusPost,matchCleared=false){
  }
  if(firstPass&&data.match_analyzed&&!missing)
   status.textContent=data.match_analyzed.toLocaleString()+' photos analyzed. Choose Match photos to create draft Sets.';
- if(start==='matched')await openMatchReview();
- else await openLikelyGroups(start,undefined,focusPost);
+ if(start==='matched')await openMatchReview(resume?.latest?'latest':'all',resume?.key,resume?.offset);
+ else if(resume&&['filmstrip','batch','pairs'].includes(start))await openLikelyGroups(start,0,resume.key);
+ else await openLikelyGroups(start,resume?0:undefined,focusPost,resume?.key);
  if(firstPass&&matchWorkspace.active&&matchMedia('(max-width:800px)').matches)matchWorkspace.browse();
 }
 

@@ -28,6 +28,115 @@ controls=function(){
  $('unassignedOnly').disabled=busy||hideAssigned;
 };
 const sessionKey=()=>data?.scope?'organizer-session:'+data.scope:null;
+// Only remember navigation. A changed inventory, list mode or decision invalidates
+// the old pointer. The request always resolves a fresh queue by content key.
+const reviewLists={matched:'matched Sets',shoots:'suggested shoots',started:'additions',closest:'closest matches',
+ broader:'post order',partial:'partial Sets',filmstrip:'post filmstrip',batch:'batch review',pairs:'photo pairs'};
+let reviewPlace=null;
+function reviewStamp(){
+ return JSON.stringify([data.job,data.scope,data.state.revision,data.image_revision,data.match_stills,data.match_analyzed,suggestionMode()]);
+}
+function rememberReview(list,key,latest=false,finished=false,offset=0){
+ if(!finished&&!key)return;
+ const stamp=reviewStamp(),last=reviewPlace?.stamp===stamp?reviewPlace:null;
+ reviewPlace={list,key:key||'',latest,finished,stamp,offset,visited:Date.now(),
+  shootsDone:list==='shoots'?finished:!!last?.shootsDone,additionsDone:list==='started'?finished:!!last?.additionsDone};
+ scheduleSession();
+}
+function reviewBookmark(){
+ if(!reviewPlace?.key||reviewPlace.finished||reviewPlace.stamp!==reviewStamp())return null;
+ return reviewPlace;
+}
+function pendingMatchedSets(){
+ return data.sets.filter(g=>{
+  if(!g.auto_members?.length)return false;
+  const reviewed=new Set(g.auto_reviewed),members=new Set(g.members);
+  return g.auto_members.some(id=>members.has(id)&&!reviewed.has(id));
+ });
+}
+// The shortcut opens existing review surfaces. Only an explicit first-pass
+// match can start analysis here. Duplicate checks and transfers stay manual.
+function collectionStep(state){
+ const a=state.auto||{},batch=a.batch;
+ if(data.pending_receipt&&!state.running&&!batch?.running)return {label:'Check last import',action:'import'};
+ if(state.running||batch?.running)return {label:'View download progress',action:'downloads'};
+ if(batch?.paused)return {label:'Resume in Downloads',action:'downloads'};
+ if(a.counts?.checking||batch?.screen_error)return {label:'Check duplicates in Downloads',action:'downloads'};
+ if(a.pairs)return {label:'Review duplicates ('+a.pairs+')',action:'duplicates'};
+ if(a.counts?.duplicate)return {label:'Check duplicates in Downloads',action:'downloads'};
+ const resume=reviewBookmark();
+ if(resume)return {label:'Resume '+reviewLists[resume.list],action:'resume'};
+ const pending=pendingMatchedSets().length;
+ if(pending)return {label:'Review matched Sets ('+pending+')',action:'matched'};
+ const missing=data.match_stills-data.match_analyzed;
+ const last=reviewPlace?.stamp===reviewStamp()?reviewPlace:null;
+ if(!data.sets.length&&data.match_remaining>1&&(missing||!last?.shootsDone))
+  return {label:missing?'Analyze and match photos':'Find draft Sets',action:'first'};
+ if(data.match_remaining>1&&!last?.shootsDone)
+  return {label:'Review suggested shoots',action:'shoots'};
+ if(data.match_remaining&&data.sets.length&&!last?.additionsDone)
+  return {label:'Check Set additions',action:'started'};
+ if(data.individuals?.length||data.sets.some(g=>g.saved&&g.count&&(g.applied_partial||g.purgatory_edited||
+    !(g.under_review?g.review_applied_at:g.applied_at)||g.updated>(g.under_review?g.review_applied_at:g.applied_at))))
+  return {label:'Preview Library import',action:'import'};
+ if(!data.match_stills&&!data.sets.length&&!data.posts.length){
+  if(batch?.rows?.some(r=>r.phase==='Stopped'||r.failed_posts>0))
+   return {label:'Review stopped downloads',action:'downloads'};
+  if(!a.sources?.length)return {label:'Add download sources',action:'downloads'};
+  if(!batch||a.sources.some(s=>!batch.rows?.some(r=>r.url===s.url)))
+   return {label:'Start download in Downloads',action:'downloads'};
+ }
+ return null;
+}
+let intakeStatus=null;
+const nextStep=button('',()=>{
+ if(!sessionReady||busy||!data?.job||intakeStatus?.job!==data.job||data.progress.running||data.inventory_running)return;
+ const step=collectionStep(intakeStatus.state);
+ if(!step||step.action!==nextStep.dataset.action)return;
+ if(step.action==='downloads')return $('openDownloads').click();
+ if(step.action==='duplicates')return document.dispatchEvent(new Event('review-post-duplicates'));
+ if(step.action==='import')return $('applyDrafts').click();
+ if(step.action!=='first')return task(()=>openAutoSets(step.action));
+ task(async()=>{
+  const job=data.job;
+  const revision=data.state.revision;
+  await refresh();
+  if(revision!==data.state.revision||draftSerial!==(data.state.draft_serial||0))
+   return toast('Draft changed in another window. Reopen this collection before matching.');
+  const state=await api('download-status',{job});
+  setIntakeStatus(job,state);
+  if(job!==data.job||collectionStep(state)?.action!=='first'||data.progress.running)
+   return toast('The collection changed. Check the current step before matching.');
+  await openAutoSets(undefined,undefined,true);
+ });
+},'small');
+nextStep.id='collectionNext';nextStep.hidden=true;
+$('search').before(nextStep);
+function setIntakeStatus(job,state){
+ if(job!==data?.job)return;
+ intakeStatus={job,state};
+ drawCollectionStep();
+}
+function drawCollectionStep(){
+ const step=data?.job&&intakeStatus?.job===data.job&&!data.inventory_running&&!data.progress.running&&collectionStep(intakeStatus.state);
+ nextStep.hidden=!step;
+ if(!step)return;
+ nextStep.disabled=busy||!sessionReady;
+ nextStep.dataset.action=step.action;
+ nextStep.textContent=step.label+' →';
+ nextStep.title=step.action==='first'?'Analyze photos and create draft Sets for your review. Nothing is imported.':
+  step.action==='resume'?'Return to the last review. Only saved decisions carry over.':step.label;
+}
+const collectionControls=controls;
+controls=function(){collectionControls();drawCollectionStep()};
+function cachedSession(){
+ try{return JSON.parse(localStorage.getItem(sessionKey())||'null')}catch{return null}
+}
+function latestReview(...places){
+ const stamp=reviewStamp();
+ return places.filter(p=>p?.stamp===stamp&&Object.hasOwn(reviewLists,p.list)&&typeof p.key==='string')
+  .sort((a,b)=>(b.visited||0)-(a.visited||0))[0]||null;
+}
 function captureSession(){
  const ui={savedAt:Date.now(),tab,limit,columns:Number($('columns').value),sidebarWidth:sidebarWidth||defaultSidebarWidth(),
   highlight:$('workspace').classList.contains('highlight-unassigned'),relatedVisible:$('workspace').classList.contains('show-related'),
@@ -35,6 +144,9 @@ function captureSession(){
   gridScroll:$('grid').scrollTop,navScroll:document.querySelector('.workspace>nav').scrollTop,suggestionsScroll:$('suggestions').scrollTop};
  for(const id of ['search','sourceFilter','filter','postSort','setFilter','setSort','order'])ui[id]=$(id).value;
  if(view)ui.view={kind:currentKind,id:currentId,offset};
+ // Closing an idle window updates layout, never the time of its last review.
+ const place=latestReview(reviewPlace,data.state.ui?.match,cachedSession()?.match);
+ if(place)ui.match=place;
  return ui;
 }
 function saveSession(leaving=false){
@@ -46,8 +158,10 @@ function saveSession(leaving=false){
 }
 function scheduleSession(){if(!sessionReady)return;clearTimeout(sessionTimer);sessionTimer=setTimeout(()=>saveSession().catch(e=>toast(e.message)),250)}
 function restoreSession(){
- let ui=data.state.ui||{};
- try{const cached=JSON.parse(localStorage.getItem(sessionKey())||'null');if(cached&&Number(cached.savedAt)>Number(ui.savedAt||0))ui=cached}catch{}
+ draftSerial=data.state.draft_serial||0;
+ const server=data.state.ui||{},cached=cachedSession();
+ const ui=cached&&Number(cached.savedAt)>Number(server.savedAt||0)?cached:server;
+ reviewPlace=latestReview(server.match,cached?.match);
  tab=ui.tab==='sets'?'sets':ui.tab==='posts'?'posts':tab;
  for(const id of ['search','sourceFilter','filter','postSort','setFilter','setSort','order'])if(typeof ui[id]==='string'){
   if(id==='search'||[...$(id).options].some(o=>o.value===ui[id]))$(id).value=ui[id];

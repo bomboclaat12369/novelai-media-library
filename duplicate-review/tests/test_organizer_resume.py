@@ -1,10 +1,50 @@
-import copy,tempfile,unittest
+import copy,json,tempfile,unittest
 from test_organizer import fixture
 from test_organizer_evidence import add_large_post
 from organizer import Organizer
 from bulk.workbench import Workbench
 
 class ResumeTests(unittest.TestCase):
+ def test_review_navigation_does_not_follow_last_window_to_close(self):
+  with tempfile.TemporaryDirectory() as temp:
+   _,_,org,ids=fixture(temp)
+   def session(ui):return org.mutate('session',{'job':'fixture-job','ui':ui})
+   stamp=['fixture-job',org.scope,0,org.image_revision,23,23,'photoshoot']
+   here=dict(list='matched',key='one',stamp=json.dumps(stamp),offset=24,visited=10)
+   session(dict(savedAt=11,match=here))
+   session(dict(savedAt=100,search='other window'))
+   self.assertEqual(org.state()['ui']['match']['offset'],24)
+   session(dict(savedAt=90,match=dict(here,visited=80,key='two',finished=True,shootsDone=True)))
+   session(dict(savedAt=105,match=here,search='latest layout'))
+   session(dict(savedAt=110,match=dict(here,stamp=json.dumps(stamp[:2]+[1]+stamp[3:]),visited=109)))
+   self.assertEqual(org.state()['ui']['match']['key'],'two')
+   self.assertTrue(org.state()['ui']['match']['shootsDone'])
+   org.mutate('save',dict(job='fixture-job',revision=0,name='New Set',ids=[ids[3]]))
+   self.assertEqual(org.state()['revision'],1)
+   session(dict(savedAt=120,match=dict(here,visited=120)))
+   self.assertNotIn('match',org.state()['ui'])
+
+ def test_old_draft_write_cannot_erase_a_different_windows_selection(self):
+  with tempfile.TemporaryDirectory() as temp:
+   _,_,org,ids=fixture(temp)
+   form=dict(job='fixture-job',scope=org.scope,revision=0,draft_serial=0,ids=[ids[0]],new_name='My picks')
+   saved=org.mutate('draft',form)
+   self.assertEqual(org.mutate('draft',form),saved)
+   with self.assertRaisesRegex(ValueError,'another window'):
+    org.mutate('draft',dict(form,ids=[],new_name=''))
+   self.assertEqual(org.state()['selection'],[ids[0]])
+   self.assertEqual(org.state()['new_name'],'My picks')
+   org.mutate('draft',dict(form,draft_serial=saved['draft_serial'],ids=[ids[1]]))
+   self.assertEqual(org.state()['selection'],[ids[1]])
+
+ def test_review_bookmark_is_navigation_only(self):
+  place=dict(list='shoots',key='likely:example',stamp='current inventory',latest=False,finished=False,
+             shootsDone=False,additionsDone=True)
+  prefs=Organizer.session_preferences({'match':dict(place,session='expired',checked_ids=['photo'],action='approve')})
+  self.assertEqual(prefs,{'match':place})
+  for malformed in (None, 'shoots', dict(place,key='x'*501),dict(place,list='delete'),dict(place,stamp=[])):
+   self.assertEqual(Organizer.session_preferences({'match':malformed}),{})
+
  def test_session_survives_restart_and_stale_saves_without_touching_drafts(self):
   with tempfile.TemporaryDirectory() as temp:
    engine,bulk,org,ids=fixture(temp)

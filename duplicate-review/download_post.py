@@ -630,6 +630,7 @@ if __name__ == "__main__":
     parser.add_argument("--thread-token", type=lambda value: uuid.UUID(value).hex)
     parser.add_argument("--auto-mode",choices=('photos','both'))
     parser.add_argument("--full-scan",action="store_true")
+    parser.add_argument("--retry-failed",action="store_true")
     parser.add_argument("--archive", type=Path, action="append", default=[])
     parser.add_argument("--preview-stdin", action="store_true")
     parser.add_argument("--cookies", type=Path, required=True)
@@ -667,7 +668,7 @@ if __name__ == "__main__":
                                 pacing=pacing, list_links=link is None, saved_link=link)
             phase = index.download(args.thread_token,
                 lambda url, page: fetch_page(url, page, args.cookies,with_total=True),
-                process, marker.exists, transfer=process, pacing=pacing,
+                process, marker.exists, transfer=process, pacing=pacing, retry_failed=args.retry_failed,
                 resolve_local=lambda db,post,link: local_file_link(queue,db,post,link,keys,index.url))
             if not args.auto_mode:
                 marker.unlink(missing_ok=True)

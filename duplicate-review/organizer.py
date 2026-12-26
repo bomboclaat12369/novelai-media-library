@@ -575,7 +575,12 @@ class Organizer:
         with self.lock,self.bulk.lock:
             self.bind(check_downloads=True);self.refresh_library_placement(force=True, snapshot=placement,recover=True)
             self.refresh_replacement_vectors()
-            state=self.state();state.pop('save_receipts',None);state['selection']=[i for i in state.get('selection',[]) if i in self.catalog and i not in self.discarded]
+            with self.db() as db:
+                state=self.state(db)
+                transfer=self._transfer_record(db)
+            pending_receipt=bool(transfer and 'plan' in transfer and transfer.get('job')==self.bound[0]
+                                 and transfer.get('revision')==state['revision'])
+            state.pop('save_receipts',None);state['selection']=[i for i in state.get('selection',[]) if i in self.catalog and i not in self.discarded]
             sets=self.sets(show_hidden_counts=True);assigned={i for g in sets.values() for i in g['members']}
             reference=state.get('suggestion_reference')
             if reference not in self.catalog or reference in self.discarded or self.catalog[reference].get('quarantine_only'):state['suggestion_reference']='';reference=None
@@ -605,6 +610,7 @@ class Organizer:
             return {'job':(self.bulk.current or {}).get('id'),'section_id':(self.bulk.current or {}).get('section_id'),'roots':(self.bulk.current or {}).get('config',{}).get('roots',[]),'inventory_running':bool((self.bulk.current or {}).get('running')),'scope':self.scope,'collections':self.bulk.collections(),'posts':posts,'source_galleries':galleries,'image_revision':self.image_revision,'sets':self.set_summaries(sets),
                 'individuals':self.individual_imports(),'up_next':self.pinned_ids(state),'later_count':sum(p['status']=='deferred' for p in posts),
                 'match_stills':len(stills),'match_analyzed':len(stills.intersection(self.vector_by_id)),
+                'pending_receipt':pending_receipt,'match_remaining':len(organizer_auto_sets.remaining(self,sets)),
                 'reference_image':self.image(reference)|{'analyzed':reference in self.vector_by_id} if reference else None,'category_catalog':self.category_catalog(),'state':state,'images':total,'unresolved':sum(bool(r.get('quarantine_only')) for i,r in self.catalog.items() if i not in self.discarded),'indexed':sum(i in self.vector_by_id for i,r in self.catalog.items() if not r.get('quarantine_only') and i not in self.discarded),
                 'unassigned_count':sum(not r.get('quarantine_only') and i not in self.discarded and i not in assigned for i,r in self.catalog.items()),'unsorted_count':len(self.unsorted_ids()),'discarded_count':sum(not self.catalog[i].get('quarantine_only') for i in self.discarded),
                 'progress':dict(self.job),'inventory_complete':bool((self.bulk.current or {}).get('inventory_complete') or (self.bulk.current or {}).get('complete'))}
@@ -1027,7 +1033,7 @@ class Organizer:
             with self.db() as db:self.put_state(db,state)
             return {'choice':choice}
 
-    def related(self,body,*,review=False,group_window=None,shoots=False):
+    def related(self,body,*,review=False,group_window=None,shoots=False,group_pool=None,skip_focused=()):
         with self.lock,self.bulk.lock:
             self.bind()
             if 'scope' in body:self.check_selection_scope(body.get('job'),body['scope'])
@@ -1086,6 +1092,9 @@ class Organizer:
                         else (score,ident,reason) for score,ident,reason in ranked[:90]]
                 ranked[:90] = sorted(head,key=lambda r:(-r[0],r[1]))
             counts={}
+            if group_pool is not None:
+                # Inspect a sibling's other views only if they passed this search's filters.
+                group_pool.update(i for _,i,_ in ranked if i not in checks)
             if focus:
                 # Only a presentation boundary. The wider list remains accessible.
                 cutoff=FOCUSED_SCORE if group_review else .82
@@ -1098,6 +1107,9 @@ class Organizer:
                         group_window.update((i,score) for score,i,_ in ranked[:90] if i not in checks)
                 if body.get('focused'):
                     ranked=ranked[:strong]
+                    if skip_focused:
+                        ranked=[r for r in ranked if r[1] not in skip_focused]
+                        counts['strong']=len(ranked)
             # Keep strong individual matches together without expanding the
             # 30-photo threshold for Check all and two-way approval.
             page_size=90 if shoots and group_review and body.get('focused') else 30
@@ -1199,6 +1211,17 @@ class Organizer:
             if isinstance(value.get(key),str):result[key]=value[key][:500]
         for key in ('unassignedOnly','hideAssigned','highlight','relatedVisible'):
             if isinstance(value.get(key),bool):result[key]=value[key]
+        # A bookmark only. Never restore a temporary server session, proposed
+        # membership, or a pending action from browser preferences.
+        match=value.get('match')
+        if isinstance(match,dict) and match.get('list') in ('matched','shoots','started','closest','broader','partial','filmstrip','batch','pairs'):
+            if all(isinstance(match.get(k),str) and len(match[k])<=500 for k in ('key','stamp')):
+                result['match']={'list':match['list'],'key':match['key'],'stamp':match['stamp'],
+                                 'latest':match.get('latest') is True,'finished':match.get('finished') is True,
+                                 'shootsDone':match.get('shootsDone') is True,'additionsDone':match.get('additionsDone') is True}
+                for key,maximum in [('visited',10000000000000),('offset',1000000)]:
+                    number=match.get(key)
+                    if type(number) is int and 0<=number<=maximum:result['match'][key]=number
         for key,maximum in [('limit',1000000),('columns',8),('sidebarWidth',5000),('sidebarOffset',1000000),('relatedOffset',1000000),('gridScroll',100000000),('navScroll',100000000),('suggestionsScroll',100000000),('savedAt',10000000000000)]:
             n=value.get(key)
             if isinstance(n,(int,float)) and 0<=n<=maximum:result[key]=int(n)
@@ -1266,8 +1289,20 @@ class Organizer:
                 ui=self.session_preferences(body.get('ui'))
                 with self.db() as db:
                     db.execute('BEGIN IMMEDIATE');state=self.state(db)
-                    if ui.get('savedAt',0)<state.get('ui',{}).get('savedAt',0):return {'saved':False,'stale':True}
-                    self.put_state(db,dict(state,ui=ui))
+                    previous=state.get('ui',{})
+                    # Layout can change on pagehide. Only navigation advances a bookmark.
+                    stale=ui.get('savedAt',0)<previous.get('savedAt',0)
+                    merged=dict(previous if stale else ui)
+                    merged.pop('match',None)
+                    for place in (previous.get('match'),ui.get('match')):
+                        if not place:continue
+                        try:stamp=json.loads(place['stamp'])
+                        except (ValueError,TypeError,KeyError,RecursionError):continue
+                        if not isinstance(stamp,list) or len(stamp)!=7 or stamp[:4]!=[
+                            self.bound[0],self.scope,state.get('revision',0),self.image_revision]:continue
+                        if place.get('visited',0)>merged.get('match',{}).get('visited',-1):merged['match']=place
+                    if stale and merged==previous:return {'saved':False,'stale':True}
+                    self.put_state(db,dict(state,ui=merged))
                 return {'saved':True}
             if action=='draft':
                 fields={}
@@ -1285,8 +1320,16 @@ class Organizer:
                     if 'revision' in body and body['revision']!=state.get('revision',0):
                         raise OrganizerRevisionChanged('Review changed in another window. Refresh before saving your draft.')
                     if 'new_categories' in body:fields['new_categories']=self.categories(body['new_categories'],state.get('new_categories',[]))
-                    self.put_state(db,dict(state,**fields))
-                return {'saved':True}
+                    # Draft edits share a review revision. Check the form's own
+                    # serial inside the transaction, including on deferred writes.
+                    serial=state.get('draft_serial',0)
+                    defaults={'selection':[],'new_colors':[],'new_categories':[],'new_favorite':False}
+                    if any(state.get(k,defaults.get(k,''))!=v for k,v in fields.items()):
+                        if body.get('draft_serial',serial)!=serial:
+                            raise OrganizerRevisionChanged('Draft changed in another window. Reopen the collection before saving.')
+                        serial+=1
+                    self.put_state(db,dict(state,draft_serial=serial,**fields))
+                return {'saved':True,'draft_serial':serial}
             if int(body.get('revision',-1))!=state.get('revision',0):raise OrganizerRevisionChanged('Review changed in another window. Reload before saving.')
             match_result=None
             main_preset_result=None
@@ -1302,7 +1345,7 @@ class Organizer:
                     raise ValueError('Wait until the inventory is ready before saving this shoot.')
                 self.refresh_library_placement(force=True,include_rapid=True)
             viewer_change=body.get('viewer_photo') and action in ('save','queue_individuals','discard')
-            if viewer_change or likely_action or strip_action or split_action or action=='merge_likely_post' or (action=='undo' and (state.get('undo') or {}).get('split_review')):
+            if viewer_change or likely_action or strip_action or split_action or action in ('merge_likely_post','separate_likely') or (action=='undo' and (state.get('undo') or {}).get('split_review')):
                 self.check_collection_idle(body)
                 self.refresh_library_placement(force=True,include_rapid=bool(viewer_change) or strip_action or likely_action,
                     include_set_names=strip_action or action in ('approve_likely','merge_likely_post'))
@@ -1436,6 +1479,8 @@ class Organizer:
                             item=self.catalog[ident];row={'hashes':sorted(self.hashes(ident)),'name':self.image(ident)['name'],'character_id':owner,'library_instance':body.get('library_instance') or (self.bulk.current or {}).get('config',{}).get('library_instance'),'options':options,'created':time.time()}
                             db.execute('INSERT OR REPLACE INTO individual_imports VALUES (?,?,?)',(self.scope,item['sha'],json.dumps(row)))
                     if not quick:state['selection']=[]
+                elif action=='separate_likely':
+                    review=organizer_likely_sets.separate_groups(self,body,state,db)
                 elif action=='dismiss_likely':
                     context=organizer_likely_sets.DISMISSED
                     db.execute('INSERT INTO rejected VALUES (?,?,?)',(self.scope,context,offer['key']))
@@ -1821,6 +1866,8 @@ class Organizer:
             if action=='approve-video' or (action=='undo' and undo.get('video_match')):
                 self.bound=None
                 self.bind()
+            if action=='separate_likely':
+                review.revision=state['revision']
             if likely_action or action=='merge_likely_post':
                 review.revision=state['revision']
                 review.rows=rows

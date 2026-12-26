@@ -417,6 +417,122 @@ class ShootTests(unittest.TestCase):
         first['parent_group'] = 'remainder'
         self.assertIsNone(offer())
 
+    def test_linked_views_are_individual_and_require_both_directions(self):
+        from unittest.mock import Mock, patch
+        from organizer_likely_sets import linked_groups
+        first = dict(key='a', members=list('0123'))
+        second = dict(key='b', members=list('4567'))
+        org = Mock(catalog=self.items,vector_by_id=self.vectors)
+        window = {'4':.91, '5':.81}
+        reverse = {'0':.85, '1':.81}
+        def rank(*args, group_window, group_pool, **kw):
+            group_window.update(reverse)
+            group_pool.update(first['members'])
+        org.related.side_effect = rank
+        def run(**kw):
+            options = dict(pool=set(second['members']),existing=set(),available=set(self.items),
+                           mixed=set(),dismissed=set(),unassigned_only=True)
+            return linked_groups(org,[first,second],first,window,**(options|kw))
+        part, = run()
+        self.assertEqual(part['linked'],list('45'))
+        self.assertTrue(part['individual'])
+        self.assertFalse(part['strong'])
+        self.assertNotIn('join_key',part)
+        self.assertFalse(run(pool=set('456')))
+        self.assertFalse(run(available=set(self.items)-{'6'}))
+        self.assertFalse(run(mixed={'forum:mix'}))
+        self.assertFalse(run(existing={2}))
+        with patch('suggested_shoots.outfit_warning',return_value=True):
+            self.assertFalse(run())
+        window['4']=.85
+        self.assertFalse(run())
+        reverse['0']=.91
+        self.assertTrue(run())
+        reverse.pop('1')
+        self.assertFalse(run())
+        first['outfit_parent']=second['outfit_parent']='split'
+        self.assertFalse(run(browsing={'5'}))
+
+    def test_separate_pending_groups_is_exact_symmetric_and_undoable(self):
+        from test_likely_sets import split_source_posts
+        from organizer_likely_sets import SEPARATE_GROUPS
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as directory:
+            engine,bulk,org,ids=fixture(directory)
+            split_source_posts(bulk,ids)
+            org.bound=None
+            job=bulk.current['id']
+            original=load_page(org,dict(job=job,breadth='shoots',offset=1))
+            request=dict(job=job,session=original['session'],key=original['key'])
+            members=[p['id'] for p in original['photos']]
+            before=org.sets()
+            result=load_page(org,dict(request,related=True,ids=members,focused=True))
+            part=result['fragments'][0]
+            other=part['ids']
+            pair=dict(request,other_key=part['key'],revision=org.state().get('revision',0))
+            with self.assertRaises(ValueError):
+                org.mutate('separate_likely',dict(pair,other_key=original['key']))
+            import tracking
+            with patch.object(tracking.journal(),'event',side_effect=RuntimeError('journal failed')):
+                with self.assertRaises(RuntimeError):
+                    org.mutate('separate_likely',pair)
+            org.mutate('separate_likely',pair)
+            with self.assertRaises(ValueError):
+                org.mutate('separate_likely',pair)
+            self.assertEqual(org.state()['undo']['context'],SEPARATE_GROUPS)
+            with self.assertRaises(ValueError):
+                org.mutate('approve_likely',dict(request,revision=org.state()['revision'],ids=members+other,
+                           join_key=part['key'],target='',name='Stale join'))
+            def check(key,seed,hidden):
+                page=load_page(org,dict(job=job,breadth='shoots',focus_group=key))
+                self.assertEqual(page['key'],key)
+                self.assertEqual(page['total'],original['total'])
+                self.assertFalse({p['id'] for post in page['additions'] for p in post['photos']}.intersection(hidden))
+                query=dict(job=job,session=page['session'],key=key,related=True,ids=seed)
+                focused=load_page(org,dict(query,focused=True))
+                self.assertFalse({p['id'] for p in focused['images']}.intersection(hidden))
+                wide=load_page(org,dict(query,focused=False))
+                self.assertFalse(any(set(g['ids']).intersection(hidden) for g in wide.get('browse_groups',[])))
+                self.assertTrue({p['id'] for p in wide['images']}.intersection(hidden))
+            check(original['key'],members,other)
+            check(part['key'],other,members)
+            self.assertEqual(org.sets(),before)
+            org.mutate('undo',dict(job=job,revision=org.state()['revision']))
+            page=load_page(org,dict(job=job,breadth='shoots',focus_group=original['key']))
+            again=load_page(org,dict(request,session=page['session'],related=True,ids=members,focused=True))
+            self.assertEqual(again['fragments'][0]['join_key'],part['key'])
+            self.assertEqual(org.sets(),before)
+
+    def test_linked_group_offers_no_join_and_saves_only_explicit_picks(self):
+        import json
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as directory:
+            _,bulk,org,ids=fixture(directory)
+            partial_outfit(bulk,org,ids)
+            job=bulk.current['id']
+            page=load_page(org,dict(job=job,breadth='shoots'))
+            members=[p['id'] for p in page['photos']]
+            keys=dict(job=job,session=page['session'],key=page['key'])
+            # Isolate the fallback from the regular 5-of-6 comparison.
+            with patch('organizer_likely_sets.comparison_groups',return_value=[]):
+                result=load_page(org,dict(keys,related=True,ids=members,focused=True))
+            part,=result['comparisons']
+            self.assertTrue(part['linked'])
+            self.assertNotIn(ids[-1],part['linked'])
+            self.assertIn(ids[-1],part['ids'])
+            before=org.sets()
+            save=dict(keys,revision=org.state().get('revision',0),target='',name='Cross post',keep_remaining=True)
+            with self.assertRaises(ValueError):
+                org.mutate('approve_likely',dict(save,ids=members+part['ids'],join_key=part['key']))
+            chosen=members+[ids[-1]]
+            org.mutate('approve_likely',dict(save,ids=chosen))
+            self.assertEqual(org.sets()[org.state()['undo']['id']]['members'],chosen)
+            with org.db() as db:
+                event=json.loads(db.execute("SELECT payload FROM tracking_events WHERE kind='decision.approved_likely_group'").fetchone()[0])
+            self.assertEqual(event['visual_suggestions_selected'][ids[-1]]['comparison_rule'],'linked-views-v1')
+            org.mutate('undo',dict(job=job,revision=org.state()['revision']))
+            self.assertEqual(org.sets(),before)
+
     def test_approve_both_requires_offer_and_saves_one_undoable_decision(self):
         import json
         from test_likely_sets import split_source_posts

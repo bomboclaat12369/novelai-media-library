@@ -11,6 +11,7 @@ from set_matching import WEIGHTS, channel_agreement, evidence_vectors, independe
 RULE = 'shoot-neighbors-v4'
 RECOVERY = 'outfit-neighbors-v2'
 POST_PARTNERS = 'remaining-post-partners-v1'
+CROSS_POST_VIEWS = 'cross-post-outfit-views-v1'
 SETTING_FLOOR = .4
 MAX_SHOOT = 80
 
@@ -263,9 +264,10 @@ def outfit_warning(members, vectors):
     return bool(len(dressed)>=3 and (dressed @ dressed.T).min()<.70)
 
 
-def outfit_links(ids, matrix, sources, index):
+def outfit_links(ids, matrix, sources, index, *, top=None):
     """Compare nearby views and small upload runs, including inside large compilations."""
-    top = neighborhoods(matrix)
+    if top is None:
+        top = neighborhoods(matrix)
     row_by_id = {ident:i for i,ident in enumerate(ids)}
     floor = [float(matrix[i] @ matrix[row[-1]]) for i,row in enumerate(top)]
     details = matrix[:,:768] @ clothing.detail_axes().T / np.sqrt(WEIGHTS[0])
@@ -322,6 +324,43 @@ def outfit_links(ids, matrix, sources, index):
     return sorted(seeds), edges, sorted(partners)
 
 
+def cross_post_views(items, valid, ids, sources, index, matrix, top, taken, dismissed):
+    """Manual last pass. Never remove stronger competitors before comparing ranks."""
+    for a,i in enumerate(ids):
+        b = top[a][0]
+        if b <= a or top[b][0] != a or a in taken or b in taken:
+            continue
+        j = ids[b]
+        if not sources[a] or not sources[b] or items[i]['sources'].keys() & items[j]['sources'].keys():
+            continue
+        score = float(matrix[a] @ matrix[b])
+        lead = score - max(float(matrix[n] @ matrix[top[n][1]]) for n in (a,b))
+        if (score < .75 or lead < .025 or not independent_photos(items,[i,j])
+                or not np.all(channel_agreement(matrix[a],matrix[b]) >= [.75,.60,.60])):
+            continue
+        views = matrix[[a,b],:768] / np.sqrt(WEIGHTS[0])
+        if (not all(r['state']=='present' for r in clothing.classify(views))
+                or np.linalg.norm((views[0]-views[1]) @ clothing.detail_axes().T) > .09
+                or outfit_warning([i,j],valid)):
+            continue
+        # The same room or color isn't enough. Clothing must independently
+        # pick the same two photos, with no tied alternatives.
+        ranks = views @ matrix[:,:768].T
+        best = min(ranks[0,b],ranks[1,a])
+        ranks[:,[a,b]] = -np.inf
+        if best <= ranks.max():
+            continue
+        key = proposal_key(items,[i,j],None)
+        if key in dismissed:
+            continue
+        posts = {ids[n]:min(sources[n],key=lambda p:(len(index.orders[p]),p)) for n in (a,b)}
+        yield dict(key=key,members=[i,j],posts=posts,positions={k:index.positions[p][k]+1 for k,p in posts.items()},
+                   outfit_warning=False,check_individually=True,target=None,alternatives=[],references=[],
+                   source_links=[],reference_evidence={},rule_version=CROSS_POST_VIEWS,
+                   run_reason='Closest clothing and photo matches across different posts. Check both before saving.',
+                   strength=round(score,6),neighbor_margin=round(lead,6))
+
+
 def recover(items, vectors, index, families, mixed, dismissed, reserved):
     """Look for remaining groups after existing shoots and pairs have first choice."""
     known = {h for i in reserved for h in families[i]}
@@ -340,7 +379,9 @@ def recover(items, vectors, index, families, mixed, dismissed, reserved):
     def origin(posts):
         return min(posts, key=lambda p:(len(index.orders[p]),p), default=None)
 
-    seeds, edges, partners = outfit_links(ids, np.stack([valid[i] for i in ids]), sources, index)
+    matrix = np.stack([valid[i] for i in ids])
+    top = neighborhoods(matrix)
+    seeds, edges, partners = outfit_links(ids, matrix, sources, index, top=top)
     taken, rows = set(), []
     for _, i, j in seeds:
         if i in taken or j in taken:
@@ -414,6 +455,7 @@ def recover(items, vectors, index, families, mixed, dismissed, reserved):
                            reference_evidence={},rule_version=POST_PARTNERS,
                            run_reason='Closest remaining match in the same post. Check for a larger Set.',
                            strength=round(-score,5),neighbor_margin=round(lead,6)))
+    result.extend(cross_post_views(items,valid,ids,sources,index,matrix,top,taken,dismissed))
     return result
 
 

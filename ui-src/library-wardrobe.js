@@ -145,8 +145,29 @@ progress{accent-color:var(--gold);width:230px;height:7px}
 #link img{height:60px}
 @media(max-width:1100px){.bar{margin-inline:9px}.bar button{padding:7px}.choice button{padding:5px 8px}header .muted,header .sep{display:none}header{gap:7px;padding:0 13px}}
 @media(max-width:850px){aside{height:300px}header{height:auto;min-height:52px;flex-wrap:wrap;padding-block:8px}#counts{display:none}.bar{margin-bottom:7px}}
+#drafts{background:var(--bg);color:var(--paper);padding:0;border:1px solid #514638;border-radius:14px;
+  width:min(1220px,96vw);max-height:94dvh;overflow:auto}
+#drafts::backdrop{background:#090807dc}
+#drafts .row{padding:14px 20px;flex-wrap:wrap}
+#drafts .row:first-child{border-bottom:1px solid var(--line)}
+#drafts button{padding:8px 12px;background:var(--lift)}
+#drafts h2{font:23px Georgia,serif;margin:0}
+#draftGrid{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(350px,1fr)}
+#draftImage{display:grid;place-items:center;background:#0c0b0a;min-height:50vh}
+#draftImage img{width:100%;height:min(72vh,840px);object-fit:contain}
+#draftBody{padding:22px;min-width:0;overflow-wrap:anywhere}
+#draftBody .row{padding:12px 0 0}
+#draftBody textarea{width:100%;min-height:102px;resize:vertical}
+#draftBody p{margin:8px 0 16px}
+#draftBody button[aria-pressed=true]{color:var(--gold);box-shadow:inset 0 0 0 1px var(--gold)}
+#drafts #approve{background:var(--gold);color:#201708;font-weight:600}
+#drafts button:disabled{opacity:.5;cursor:default}
+#draftIssue{color:#ffbb9d}
+#draftStatus{padding:0 20px 16px}
+#draftStatus:empty{display:none}
+@media(max-width:760px){#draftGrid{display:block}#draftImage{min-height:0}#draftImage img{height:35vh}}
 </style></head><body><header><svg class="logo" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M13 8a3 3 0 1 1 4 3q-1 .4-1 2v2M16 15 3 23q-2 2 1 2h24q3 0 1-2Z"/></svg><strong>Wardrobe</strong><select id="person" aria-label="Profile"></select><small id="counts"></small><div class="spacer"></div>
-<button id="add">+ From Sets</button><button id="random">Random</button><button id="exit">Close</button></header>
+<button id="reviewDrafts" disabled>Review drafts</button><button id="add">+ From Sets</button><button id="random">Random</button><button id="exit">Close</button></header>
 <main><aside><label class="tools"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg><input type="search" placeholder="Find an outfit or color" aria-label="Find an outfit or color" id="search"></label>
 
 <div class="bar"><select id="color" aria-label="Color"></select><select id="kind" aria-label="Outfit type"></select></div>
@@ -156,7 +177,7 @@ progress{accent-color:var(--gold);width:230px;height:7px}
 <div id="stage"><img id="photo" alt="" tabindex="0" role="button" aria-label="Enlarge reference"><span id="err" hidden>Reference unavailable</span><progress id="loading" hidden></progress><span id="source"></span><button id="close">Close</button></div></div><div class="strip" id="views"></div></figure>
 <article><div id="empty" hidden></div><div id="pane" hidden>
 <div class="row"><div class="eyebrow" id="meta"></div><div class="tall"><button id="fav" aria-label="Favorite outfit" title="Favorite outfit"></button><button id="prev" aria-label="Previous outfit" title="Previous outfit (←)"></button><button id="next" aria-label="Next outfit" title="Next outfit (→)"></button></div></div>
-<h1 id="title"></h1><div id="origin"></div><hr>
+<h1 id="title"></h1><div id="origin"></div><small id="reviewedSource" hidden></small><hr>
 <div class="row"><h2>NovelAI</h2><div class="choice" id="length"><button id="quick">Quick</button><button id="standard">Standard</button><button id="detail">Detailed</button></div></div>
 <textarea id="text" maxlength="1600" spellcheck="true" aria-label="Editable outfit description" placeholder="Write the outfit description for this length…"></textarea>
 <div class="controls"><span id="words"></span><div class="spacer"></div><button id="reset">Reset text</button></div>
@@ -173,6 +194,29 @@ progress{accent-color:var(--gold);width:230px;height:7px}
 <div id="problem" role="alert" hidden></div>
 <button id="link" hidden></button>
 </div></article></main>
+<dialog id="drafts" aria-labelledby="draftHeading">
+<div class="row"><h2 id="draftHeading">Review outfit drafts</h2><span class="spacer"></span>
+<small id="draftCount"></small><button id="endDrafts">Close review</button></div>
+<div id="draftIntro" class="row">
+<span id="draftInfo">Choose a fresh local outfit review (.json) for this Library. Only approved descriptions are saved.</span>
+<input type="file" hidden id="draftFile" accept=".json,application/json"><button id="chooseDrafts">Choose report</button></div>
+<div id="draftGrid" hidden>
+<div id="draftImage"><img id="draftPhoto" alt="Outfit reference"></div>
+<div id="draftBody"><div id="draftMeta" class="eyebrow"></div><h2 id="draftTitle"></h2>
+<div id="draftViews" class="row"></div><p id="draftSource" class="muted"></p>
+<label for="draftText">Suggested Standard description</label>
+<textarea id="draftText" rows="4" maxlength="1600"></textarea>
+<div class="muted" id="draftLabels"></div>
+<details id="draftEdit"><summary>Correct type or colors</summary><div class="mark">
+<label>Type<input class="field" id="draftKind" maxlength="40" list="types"></label>
+<label>Colors, separated by commas<input class="field" id="draftColors" maxlength="400"></label>
+</div></details>
+<p class="muted" id="draftNotes"></p>
+<small id="draftKeep"></small>
+<div class="row"><button id="approve">Approve &amp; save</button><button id="skip">Skip</button></div>
+</div></div>
+<div id="draftStatus" role="status"><progress id="draftBusy" hidden></progress> <span id="draftActivity"></span><span id="draftIssue" role="alert"></span></div>
+</dialog>
 <div id="busy"><span>Opening Wardrobe…</span><progress></progress></div>`;
   // Render against a separate document so Library shortcuts and styles cannot leak into the editor.
 function wardrobe(doc,api) {
@@ -190,7 +234,11 @@ function wardrobe(doc,api) {
   const who=t=>people.get(t.owner)||'Missing profile';
   let items=[],available=[],shown=[],t=null,base=null,mode='standard',view=0,adding=false,pin=null,dirty=false,saving=false;
   const tags=x=>[x.kind,...(x.tags||[])];
-  const validPhotos=x=>x.photos.map(p=>api.photo(p,x.owner)).filter(Boolean);
+  const validPhotos=x=>x.photos.map(p=>{
+    const reviewed=x.outfit_review?.sources.some(s=>s.mid===p.mid);
+    if(reviewed&&!bySet.get(x.sid)?.media_ids.includes(p.mid))return null;
+    return api.photo(p,x.owner,reviewed);
+  }).filter(Boolean);
   const statusLabels={planned:'Want to use',used:'Already used'};
   function fill(id,values,label){
     const node=$(id),prior=node.value;
@@ -323,6 +371,9 @@ function wardrobe(doc,api) {
     $('meta').textContent=who(t)+(t.rank?'   /   Rank '+t.rank:adding?'   /   New outfit':'');
     $('title').textContent=t.title;
     $('origin').textContent=[t.kind,bySet.get(t.sid)?.name||t.source,t.game&&bySet.has(t.sid)?'After Hours':''].filter(Boolean).join(' · ');
+    const evidence=t.outfit_review;
+    $('reviewedSource').hidden=!evidence;
+    if(evidence)$('reviewedSource').textContent='Reviewed '+evidence.checkedOn+' · '+evidence.code+' · '+evidence.label_source;
     $('mark').value=t.status||'';$('notes').value=t.notes||'';
     $('name').value=t.title;$('type').value=t.kind;$('colors').value=t.colors.join(', ');
     $('details').open=adding;
@@ -388,9 +439,139 @@ function wardrobe(doc,api) {
     if(!canLeave()){$(k).value=$(k).dataset.last||'';return}
     remember();filter()
   });
-  function close(){if(canLeave())api.close()}
+  // Review uses only the report's checked references. A Set cover is never a fallback.
+  const review=$('drafts'), wording=$('draftText'), reference=$('draftPhoto');
+  let queue=null, index=0, accepted=0, reviewing=false, primaryDecoded=false, lastSaved=null;
+  const current=()=>queue?.items[index];
+  const edited=()=>!!current()&&(wording.value!==current().standard||
+    $('draftKind').value!==current().kind||$('draftColors').value!==current().colors.join(', '));
+  const leaveDraft=()=>!reviewing&&(!edited()||win.confirm('Discard the edited draft?'));
+  function draftControls(){
+    $('approve').disabled=reviewing||!primaryDecoded||reference.hidden||!wording.value.trim()||!$('draftKind').value.trim();
+    for(const b of review.querySelectorAll('button:not(#approve)'))b.disabled=reviewing;
+    wording.disabled=$('draftKind').disabled=$('draftColors').disabled=reviewing;
+  }
+  function releasePhoto(){
+    if(reference.src)win.URL.revokeObjectURL(reference.src);
+    reference.removeAttribute('src');reference.hidden=true;
+  }
+  function finishDrafts(){
+    if(!leaveDraft())return;
+    releasePhoto();queue=null;review.close();
+    if(lastSaved){
+      clear();$('person').value=lastSaved.owner;mode='standard';
+      toggleAdd(false,lastSaved);lastSaved=null;
+    }
+  }
+  async function reviewTask(label,action){
+    if(reviewing)return;
+    reviewing=true;draftControls();
+    const start=Date.now(),show=()=>{$('draftActivity').textContent=label+' · '+Math.floor((Date.now()-start)/1000)+'s'};
+    $('draftBusy').hidden=false;$('draftIssue').textContent='';show();
+    const timer=win.setInterval(show,1000);
+    try{await action()}
+    catch(error){$('draftIssue').textContent=error.message}
+    finally{
+      win.clearInterval(timer);$('draftBusy').hidden=true;$('draftActivity').textContent='';
+      reviewing=false;draftControls()
+    }
+  }
+  const draftRequest=()=>({token:queue.token,index});
+  async function showReference(view){
+    const draft=current(),source=draft.sources[view];
+    releasePhoto();
+    [...$('draftViews').children].forEach((b,k)=>pressed(b,k===view));
+    $('draftSource').textContent='Local outfit review · '+queue.checkedOn+' · '+draft.code+' · Photo '+source.mid.slice(0,8);
+    const blob=await api.preview({...draftRequest(),view});
+    reference.src=win.URL.createObjectURL(blob);
+    try{await reference.decode()}
+    catch{releasePhoto();throw Error('Reference unavailable. Skip this draft or load a fresh review.')}
+    reference.hidden=false;
+    if(view===0)primaryDecoded=true;
+    if(!primaryDecoded)$('draftIssue').textContent='Open the primary photo before approving, or skip this draft.';
+  }
+  async function nextDraft(){
+    releasePhoto();primaryDecoded=false;
+    const d=current(),total=queue.items.length;
+    $('draftIntro').hidden=!!d;$('draftGrid').hidden=!d;
+    $('draftCount').textContent=d?(index+1)+' of '+total+' · '+accepted+' saved':'';
+    if(!d){
+      $('draftInfo').textContent=accepted+' saved · '+(total-accepted)+' skipped · '+queue.omitted+
+        ' held or already described. '+(accepted?'Close review to see the saved wording.':'No changes saved.');
+      $('endDrafts').textContent=accepted?'View saved outfit':'Close review';
+      return;
+    }
+    $('draftMeta').textContent=d.person+' · Set · '+d.set_name;
+    $('draftTitle').textContent=d.title;
+    wording.value=d.standard;
+    $('draftKind').value=d.kind;$('draftColors').value=d.colors.join(', ');
+    $('draftEdit').open=false;$('draftEdit').hidden=d.existing;
+    $('draftLabels').textContent=d.label_source+' · '+[d.kind,...d.colors].join(' · ');
+    $('draftNotes').textContent=[...d.details,...d.notes].join(' ');
+    $('draftKeep').textContent=d.existing?'Fills the blank Standard description only. Your name, labels, photos and other text stay as saved.':
+      'Keeps the Set name and saves these labels and checked references. Use Library Undo to reverse approval.';
+    $('draftViews').replaceChildren(...d.sources.map((s,i)=>{
+      const b=el('button','',i?'Alternate '+i:'Primary');
+      b.onclick=()=>reviewTask('Checking photo',()=>showReference(i));return b;
+    }));
+    review.scrollTop=0;
+    await showReference(0);
+  }
+  $('draftKind').oninput=$('draftColors').oninput=draftControls;
+  async function decide(decision){
+    if(!current()||reviewing||(decision==='skip'&&!leaveDraft()))return;
+    await reviewTask(decision==='approve'?'Saving description':'Skipping',async()=>{
+      const choice={...draftRequest(),decision};
+      if(decision==='approve'){
+        choice.standard=wording.value;
+        if(!current().existing){
+          choice.kind=$('draftKind').value;
+          choice.colors=$('draftColors').value.split(',').map(titleCase).filter(Boolean);
+        }
+      }
+      const result=await api.decide(choice);
+      if(result.item){
+        const row=result.item, i=items.findIndex(x=>x.id===row.id);
+        if(i<0)items.push(row);else items[i]=row;
+        lastSaved=row;accepted++;
+      }
+      index++;await nextDraft();
+    });
+  }
+  $('reviewDrafts').onclick=()=>{
+    if(!canLeave())return;
+    if(dirty)select(base);
+    $('draftGrid').hidden=true;$('draftIntro').hidden=false;
+    $('draftInfo').textContent='Choose a fresh local outfit review (.json) for this Library. Only approved descriptions are saved.';
+    $('draftCount').textContent=$('draftIssue').textContent='';
+    $('endDrafts').textContent='Close review';review.showModal()
+  };
+  $('chooseDrafts').onclick=()=>$('draftFile').click();
+  $('draftFile').onchange=()=>{
+    const file=$('draftFile').files[0];$('draftFile').value='';
+    if(!file)return;
+    reviewTask('Checking drafts',async()=>{
+      if(file.size>2*1024*1024)throw Error('Choose a review under 2 MB.');
+      let data;
+      try{data=JSON.parse(await file.text())}catch{throw Error('Choose a valid JSON outfit review.')}
+      queue=await api.drafts(data);
+      index=accepted=0;
+      $('endDrafts').textContent='Close review';
+      await nextDraft();
+    })
+  };
+  wording.oninput=draftControls;
+  $('approve').onclick=()=>decide('approve');
+  $('skip').onclick=()=>decide('skip');
+  $('endDrafts').onclick=finishDrafts;
+  review.oncancel=e=>{e.preventDefault();finishDrafts()};
+  function close(){
+    if(review.open){finishDrafts();return}
+    if(canLeave())api.close()
+  }
   $('exit').onclick=close;
   doc.addEventListener('keydown',e=>{
+    if(review.open)return;
     if(e.key==='Escape'){e.preventDefault();if($('stage').classList.contains('zoomed'))zoom();else close();return}
     if(e.target.matches('textarea,input,select')||e.altKey||e.ctrlKey||e.metaKey)return;
     if(['ArrowRight','ArrowLeft'].includes(e.key)){e.preventDefault();step(e.key==='ArrowRight'?1:-1)}
@@ -404,6 +585,7 @@ function wardrobe(doc,api) {
   const started=Date.now(),timer=win.setInterval(()=>{$('busy').firstChild.textContent='Opening Wardrobe · '+Math.round((Date.now()-started)/1000)+'s'},1000);
   api.open().then(data=>{
     items=data;
+    $('reviewDrafts').disabled=false;
     const match=items.find(x=>x.sid&&x.sid===api.sid);
     if(!api.sid&&!items.some(x=>x.owner===api.owner))$('person').value='';
     if(api.sid&&!match&&api.sets.some(s=>s.id===api.sid))toggleAdd(true);
@@ -411,13 +593,14 @@ function wardrobe(doc,api) {
 
   }).catch(e=>{$('empty').hidden=false;$('empty').textContent=e.message;$('add').hidden=true;filters.forEach(k=>$(k).disabled=true);$('clear').disabled=true})
     .finally(()=>{win.clearInterval(timer);$('busy').hidden=true});
-  return {close,dirty:()=>dirty||saving};
+  return {close,dirty:()=>dirty||saving||reviewing||(review.open&&edited())};
 }
 
   let session=null;
   async function request(action,body={}){
     const response=await fetch('/api/wardrobe/'+action,{method:'POST',headers:{'Content-Type':'application/json','X-Library-Wardrobe':'1'},body:JSON.stringify(body),signal:AbortSignal.timeout(60000)});
     if(response.status===404)throw Error('Update the Library companion and reopen Wardrobe.');
+    if(response.ok&&action==='preview')return response.blob();
     const data=await response.json();
     if(!response.ok)throw Error(data.error||'Cannot access Wardrobe.');
     return data;
@@ -432,11 +615,12 @@ function wardrobe(doc,api) {
       const m=root.naiFindMedia(mid,lib);
       return m&&m.character_id===person&&!m.in_purgatory&&!m.in_review&&m.media_type!=='video';
     };
-    const photo=(p,person)=>{
+    const photo=(p,person,reviewed)=>{
       if(p.asset&&/^[a-f0-9]{64}$/.test(p.asset))return {src:'/api/wardrobe/assets/'+p.asset,art:p.label.startsWith('Model'),label:p.label};
       if(!p.mid||!usable(p.mid,person))return null;
       const m=root.naiFindMedia(p.mid,lib);
       if(p.sha&&m.sha256!==p.sha)return null;
+      if(reviewed&&(m.reference_old||m.needs_replacement||m.flagged_for_removal||m.source?.organizer_pending))return null;
       const url=k=>root.naiVersionMediaUrl(new URL('/api/media/'+encodeURIComponent(p.mid)+'/'+k,location.href));
       return {src:url('original'),thumb:url('thumb'),label:'Library photo'};
     };
@@ -459,6 +643,9 @@ function wardrobe(doc,api) {
       session=wardrobe(frame.contentDocument,{owner,sid,people:lib.characters,sets,photo,usable,
         exit:true,close,
         open:async()=>sync(await request('open')).items,
+        drafts:async report=>sync(await request('drafts',report)),
+        preview:body=>request('preview',body),
+        decide:async body=>sync(await request('decide',body)),
         save:async t=>sync(await request('save',t)).item
       });
       frame.focus()

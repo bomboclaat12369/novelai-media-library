@@ -182,7 +182,7 @@ function confirmMatchingPostMerge(plan){
  });
 }
 
-async function openLikelyGroups(breadth='started',at,focusPost){
+async function openLikelyGroups(breadth='started',at,focusPost,resumeKey){
  const job=data.job, scope=data.scope;
  let closed=false, saving=false, dirty=false, serial=0, queueChanged=true, invalidateSide=()=>{}, sideControls=null;
  let mode=suggestionMode();
@@ -270,7 +270,7 @@ async function openLikelyGroups(breadth='started',at,focusPost){
   const request=++serial;
   invalidateSide();sideControls=null;likelyViewerActions=null;
   matchWorkspace.right.replaceChildren();body.inert=true;tier.disabled=modePicker.disabled=true;
-  modeLabel.style.display=breadth==='started'?'block':'none';
+  modeLabel.style.display=breadth==='started'||breadth==='shoots'?'block':'none';
   const strip=breadth==='filmstrip'||batchMode();
   const unit=batchMode()?'batch':strip?'post':'group';
   heading.textContent=breadth==='pairs'?'Photo pairs':breadth==='batch'?'Batch review':strip?'Post filmstrip':breadth==='shoots'?'Suggested shoots':breadth==='started'?'Additions for my Sets':breadth==='partial'?'Finish partial Sets':'Likely groups across posts';
@@ -303,6 +303,7 @@ async function openLikelyGroups(breadth='started',at,focusPost){
     else{index=-1;page.unavailablePost=true}
    }
    matchWorkspace.setQueue(result.queue,index,load,range,result.shoot_counts);
+   if(!page.unavailablePost&&index>=0)rememberReview(breadth,strip?page.post:page.key,false,!page.total);
    if(focusGroup&&page.key!==focusGroup)toast('That group is no longer available. Review the refreshed suggestions.');
    if(page.destination_set?.id&&!data.sets.some(g=>g.id===page.destination_set.id))data.sets.push(page.destination_set);
    const saved=choices.get(page.key);
@@ -358,7 +359,13 @@ async function openLikelyGroups(breadth='started',at,focusPost){
    footer.append(button('Analyze remaining photos ('+missing+')',()=>task(analyze)));
   }
   if(data.state.undo?.likely_review||data.state.undo?.viewer_photo){
-   footer.append(button('Undo last review',()=>task(async()=>{await mutate('undo');dirty=true;await restart()})));
+   footer.append(button('Undo last review',()=>task(async()=>{
+    const pair=data.state.undo?.context==='separate-pending-shoots';
+    await mutate('undo');dirty=true;
+    if(pair){
+     session='';queueChanged=true;await load(index,undefined,undefined,page.key);
+    }else await restart();
+   })));
   }
   if(!page.total){
    matchWorkspace.right.replaceChildren();
@@ -953,12 +960,13 @@ async function openLikelyGroups(breadth='started',at,focusPost){
   function canJoin(fragment){
    const other=choices.get(fragment.join_key||fragment.key);
    return !discarding&&!state.splitting&&!state.separateFrom&&!state.target&&!state.reference&&
-    !state.showAll&&page.key===groupKey&&state.selected.size===page.photos.length&&
+    (!state.showAll||fragment.browse)&&page.key===groupKey&&state.selected.size===page.photos.length&&
     page.photos.every(p=>state.selected.has(p.id))&&
     (!other||(!other.named&&!other.target&&!other.splitting&&!other.separateFrom&&!other.discards&&
      other.selected?.size===fragment.ids.length&&fragment.ids.every(id=>other.selected.has(id))));
   }
   sideControls=groupRelatedPanel({request:{job,scope,session,key:groupKey},state,updatePosts,current:()=>!closed&&comparison.isConnected,
+   separate:part=>{if(canJoin(part))runDecision('separate_likely',false,part)},
    canJoin,join:fragment=>{if(canJoin(fragment))runDecision('approve_likely',false,fragment)},
    checkFragment:discarding||state.splitting?null:photos=>{
     for(const photo of photos)state.selected.add(photo.id);
@@ -1030,6 +1038,7 @@ async function openLikelyGroups(breadth='started',at,focusPost){
   async function decide(action,holdForReview=false,join=null){
    if(saving)return;
    if(join&&!canJoin(join))return;
+   const keepApart=action==='separate_likely';
    const ids=join?[...page.photos.map(p=>p.id),...join.ids]:[...(discarding?state.discards:state.selected)];
    const key=page.key, target=state.target;
    const name=state.details.get(target)?.name||data.sets.find(g=>g.id===target)?.name||state.name;
@@ -1038,6 +1047,18 @@ async function openLikelyGroups(breadth='started',at,focusPost){
    status.classList.remove('likely-error');
    status.textContent=discarding?'Sending photos to Discard…':action==='dismiss_likely'?(finishingAdditions?'Finishing Set review…':'Dismissing group…'):'Saving '+ids.length+' photos to '+name+'…';
    try{
+    if(keepApart){
+     const position=sideControls?.position();
+     status.textContent='Keeping groups separate…';
+     await mutate(action,{session,key,other_key:join.key});
+     dirty=true;
+     if(!closed){
+      await load(index);
+      if(position)sideControls?.restoreScroll(position);
+      status.prepend(document.createTextNode('Kept groups separate · '));
+     }
+     return;
+    }
     const result=await mutate(action,{session,key,ids,target,join_key:join?.join_key,name:state.name,set_details:state.details.get(target),
      finish_additions:finishingAdditions,hold_for_review:holdForReview,keep_remaining:true,separate:!!(state.splitting||state.separateFrom),separate_from:state.separateFrom,
      destination_anchor:state.destinationAnchor,
@@ -1065,12 +1086,12 @@ async function openLikelyGroups(breadth='started',at,focusPost){
    }catch(e){
     if(closed)return;
     status.classList.add('likely-error');
-    status.textContent='Could not '+(discarding?'discard photos':action==='dismiss_likely'?'dismiss group':'approve group')+'. '+e.message;
+    status.textContent='Could not '+(keepApart?'separate groups':discarding?'discard photos':action==='dismiss_likely'?'dismiss group':'approve group')+'. '+e.message;
     if(!footer.querySelector('[data-reload]')){
      const reload=button('Refresh groups',()=>task(restart));reload.dataset.reload='1';footer.prepend(reload);
     }
    }finally{saving=false;body.inert=header.inert=false;for(const b of buttons)b.disabled=false}
   }
  }
- await load(index,undefined,focusPost);
+ await load(index,undefined,focusPost,resumeKey);
 }

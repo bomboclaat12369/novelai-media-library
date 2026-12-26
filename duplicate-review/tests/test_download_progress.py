@@ -200,6 +200,130 @@ class ProgressTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.run_sync(resume=result['token'])
 
+    def test_forum_explicit_retry_keeps_mode_and_does_not_repeat_failed_transfer_on_resume(self):
+        import io, runpy
+        from types import SimpleNamespace
+        from test_download_posts import receive
+        from test_engine import artwork
+        url='https://forums.socialmediagirls.com/threads/example.123/'
+        auto.save(self.q,url,[])
+        calls,starts=[],[]
+        download=ThreadIndex.download
+
+        def offline(index,token,fetch,process,paused,**options):
+            queue=index.queue
+            starts.append((queue.photos_only,options.get('retry_failed')))
+            def discover(post):
+                if post=='3' and queue.photos_only:
+                    with closing(queue.connect()) as db,db:
+                        db.execute('INSERT OR IGNORE INTO auto_deferred VALUES(?,?)',(url,post))
+                    return []
+                if post=='2' and len(starts)==1:
+                    return [dict(status='failed')]  # The post failed before identifying its photos.
+                return [dict(status='listed',position=i,direct=True,target='https://example.org/'+key,
+                             image_key=key,source='https://example.org/'+key)
+                        for i,key in enumerate(['ok','bad'] if post=='1' else [post],1)]
+            def transfer(post,link):
+                key=link['image_key']
+                calls.append(key)
+                if key=='bad' and calls.count('bad')<3:
+                    if calls.count('bad')==2:
+                        self.pilot.pause('test')
+                    return [dict(status='failed')]
+                data=io.BytesIO()
+                artwork(len(calls)).save(data,'JPEG')
+                receive(queue,key,post,link['position'],key+'.jpg',data.getvalue())
+                return [dict(status='complete')]
+            return download(index,token,lambda *_: (['1','2','3'],None),discover,paused,
+                            transfer=transfer,pacing=options['pacing'],retry_failed=options['retry_failed'])
+
+        def worker(cmd,**kw):
+            # Execute the actual CLI and worker setup. Only post discovery and transfers are fixtures.
+            gallery=SimpleNamespace(output=SimpleNamespace(initialize_logging=lambda *_:None))
+            with patch.dict(sys.modules,gallery_dl=gallery),patch.object(sys,'stdin',io.StringIO(kw['input'])), \
+                    patch.object(sys,'argv',cmd[2:]),patch('shutil.which',return_value='stub'):
+                runpy.run_path(cmd[2],run_name='__main__')
+            return SimpleNamespace(returncode=0)
+
+        with patch.object(ThreadIndex,'download',offline),patch.object(subprocess,'run',worker):
+            first=self.run_sync(mode='photos',url='all')
+            self.assertEqual(first['rows'][0]['failed_posts'],2)
+            self.pilot=DownloadPilot(self.root)
+            ordinary=self.run_sync(mode='photos',url='all')
+            self.assertEqual(calls,['ok','bad'])
+            # A previous build could show Finished even with undiscovered photos in failed posts.
+            del ordinary['rows'][0]['failed_posts']
+            ordinary['rows'][0].update(phase='Finished',failed=0)
+            auto.persist(self.q,ordinary)
+            self.assertEqual(self.pilot.status('test')['auto']['batch']['rows'][0]['phase'],'Needs attention')
+            with self.assertRaisesRegex(ValueError,'Refresh Downloads'):
+                self.run_sync(retry=first['token'])
+            retry=self.run_sync(retry=ordinary['token'],mode='both')
+            self.assertTrue(retry['paused'])
+            self.pilot=DownloadPilot(self.root)
+            again=self.run_sync(resume=retry['token'])
+            self.assertEqual(calls,['ok','bad','bad','2'])
+            self.assertEqual(again['rows'][0]['failed_posts'],1)
+            done=self.run_sync(retry=again['token'])
+        self.assertEqual(starts,[(True,False)]*2+[(True,True)]*3)
+        self.assertEqual(calls,['ok','bad','bad','2','bad'])
+        self.assertEqual(done['rows'][0]['phase'],'Finished')
+        self.assertEqual(done['screen'],'Complete')
+        with self.assertRaisesRegex(ValueError,'affected sources changed'):
+            self.run_sync(retry=done['token'])
+        self.assertEqual(self.pilot.status('test')['auto']['batch'],done)
+        with closing(self.q.connect()) as db:
+            self.assertEqual(db.execute('SELECT post FROM auto_deferred').fetchall(),[('3',)])
+            self.assertEqual(db.execute("SELECT count(*) FROM auto_review WHERE decision='checking'").fetchone(),(0,))
+            self.assertEqual(db.execute('SELECT token FROM auto_batches JOIN auto_review USING(digest) WHERE media_key=?',
+                                        ('bad',)).fetchone(),(done['token'],))
+
+    def test_forum_manual_retry_blocked_across_windows_removal_and_another_batch(self):
+        url='https://forums.socialmediagirls.com/threads/example.123/'
+        stale=DownloadPilot(self.root)
+        ThreadIndex(self.q,url).download('manual',lambda *_:(['1'],None),
+                                        lambda *_:[dict(status='failed')],lambda:False)
+        self.assertNotIn('auto_mode',stale.status('test')['threads'][0])
+        def blocked():
+            with patch('download_pilot.installation') as install,patch.object(stale,'launch') as launch:
+                with self.assertRaisesRegex(ValueError,'Auto-download'):
+                    stale.start('old-job',(),'test',url.rstrip('/'),['old.sqlite3'],whole_thread=True)
+                install.assert_not_called()
+                launch.assert_not_called()
+                self.assertIsNone(stale.active)
+
+        auto.save(self.q,url,[])
+        blocked()  # Stale manual button in an already open window.
+        with patch.object(subprocess,'run',return_value=subprocess.CompletedProcess([],0)):
+            self.run_sync(mode='photos',url='all')
+        auto.save(self.q,url,[],remove=True)
+        auto.save(self.q,self.x,[])
+        with patch.object(auto,'sync',lambda q,i,row,*rest:row.update(phase='Finished')):
+            other=self.run_sync(mode='both',url='all')
+        self.assertEqual([row['url'] for row in other['rows']],[self.x])
+        self.pilot=DownloadPilot(self.root)
+        self.assertEqual(self.pilot.status('test')['threads'][0]['auto_mode'],'photos')
+        blocked()
+        auto.save(self.q,url,[])
+        with patch.object(subprocess,'run',return_value=subprocess.CompletedProcess([],0)) as worker:
+            self.run_sync(mode='photos',urls=[url])
+            args=worker.call_args.args[0]
+            self.assertEqual(args[args.index('--auto-mode')+1],'photos')
+        blocked()
+
+    def test_older_removed_forum_with_deferred_video_keeps_photo_mode_on_upgrade(self):
+        url='https://forums.socialmediagirls.com/threads/example.123/'
+        ThreadIndex(self.q,url).download('old',lambda *_:(['1'],None),
+                                        lambda *_:[dict(status='failed')],lambda:False)
+        with closing(self.q.connect()) as db,db:
+            db.execute('CREATE TABLE auto_deferred(url TEXT,post TEXT,PRIMARY KEY(url,post))')
+            db.execute('INSERT INTO auto_deferred VALUES(?,?)',(url,'1'))
+        self.assertEqual(self.pilot.status('test')['threads'][0]['auto_mode'],'photos')
+        auto.setup(self.q)
+        with closing(self.q.connect()) as db:
+            self.assertEqual(db.execute('SELECT url,mode FROM auto_forum_modes').fetchall(),[(url,'photos')])
+            self.assertEqual(db.execute('SELECT url,post FROM auto_deferred').fetchall(),[(url,'1')])
+
     def test_pause_in_carousel_reuses_completed_download_and_keeps_post_order(self):
         auto.save(self.q,self.ig,[])
         visits=[]

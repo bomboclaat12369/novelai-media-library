@@ -425,7 +425,7 @@ $('setName').addEventListener('input',scheduleDraft);
 __ORGANIZER_WORKFLOW__
 __ORGANIZER_SESSION__
 (async()=>{try{await refresh(true);if(!data.inventory_running&&!data.progress.running){await api('collections',{job:data.job});await refresh(true)}if(data.inventory_running){$('foldersDialog').showModal();inventoryProgress({running:true,phase:'Reading inventory'});await waitInventory().catch(inventoryError);return}const ui=restoreSession();renderList();
- if(!data.posts.length&&!data.sets.length){$('grid').replaceChildren(el('p','No saved source inventory yet. Choose a girl above, then use Folders… to add her image folders. Start the Media Library companion and click ↻ if a girl is missing.','empty'));sessionReady=true;return}
+ if(!data.posts.length&&!data.sets.length){$('grid').replaceChildren(el('p','No saved source inventory yet. Choose a girl above, then use Downloads or Folders… to add photos. Start the Media Library companion and click ↻ if a girl is missing.','empty'));sessionReady=true;controls();return}
  const available=currentKind==='post'||currentKind==='source_gallery'?postsForSource():data.sets;
  if(!['unsorted','discarded','up_next','imports','all_images','unmatched'].includes(currentKind)&&!available.some(p=>p.id===currentId)){
   currentKind=tab==='sets'&&data.sets.length?'set':'post';const first=(currentKind==='set'?data.sets:postsForSource())[0];currentId=first?.id;if(first?.kind==='source_gallery')currentKind='source_gallery';offset=0;ui.gridScroll=0;

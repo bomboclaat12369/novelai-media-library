@@ -2,7 +2,6 @@
 from contextlib import closing
 from html.parser import HTMLParser
 import json
-import json
 from pathlib import Path
 import re
 from urllib.parse import urljoin
@@ -17,6 +16,34 @@ def thread_url(url):
     if not isinstance(url, str) or not FORUM_THREAD.fullmatch(url):
         raise ValueError("Paste the forum thread link to index its posts.")
     return url.rstrip("/") + "/"
+
+
+def auto_forum_modes(db):
+    """Current automatic ownership survives removing a source or starting a different batch."""
+    tables={name for name, in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
+    modes={}
+    if 'auto_forum_modes' in tables:
+        modes.update(db.execute("SELECT url,mode FROM auto_forum_modes"))
+    elif 'auto_review' in tables:
+        # Earlier versions did not keep per-thread modes. A download receipt alone
+        # establishes ownership but cannot prove permission to process videos.
+        modes.update((url,None) for url, in db.execute("SELECT DISTINCT url FROM auto_review")
+                     if url and FORUM_THREAD.fullmatch(url))
+    if 'auto_status' in tables:
+        last=db.execute("SELECT payload FROM auto_status WHERE id=1").fetchone()
+        batch=json.loads(last[0]) if last else {}
+        if batch.get('mode') in ('photos','both'):
+            for row in batch.get('rows',[]):
+                if row.get('kind')=='SocialMediaGirls' and not modes.get(row['url']):
+                    modes[row['url']]=batch['mode']
+    if 'auto_deferred' in tables:
+        for url, in db.execute("SELECT DISTINCT url FROM auto_deferred"):
+            modes[url]=modes.get(url) or 'photos'
+    if 'auto_sources' in tables:
+        for url, in db.execute("SELECT url FROM auto_sources"):
+            if FORUM_THREAD.fullmatch(url):
+                modes.setdefault(url,None)
+    return modes
 
 
 class PagePosts(HTMLParser):
@@ -186,7 +213,7 @@ class ThreadIndex:
                 SELECT url,token,?,?,? FROM thread_runs WHERE url=? AND token=? AND phase='running'""",
                 (post,position,links_left,self.url,token))
 
-    def download(self, token, fetch, process, paused, *, transfer=None, pacing=None, resolve_local=None):
+    def download(self, token, fetch, process, paused, *, transfer=None, pacing=None, resolve_local=None, retry_failed=False):
         """Resume discovered links and posts. Retry old failures once per completed run."""
         with closing(self.queue.connect()) as db, db:
             self.use_source_preview(db)
@@ -198,8 +225,9 @@ class ThreadIndex:
                 if self.queue.retained_validated_video(db,key):
                     db.execute("UPDATE thread_links SET state='queued' WHERE url=? AND post=? AND position=?",(self.url,post,pos))
                     db.execute("UPDATE thread_results SET result='retry_failed' WHERE url=? AND post=? AND result='failed'",(self.url,post))
-            previous = db.execute("SELECT phase FROM thread_runs WHERE url=?", (self.url,)).fetchone()
-            if previous==('finished',) or getattr(self.queue,'full_scan',False):
+            phase,prior_token = db.execute("SELECT phase,token FROM thread_runs WHERE url=?", (self.url,)).fetchone() or (None,None)
+            finished = phase=='finished'
+            if finished or getattr(self.queue,'full_scan',False):
                 db.execute('DELETE FROM thread_page_counts WHERE url=?',(self.url,))
             if not getattr(self.queue,'photos_only',False) and db.execute("SELECT 1 FROM sqlite_schema WHERE name='auto_deferred'").fetchone():
                 db.execute("UPDATE thread_results SET result='retry' WHERE url=? AND post IN (SELECT post FROM auto_deferred WHERE url=?)",(self.url,self.url))
@@ -207,12 +235,16 @@ class ThreadIndex:
             if getattr(self.queue,'full_scan',False):
                 db.execute("UPDATE download_threads SET next_page=1 WHERE url=?",(self.url,))
                 db.execute("UPDATE thread_results SET result='retry_failed' WHERE url=? AND result IN ('checked','failed')",(self.url,))
-            elif previous == ("finished",):
-                failures=0 if getattr(self.queue,'auto_source',None) else db.execute("UPDATE thread_results SET result='retry_failed' WHERE url=? AND result='failed'",(self.url,)).rowcount
-                if not failures:
-                    overlap=int(bool(getattr(self.queue,'auto_source',None)))
+            elif finished or retry_failed:
+                # Mark old failures once per explicit retry, even if its worker pauses halfway.
+                automatic=bool(getattr(self.queue,'auto_source',None))
+                resuming_retry=retry_failed and prior_token==token
+                failures=0
+                if not automatic or (retry_failed and not resuming_retry):
+                    failures=db.execute("UPDATE thread_results SET result='retry_failed' WHERE url=? AND result='failed'",(self.url,)).rowcount
+                if finished and not failures and not resuming_retry:
                     db.execute("""UPDATE download_threads SET next_page=MAX(1,last_page-?)
-                        WHERE url=? AND next_page IS NULL""",(overlap,self.url))
+                        WHERE url=? AND next_page IS NULL""",(int(automatic),self.url))
             db.execute("UPDATE thread_runs SET phase='interrupted' WHERE phase='running'")
             db.execute("UPDATE thread_links SET state='queued' WHERE url=? AND state='active'",(self.url,))
             db.execute("DELETE FROM thread_link_progress WHERE url=?", (self.url,))
