@@ -3,6 +3,33 @@ const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const {fixture,waitFor,delay,config,assembled}=require('./ui-fixture.cjs');
 
+test('Browse mode keeps the active grid, layout preference, and both viewer slots',async()=>{
+ const media=['left','right'].map(id=>({id,character_id:'character',media_type:'image',original_name:id+'.png',categories:[],in_all:true}));
+ const f=await fixture({media});
+ try{
+  const {root,w}=f, byId=id=>root.getElementById(id);
+  const toggle=byId('naiBrowseMode'),layout=byId('naiDualLayout'),search=byId('search');
+  assert.equal(toggle.textContent,'Browse');
+  assert.equal(layout.value,'viewers');
+  assert.deepEqual([...layout.options].map(o=>o.value),['viewers','balanced','thumbnails']);
+  layout.value='balanced';layout.dispatchEvent(new w.Event('change'));
+  await root.naiSetActiveSlot(0);await root.naiSelectMedia('left');
+  await root.naiSetActiveSlot(1);await root.naiSelectMedia('right');
+  search.value='right';search.dispatchEvent(new w.Event('input',{bubbles:true}));
+  const key=root.naiVirtualGrid.key;
+  for(const active of [true,false]){
+   toggle.click();
+   assert.equal(root.host.hasAttribute('data-library-browse'),active);
+   assert.equal(toggle.textContent,active?'Compare':'Browse');
+   assert.equal(root.host.dataset.dualLayout,'balanced');
+   assert.equal(root.naiVirtualGrid.key,key);
+   assert.equal(search.value,'right');
+   assert.deepEqual([...root.naiSlotMediaIds()],['left','right']);
+  }
+  assert.deepEqual(f.errors,[]);
+ }finally{f.dom.window.close()}
+});
+
 test('retired connection controls stay absent and mixed media remain available through Sets', async()=>{
  const f=await fixture({media:[{id:'v',character_id:'character',media_type:'video',original_name:'Clip.mp4',categories:[],in_all:false},{id:'i',character_id:'character',media_type:'image',original_name:'Image.png',categories:[],in_all:false}]});
  try{f.library.sets.push({id:'mix',character_id:'character',name:'Mixed',media_ids:['v','i']});f.root.getElementById('refreshBtn').click();await delay(150);

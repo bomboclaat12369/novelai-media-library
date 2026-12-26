@@ -144,6 +144,56 @@
   const filters=menu(bar,'libFilters','','Filters, categories and sorting');
   filters.trigger.append(icon('SlidersHorizontal'));
   bar.querySelector('.naiSearchField').after(filters.trigger);
+  // Expand the existing grid in place. The viewer nodes and their selections stay mounted.
+  const viewers=q('.panel.left');
+  const paused=new WeakMap();
+  function pauseHidden(video){
+    if(!video.paused){
+      paused.set(video,video.currentSrc);
+      video.pause();
+    }
+  }
+  viewers.addEventListener('play',event=>{
+    if(host.hasAttribute('data-library-browse')&&event.target.matches('video'))pauseHidden(event.target);
+  },true);
+
+  let comparePosition;
+  function switchPane(wide){
+    const virtual=root.naiVirtualGrid;
+    const width=grid.clientWidth, top=grid.scrollTop;
+    const gridY=grid.getBoundingClientRect().top;
+    // A gap between tiles is fixed in pixels, even when a row triples in height.
+    const first=wide&&top&&[...grid.querySelectorAll('.tile,.naiSetTile')].find(t=>t.getBoundingClientRect().bottom>gridY);
+    const gap=first&&first.getBoundingClientRect().top-gridY;
+    virtual.resizePane(()=>host.toggleAttribute('data-library-browse',wide));
+    if(wide){
+      if(first?.isConnected&&gap>=0&&gap<=parseFloat(getComputedStyle(grid).rowGap)){
+        grid.scrollTop+=Math.round(first.getBoundingClientRect().top-gridY-gap);
+      }
+      comparePosition={key:virtual.key,width,top,fullTop:grid.scrollTop,count:virtual.mediaCount};
+    }else if(comparePosition?.key===virtual.key&&comparePosition.width===grid.clientWidth&&
+             comparePosition.count===virtual.mediaCount&&comparePosition.fullTop===top){
+      virtual.restoreScroll(comparePosition.top);
+    }
+  }
+  const browse=button('Browse',()=>{
+    const wide=!host.hasAttribute('data-library-browse');
+    for(const video of viewers.querySelectorAll('video')){
+      if(wide)pauseHidden(video);
+      else if(paused.has(video)){
+        if(video.currentSrc===paused.get(video))video.play().catch(()=>{});
+        paused.delete(video);
+      }
+    }
+    switchPane(wide);
+    browse.textContent=wide?'Compare':'Browse';
+    browse.setAttribute('aria-label',browse.textContent);
+    browse.title=wide?'Compare in the viewers':'Browse the Library at full width';
+  });
+  browse.id='naiBrowseMode';
+  browse.textContent='Browse';
+  browse.title='Browse the Library at full width';
+  filters.trigger.after(browse);
   const searchField=bar.querySelector('.naiSearchField');
   searchField.prepend(icon('Search'));
   const choices=element('div','glChoices');
@@ -486,6 +536,18 @@
       --dual-size:calc((var(--viewer-pair) + var(--thumbnail-pair)) / 2)
     }
     :host([data-dual=true][data-dual-layout=thumbnails]){--dual-size:var(--thumbnail-pair)}
+    :host([data-library-browse]) {--nai-right-edge:0px!important}
+    :host([data-library-browse]) .app .panel.left:not(:has(>.setViewerPreview)) {visibility:hidden}
+    :host([data-library-browse]) .app .panel.left:has(>.setViewerPreview) {width:100%!important;z-index:110}
+    .app .right #naiBrowseMode {display:inline-flex;align-items:center;justify-content:center;gap:6px;flex:none;
+      color:var(--ink);background:var(--sheet);border:1px solid var(--line);border-radius:9px;
+      height:36px;padding:0 9px;font:500 14px var(--type)}
+    .app .right #naiBrowseMode::before {content:"";width:14px;height:12px;box-sizing:border-box;border:1.5px solid;
+      border-radius:3px;background:linear-gradient(currentColor,currentColor) center/1px 100% no-repeat,
+      linear-gradient(currentColor,currentColor) center/100% 1px no-repeat}
+    :host([data-library-browse]) .app .right #naiBrowseMode {color:var(--gold);background:var(--tint)}
+    :host([data-library-browse]) .app .right #naiBrowseMode::before {background-size:1px 100%,0 0}
+    .app .right #naiBrowseMode:hover {border-color:var(--gold)}
     .app #naiDualLayout {width:auto;min-width:0;padding:6px 8px;font:12px var(--type)}
     .app .left .viewer {gap:0!important;padding:0!important}
     .app .left #stages .stage {border:0!important;box-shadow:none!important;background:#0e0d0c;overflow:hidden}
