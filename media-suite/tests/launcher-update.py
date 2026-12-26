@@ -54,7 +54,10 @@ def verify(older, profile, version):
                 tab.locator("#mode-toggle").click()
                 tab.locator("#" + mode).click()
                 # This packaged fixture intentionally has no connected application folders.
-                tab.locator("#panel-" + mode + " .feedback button").wait_for()
+                feedback = tab.locator("#panel-" + mode + " .feedback")
+                feedback.get_by_role("button", name="Retry", exact=True).wait_for()
+                if mode == "Workbench":
+                    feedback.get_by_role("button", name="Choose Workbench folder…", exact=True).wait_for()
                 tab.evaluate("m => sessionStorage.setItem('fixture-place', m)", mode)
             withheld.replace(pointer)
             first.locator("#mode-toggle").click()
