@@ -681,4 +681,552 @@ function wardrobe(doc,api) {
   const button=document.createElement('button');
   button.type='button';button.id='naiWardrobe';button.textContent='Wardrobe';button.onclick=()=>root.naiOpenWardrobe();
   tools.querySelector('.glCommands').append(button);
+
+  // The queue is a temporary view of one profile. No selection or generation
+  // state lives in the Library grid, Wardrobe descriptions or card picker.
+  const queueMarkup=`
+  <style>
+    *{box-sizing:border-box}
+    :host{display:block;height:100%;--ink:#f7f2e9;--muted:#b6b1a8;--gold:#f0cb8e;--line:#3d3934;
+      color:var(--ink);font:14px/1.4 "Segoe UI",sans-serif;color-scheme:dark}
+    [hidden]{display:none!important}
+    .queue{height:100%;display:flex;flex-direction:column;background:#141311;border-radius:14px;overflow:hidden}
+    h1,h2,p{margin:0}h1{font-size:21px;letter-spacing:-.45px}h2{font-size:20px;overflow-wrap:anywhere}
+    small,p,.summary{font-size:13px;color:var(--muted)}strong{font-weight:600}
+    button,input,select{font:inherit;color:inherit;border:1px solid var(--line);border-radius:7px;
+      background:#272521;padding:8px 12px;min-width:0}
+    input,select{background:#161512;width:100%}
+    button{cursor:pointer;font-weight:600;line-height:1.3}
+    button:hover:enabled{background:#38342d;border-color:#79664a}
+    :focus-visible{outline:2px solid var(--gold);outline-offset:-2px}
+    button:disabled{opacity:.46;cursor:default}
+    .primary,.primary:hover:enabled{background:var(--gold);color:#221c12;border-color:var(--gold)}
+    .primary:hover:enabled{background:#ffe2b5}
+    .plain{background:transparent;border-color:transparent;color:var(--muted)}
+    .bar{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+    header,nav,footer,.subject{padding:16px 20px}
+    .grow{flex:1;min-width:0}.grow>*{overflow-wrap:anywhere}
+    #person{color:var(--gold);font-weight:600;margin-left:10px}
+    #exit{font-size:22px;padding:3px 10px}
+    nav{display:flex;gap:6px;padding-top:0;flex-wrap:wrap;border-bottom:1px solid var(--line)}
+    nav button{padding:7px 10px;background:transparent;font-size:13px}
+    nav b{padding-left:8px;color:var(--gold);font-variant-numeric:tabular-nums}
+    [aria-pressed=true],button[aria-pressed=true]:hover{background:#382e1e;border-color:#b99863;color:#ffe4b4}
+    main{display:grid;grid-template-columns:clamp(285px,26vw,386px) minmax(0,1fr);min-height:0;flex:1}
+    aside,section{min-width:0;min-height:0;display:flex;flex-direction:column}
+    aside{background:#1c1b18;border-right:1px solid var(--line)}
+    .filters{display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:14px}
+    .filters input,.filters small{grid-column:1/-1}.filters select{font-size:13px;padding:7px}
+    #list,#photos{min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-color:#5b564e transparent}
+    #list{padding:0 8px 12px;flex:1}
+    .source{display:flex;align-items:center;width:100%;gap:12px;padding:8px;
+      border-color:transparent;text-align:left;margin-bottom:2px;background:transparent}
+    .source img,.missing{width:54px;height:63px;border-radius:5px;object-fit:cover;flex:none;background:#111}
+    .source strong,.source small{display:block;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+    .source small{font-weight:400;margin-top:3px}
+    .source[aria-current=true]{background:#352e23;border-color:#8b724b}
+    .state{font-size:12px;font-weight:600;color:var(--muted)}
+    .state:before{content:"";display:inline-block;width:7px;height:7px;background:currentColor;margin-right:6px;border-radius:50%}
+    [data-state=queued]{color:var(--gold)}[data-state=working]{color:#99c9ff}
+    [data-state=review]{color:#d5bcff}[data-state=completed]{color:#95d9af}
+    [data-state=blocked],.warn{color:#ffb5a7}[data-state=revision]{color:#ffbd85}
+    .subject{display:grid;gap:10px;flex:none;padding-bottom:12px}
+    .subject small{display:block;margin-top:3px}
+    #variants span{border:1px solid var(--line);border-radius:6px;padding:3px 8px;font-size:13px}
+    #history{font-size:13px;color:var(--muted)}
+    summary{cursor:pointer;color:var(--gold);width:fit-content}
+    #past{max-height:112px;overflow:auto;margin-top:5px}
+    #past div{padding:4px 0;border-top:1px solid var(--line)}
+    #photos{flex:1;padding:4px 20px 16px}
+    .tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(158px,100%),1fr));gap:10px}
+    .large .tiles{grid-template-columns:repeat(auto-fit,minmax(min(295px,100%),1fr))}
+    .tile{display:flex;flex-direction:column;position:relative;min-width:0;padding:3px;
+      text-align:left;background:#1c1b18;border-radius:10px;overflow:hidden}
+    .tile img{width:100%;aspect-ratio:4/5;min-height:0;object-fit:contain;background:#0b0b0a;border-radius:7px}
+    .large .tile img{height:clamp(210px,49vh,780px);aspect-ratio:auto}
+    .large .tile{cursor:zoom-in}
+    .tile span{font-weight:400;font-size:12px;padding:6px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .tile b{position:absolute;top:10px;left:10px;min-width:24px;height:24px;line-height:22px;
+      text-align:center;border-radius:6px;border:1px solid #ffffff99;background:#100f0dcc}
+    .tile[aria-pressed=true],.tile.chosen{box-shadow:inset 0 0 0 2px var(--gold);border-color:var(--gold)}
+    .tile[aria-pressed=true] b,.chosen b{background:var(--gold);color:#281e0d;border-color:var(--gold)}
+    .more{margin:10px auto;display:block}.empty{padding:16px;color:var(--muted)}
+    footer{border-top:1px solid var(--line);background:#1e1d1a}
+    #notice{font-size:13px;overflow-wrap:anywhere}
+    #progress{accent-color:var(--gold);width:100%;height:5px;display:block;margin-top:4px}
+    #zoom{max-width:97vw;max-height:97dvh;border:1px solid var(--line);border-radius:10px;padding:6px;background:#12110f;cursor:zoom-out}
+    #zoom::backdrop{background:#000c}#zoom img{max-width:92vw;max-height:88dvh;object-fit:contain;display:block}#zoom small{display:block;text-align:center;padding:4px}
+    @media(max-width:900px){nav{gap:4px}nav button{font-size:12px;padding:6px}header,nav,footer,.subject{padding:10px 12px}
+      nav{padding-top:0}.tiles{grid-template-columns:repeat(auto-fill,minmax(min(124px,100%),1fr))}#photos{padding:4px 12px}}
+    @media(max-width:720px){main{display:flex}aside,section{width:100%}
+      main[data-detail=true] aside,main[data-detail=false] section{display:none}#back{display:block}
+      header p{display:none}header h1{font-size:17px}#person{display:block;margin:0}
+      footer .grow{flex-basis:100%}.subject{gap:6px}.subject h2{font-size:16px}
+      nav{flex-wrap:nowrap;overflow:auto}nav button{white-space:nowrap;flex:none}}
+    @media(min-width:721px){#back{display:none}}
+  </style>
+  <div class="queue">
+    <header class="bar">
+      <div class="grow"><h1>Outfit queue <small id="person"></small></h1>
+        <p>Save references locally. Nothing is generated or sent.</p></div>
+      <button id="refresh">Refresh</button><button id="exit" aria-label="Close outfit queue" title="Close">×</button>
+    </header>
+    <nav aria-label="Outfit status" id="states"></nav>
+    <main id="work" data-detail="false">
+      <aside>
+        <div class="filters">
+          <input type="search" id="query" placeholder="Find a Set or photo" aria-label="Find a Set or photo">
+          <select id="kind" aria-label="Source"><option value="">All sources</option><option value="set">Sets</option><option value="solo">Solo photos</option></select>
+          <select id="attempt" aria-label="Attempts"><option value="">All attempts</option><option value="new">Never queued</option><option value="prior">Previously queued</option></select>
+          <small id="summary"></small>
+        </div>
+        <div id="list" aria-label="Outfit sources"></div>
+      </aside>
+      <section>
+        <div class="subject" id="detail">
+          <div class="bar"><button id="back">‹ List</button><div class="grow"><h2 id="title"></h2><small id="info"></small></div>
+            <span id="status" class="state"></span></div>
+          <div class="bar" id="variants" hidden></div>
+          <details id="history"><summary></summary><div id="past"></div></details>
+          <p id="problem" class="warn"></p>
+          <div class="bar" id="choose"><strong class="grow" id="picked"></strong><button id="all">Select all</button><button id="clear">Clear</button></div>
+        </div>
+        <div id="photos"></div>
+      </section>
+    </main>
+    <footer class="bar">
+      <div class="grow"><div id="notice" role="status"></div><progress id="progress" aria-label="Outfit queue" hidden></progress></div>
+      <button id="cancel" class="plain" hidden>Cancel request</button>
+      <button id="edit" hidden>Edit selection</button>
+      <button id="next" class="primary" hidden>Review selection</button>
+    </footer>
+    <dialog id="zoom" aria-label="Full photo"><img alt=""><small>Click to close</small></dialog>
+  </div>`;
+  // A single solo is its own request. Never infer a Set from a matching name.
+  root.naiOutfitTarget=ids=>{
+    const lib=root.naiGetLibrary(),owner=root.getElementById('characterSelect').value;
+    if(!lib||!ids.length)return;
+    const groups=root.naiPhotoSets(ids[0],lib);
+    if(!groups.length && ids.length===1){
+      const m=root.naiFindMedia(ids[0],lib);
+      if(m?.character_id===owner && m.media_type==='image' && m.in_all!==false)return {ids,sid:null};
+    }
+    const open=root.naiOpenGroupId?.();
+    const matches=groups.filter(g=>{
+      if(g.character_id!==owner||g.in_purgatory||g.under_review)return false;
+      const members=new Set(g.media_ids);
+      return ids.every(id=>members.has(id));
+    });
+    const target=matches.find(g=>g.id===open)||(matches.length===1&&matches[0]);
+    if(target)return {ids,sid:target.id};
+  };
+
+  const states={available:'Available',queued:'Queued',working:'In progress',review:'Awaiting review',
+    revision:'Needs changes',blocked:'Blocked',completed:'Complete',cancelled:'Cancelled'};
+  const sourceKey=(sid,mid)=>sid?'set:'+sid:'solo:'+mid;
+  const same=(a,b)=>a.length===b.length&&a.every((id,i)=>id===b[i]);
+  const available=m=>m?.media_type==='image'&&!m.in_review&&!m.in_purgatory&&
+    !m.flagged_for_removal&&!m.reference_old&&!m.needs_replacement&&!m.source?.organizer_pending&&
+    /^[a-f0-9]{64}$/.test(m.sha256);
+  const photoUrl=(id,size)=>root.naiVersionMediaUrl(new URL('/api/media/'+encodeURIComponent(id)+'/'+size,location.href));
+
+  root.naiOpenOutfitQueue=(start={})=>{
+    const owner=root.getElementById('characterSelect').value;
+    let lib=root.naiGetLibrary();
+    const person=lib?.characters.find(c=>c.id===owner);
+    if(!person||root.getElementById('naiOutfitDialog'))return;
+    for(const popup of root.querySelectorAll(':popover-open'))popup.hidePopover();
+    const modal=document.createElement('dialog');
+    modal.id='naiOutfitDialog';
+    modal.setAttribute('aria-label','Outfit queue');
+    modal.style.cssText='position:fixed;inset:0;margin:auto;padding:0;width:min(1640px,97vw);height:94dvh;max-width:none;max-height:none;border:1px solid #52493d;border-radius:14px;background:#141311;box-shadow:0 0 0 100vmax #050403cc;overflow:hidden';
+    const host=document.createElement('div');
+    host.style.height='100%';
+    const view=host.attachShadow({mode:'open'});
+    view.innerHTML=queueMarkup;
+    modal.append(host);
+    (root.getElementById('modalRoot')||root).append(modal);
+    const el=id=>view.getElementById(id);
+    const make=(tag,text='',cls='')=>{
+      const node=document.createElement(tag);
+      node.className=cls;node.textContent=text;
+      return node;
+    };
+    const hint=(text,error=false)=>{
+      el('notice').textContent=text;
+      el('notice').classList.toggle('warn',error);
+    };
+    el('person').textContent=person.name;
+    const drafts=new Map(),photos=new Map();
+    let sources=[],current,mode='pick',filter='',busy=false,stale=false,saving=false,listLimit=60;
+    const compact=matchMedia('(max-width:720px)');
+    const showing=()=>current&&(!compact.matches||el('work').dataset.detail==='true');
+    function close(){
+      if(saving||!discard())return;
+      window.removeEventListener('beforeunload',warn);
+      compact.removeEventListener('change',actions);
+      modal.close();modal.remove();
+    }
+    function discard(){
+      return !drafts.size||window.confirm('Discard the unqueued selections? Saved requests will stay in the queue.');
+    }
+    function warn(e){if(saving||drafts.size){e.preventDefault();e.returnValue=''}}
+    el('exit').onclick=close;
+    modal.oncancel=e=>{
+      e.preventDefault();
+      if(mode==='check'&&!saving)edit();
+      else close();
+    };
+    modal.addEventListener('keydown',e=>e.stopPropagation());
+    window.addEventListener('beforeunload',warn);
+    compact.addEventListener('change',actions);
+    function zoom(mid){
+      const box=el('zoom'),img=box.querySelector('img');
+      img.alt=photos.get(mid).original_name||'Reference photo';
+      img.src=photoUrl(mid,'original');
+      box.onclick=()=>box.close();
+      box.onclose=()=>img.removeAttribute('src');
+      box.showModal();
+    }
+    function sourceRows(items,held) {
+      const byKey=new Map(),heldIds=new Set(held.flatMap(g=>g.media_ids)),members=new Set(heldIds);
+      photos.clear();
+      for(const m of lib.media){
+        if(m.character_id===owner && m.media_type==='image'&&!m.in_purgatory&&!m.in_review)photos.set(m.id,m);
+      }
+      function add(sid,mid,title,ids,cover){
+        const key=sourceKey(sid,mid);
+        const refs=ids.filter(id=>available(photos.get(id)));
+        byKey.set(key,{key,sid,title,ids,refs,cover:refs.includes(cover)?cover:refs[0],
+          kind:sid?'set':'solo',status:'available',saved:[],locked:!refs.length});
+      }
+      for(const group of lib.sets){
+        if(group.character_id!==owner)continue;
+        for(const id of group.media_ids)members.add(id);
+        if((group.kind||'set')!=='set'||group.in_purgatory||group.under_review)continue;
+        const order=group.id===root.naiOpenGroupId?.()?root.naiCardPickerOrder(group):group.media_ids;
+        const ids=order.filter(id=>photos.has(id)&&!heldIds.has(id));
+        if(!ids.length)continue;
+        add(group.id,null,group.name||'Untitled Set',ids,group.cover_media_id);
+      }
+      for(const [id,m] of photos){
+        if(m.in_all!==false&&!members.has(id))add(null,id,m.original_name||'Untitled photo',[id],id);
+      }
+      for(const entry of items){
+        if(entry.character_id!==owner)continue;
+        const key=sourceKey(entry.set_id,entry.media_ids[0]);
+        if(!byKey.has(key)){
+          // Keep the receipt without revealing a removed or newly held photo.
+          add(entry.set_id,entry.media_ids[0],entry.set_id?'Unavailable Set':'Unavailable solo photo',[]);
+        }
+        const row=byKey.get(key);
+        row.entry=entry;
+        if(entry.status!=='cancelled'){
+          row.status=entry.status;
+          const eligible=new Set(row.refs);
+          row.stale=entry.stale||entry.media_ids.some(id=>!eligible.has(id)||entry.hashes[id]!==photos.get(id).sha256);
+          if(!row.stale)row.saved=entry.media_ids;
+          row.locked ||= !['queued','revision'].includes(entry.status);
+        }
+      }
+      sources=[...byKey.values()];
+      for(const s of sources)if(!s.refs.length&&s.status==='available')s.status='unavailable';
+    }
+
+    function stateLine(node,row){
+      node.dataset.state=row.status;
+      node.textContent=states[row.status]||'Unavailable';
+    }
+    function overview(){
+      const counts=new Map([['',sources.length]]);
+      for(const row of sources)counts.set(row.status,(counts.get(row.status)||0)+1);
+      el('states').replaceChildren();
+      for(const [key,text] of Object.entries({'':'All',...states,unavailable:'Unavailable'})){
+        if(key==='cancelled'||(key==='unavailable'&&!counts.has(key)))continue;
+        const tab=make('button',text);
+        tab.dataset.status=key;
+        tab.append(make('b',counts.get(key)||0));
+        tab.onclick=()=>{filter=key;refilter()};
+        el('states').append(tab);
+      }
+    }
+    function matching(){
+      const query=el('query').value.trim().toLowerCase(),kind=el('kind').value,prior=el('attempt').value;
+      return sources.filter(s=>(!filter||filter===s.status)&&(!kind||s.kind===kind)&&
+        (!prior||!!s.entry===(prior==='prior'))&&(!query||s.title.toLowerCase().includes(query)));
+    }
+    function refilter(){
+      listLimit=60;el('list').scrollTop=0;
+      const rows=matching();
+      if(!rows.includes(current)){
+        current=rows[0];mode='pick';el('work').dataset.detail='false';detail();
+      }
+      list(rows);
+    }
+    el('query').oninput=el('kind').onchange=el('attempt').onchange=refilter;
+    function thumbnail(mid){
+      const img=make('img');
+      img.alt='';img.loading='lazy';img.decoding='async';img.src=photoUrl(mid,'thumb');
+      return img;
+    }
+    function summary(n){
+      el('summary').textContent=n+' of '+sources.length+' sources'+(drafts.size?' · '+drafts.size+' unsaved':'');
+    }
+    function list(rows=matching()){
+      for(const t of el('states').children)t.setAttribute('aria-pressed',String(t.dataset.status===filter));
+      const box=el('list'),top=box.scrollTop;
+      summary(rows.length);
+      box.replaceChildren();
+      if(!rows.length)box.append(make('div','No matching Sets or solo photos.','empty'));
+      for(const row of rows.slice(0,listLimit)){
+        const option=make('button','','source');
+        option.dataset.key=row.key;
+        option.setAttribute('aria-current',String(current===row));
+        const label=make('div','','grow');
+        const state=make('small','','state');
+        stateLine(state,row);
+        const meta=row.sid?'Set · '+row.refs.length+' eligible':'Solo photo';
+        const note=row.stale?' · Source changed':row.entry?.status==='cancelled'?' · Cancelled':'';
+        const info=make('small',meta+note);
+        const flag=make('span',' · Unsaved','unsaved');
+        flag.hidden=!drafts.has(row.key);
+        info.append(flag);
+        label.append(make('strong',row.title),info,state);
+        option.title=row.title;
+        option.append(row.cover?thumbnail(row.cover):make('div','','missing'),label);
+        option.onclick=()=>{
+          current=row;mode='pick';el('work').dataset.detail='true';
+          box.querySelector('[aria-current=true]')?.setAttribute('aria-current','false');
+          option.setAttribute('aria-current','true');
+          hint('');detail();
+          if(compact.matches)el('back').focus();
+        };
+        box.append(option);
+      }
+      if(rows.length>listLimit){
+        const more=make('button','Show more','more');
+        more.onclick=()=>{listLimit+=60;list(rows)};
+        box.append(more);
+      }
+      box.scrollTop=top;
+    }
+    const baseline=row=>(row.saved.length||row.stale||row.sid)?row.saved:row.refs;
+    const selected=()=>drafts.get(current.key)||baseline(current);
+    function choose(ids){
+      if(same(ids,baseline(current)))drafts.delete(current.key);
+      else drafts.set(current.key,ids);
+      hint('');
+      const flag=el('list').querySelector('[aria-current=true] .unsaved');
+      if(flag)flag.hidden=!drafts.has(current.key);
+      summary(matching().length);paint();
+    }
+    function actions(){
+      const pick=mode==='pick',active=showing()&&!busy&&!stale;
+      const enabled=active&&!current.locked;
+      el('choose').hidden=!enabled||!pick||!current.sid;
+      el('cancel').hidden=!active||!pick||current.entry?.status!=='queued';
+      el('next').hidden=!enabled;
+      el('edit').hidden=!enabled||pick;
+      if(!enabled)return;
+      const ids=selected(),count=ids.length;
+      el('clear').disabled=!count;
+      el('all').disabled=count===current.refs.length;
+      el('picked').textContent=count+' of '+current.refs.length+' selected';
+      const unchanged=current.status==='queued'&&same(ids,current.saved);
+      el('next').textContent=pick?'Review selection':unchanged?'Done':
+        current.status==='queued'?'Update queue':current.status==='revision'?'Queue revision':'Add to queue';
+      el('next').disabled=!count;
+    }
+    function paint(){
+      if(current){
+        const order=new Map(selected().map((id,i)=>[id,i+1]));
+        for(const tile of el('photos').querySelectorAll('[aria-pressed]')){
+          const n=order.get(tile.dataset.mid);
+          tile.setAttribute('aria-pressed',String(!!n));
+          tile.querySelector('b').textContent=n||'';
+        }
+      }
+      actions();
+    }
+    function detail(){
+      const box=el('photos');
+      box.replaceChildren();box.scrollTop=0;
+      el('detail').hidden=!current;
+      if(!current){
+        box.append(make('div','Choose a source to see its references.','empty'));actions();return;
+      }
+      const row=current,entry=row.entry;
+      el('title').textContent=row.title;
+      stateLine(el('status'),row);
+      const count=row.refs.length,excluded=row.ids.length-count;
+      const checking=mode==='check',large=checking||row.locked||(!row.sid&&!row.stale);
+      const ids=checking||row.locked?selected():row.refs;
+      el('info').textContent=checking?'Check the exact order · '+ids.length+' selected':
+        !row.sid?'Solo photo · Only this photo can be used':
+        row.locked?ids.length+' saved references':count+' eligible photos'+(excluded?' · '+excluded+' unavailable':'');
+      const history=el('history'),past=el('past');
+      const events=entry?.history||[];
+      history.hidden=!events.length;history.open=false;
+      history.querySelector('summary').textContent='History · '+events.length+(entry?.status==='cancelled'?' · Last request cancelled':'');
+      past.replaceChildren();
+      const variants=el('variants'),latest=new Map();
+      variants.replaceChildren();
+      const labels={original:'Original',A:'Option A',B:'Option B',change:'Revision'};
+      for(const event of events){
+        if(event.status==='queued')latest.clear();
+        if(labels[event.variant])latest.set(event.variant,event.status);
+      }
+      variants.hidden=latest.size<2;
+      for(const [variant,status] of latest){
+        const tag=make('span',labels[variant]+' · '+states[status]);
+        tag.dataset.state=status;
+        variants.append(tag);
+      }
+      for(const event of [...events].reverse()){
+        const time=new Date(event.at);
+        const when=Number.isNaN(time.getTime())?'':time.toLocaleString();
+        past.append(make('div',[labels[event.variant],states[event.status]||'Unknown',event.media_ids.length+' selected',when].filter(Boolean).join(' · ')));
+      }
+      const problem=el('problem');
+      problem.textContent=row.stale?'The saved references changed or became unavailable. '+(row.locked?'The request cannot be edited.':'Select the current photos again.'):
+        !count?'No eligible photos. Check the source and its reference flags in the Library.':
+        row.status==='blocked'?'Blocked requests cannot be resubmitted here.':
+        row.status==='revision'?'Choose references for the next attempt.':'';
+      problem.hidden=!problem.textContent;
+      box.classList.toggle('large',large);
+      const tiles=make('div','','tiles');
+      box.append(tiles);
+      for(const mid of ids){
+        const m=photos.get(mid),tile=make('button','','tile');
+        tile.dataset.mid=mid;
+        const name=m.original_name||'Photo';
+        tile.title=large?'View full photo · '+name:name;
+        const number=make('b',large?tiles.childElementCount+1:'');
+        number.setAttribute('aria-hidden','true');
+        const img=thumbnail(mid);
+        tile.append(img,number,make('span',name));
+        if(large){
+          tile.classList.add('chosen');
+          tile.onclick=()=>zoom(mid);
+        }else{
+          tile.setAttribute('aria-pressed','false');
+          tile.onclick=()=>{
+            const ids=selected();
+            choose(ids.includes(mid)?ids.filter(id=>id!==mid):[...ids,mid]);
+          };
+        }
+        tiles.append(tile);
+      }
+      paint();
+    }
+    el('all').onclick=()=>choose([...new Set([...selected(),...current.refs])]);
+    el('clear').onclick=()=>choose([]);
+    el('back').onclick=()=>{el('work').dataset.detail='false';actions();el('list').querySelector('[aria-current=true]')?.focus()};
+    function edit(){
+      mode='pick';hint('');detail();
+    }
+    el('edit').onclick=edit;
+    el('next').onclick=()=>{
+      if(!current||current.locked||busy||stale||!selected().length)return;
+      if(mode==='pick'){
+        mode='check';detail();
+        hint('Only these photos will be saved. Click a photo to inspect it.');
+      }else if(current.status==='queued'&&same(selected(),current.saved)){
+        edit();
+      }else{
+        const media_ids=selected().slice();
+        submit({action:'queue',set_id:current.sid,media_ids,
+          hashes:Object.fromEntries(media_ids.map(id=>[id,photos.get(id).sha256])),expected:current.entry?.version||0});
+      }
+    };
+    el('cancel').onclick=()=>{
+      const entry=current?.entry;
+      if(!busy&&!stale&&entry?.status==='queued'&&confirm('Cancel this queued request? Its history will be kept.'))
+        submit({action:'cancel',id:entry.id,expected:entry.version});
+    };
+    async function submit(body){
+      const writing=body.action!=='list';
+      const focus=current?.key||sourceKey(start.sid,start.ids?.[0]);
+      const began=Date.now();
+      busy=true;saving=writing;
+      const progress=()=>hint((writing?'Saving request':'Checking references')+' · '+Math.floor((Date.now()-began)/1000)+'s');
+      const timer=setInterval(progress,1000);
+      progress();
+      el('progress').hidden=false;
+      el('work').inert=el('states').inert=el('refresh').disabled=true;
+      el('exit').disabled=writing;actions();
+      try{
+        if(!writing&&stale){
+          await root.naiReloadLibrary();
+          lib=root.naiGetLibrary();
+        }
+        if(!modal.open)return;
+        if(root.getElementById('characterSelect').value!==owner||lib!==root.naiGetLibrary())
+          throw Error('This profile changed. Reopen the queue.');
+        const [data,held]=await Promise.all([
+          request('queue',{character_id:owner,...body}),
+          writing?null:root.naiOutfitRequest('/api/review-sets?character_id='+encodeURIComponent(owner))
+        ]);
+        if(!modal.open)return;
+        if(data.previous_revision!==lib.revision||root.naiGetLibrary()!==lib||
+           root.getElementById('characterSelect').value!==owner){
+          throw Error((writing?'The request was saved. ':'')+'The Library changed. Refresh the queue.');
+        }
+        if(writing){
+          if(data.revision!==lib.revision){
+            await root.naiApplyLibraryPatch({previous_revision:data.previous_revision,revision:data.revision,media:[],sets:[]});
+            root.naiAdvanceOutfitSelection?.(data.previous_revision,data.revision);
+          }
+          drafts.delete(focus);
+        }else{
+          heldSets=held.sets;
+          drafts.clear();
+        }
+        stale=false;
+        sourceRows(data.items,heldSets);
+        current=sources.find(row=>row.key===focus);
+        let message=writing?(body.action==='cancel'?'Request cancelled.':'Saved to the local queue.'):'';
+        if(!writing&&start.ids?.length){
+          const row=current;
+          if(row&&!row.locked&&start.ids.every(id=>row.refs.includes(id))){
+            if(!same(start.ids,baseline(row)))drafts.set(row.key,start.ids.slice());
+          }else if(!row||!row.locked){
+            current=null;
+            message='The selection includes unavailable photos. Check the references again.';
+          }
+        }
+        const rows=matching();
+        if(current&&!rows.includes(current))current=null;
+        if(current)listLimit=Math.max(listLimit,rows.indexOf(current)+1);
+        el('work').dataset.detail=String(!!current);
+        if(!start.ids&&!start.sid)current ||= rows[0];
+        else if(!current&&!message)message='This source is unavailable. Choose another Set or solo photo.';
+        mode='pick';
+        overview();list(rows);detail();
+        if(!writing)el('list').querySelector('[aria-current=true]')?.scrollIntoView({block:'nearest'});
+        hint(message);
+        start={};
+      }catch(error){
+        stale=true;
+        hint(error.message||'Cannot check the queue. Refresh to try again.',true);
+      }finally{
+        clearInterval(timer);
+        busy=saving=false;
+        el('progress').hidden=true;
+        el('work').inert=el('states').inert=stale;
+        el('refresh').disabled=el('exit').disabled=false;
+        actions();
+      }
+    }
+    let heldSets=[];
+    el('refresh').onclick=()=>{if(!busy&&discard())submit({action:'list'})};
+    modal.showModal();submit({action:'list'});
+  };
+  const queueButton=document.createElement('button');
+  queueButton.type='button';queueButton.id='naiOutfitQueue';queueButton.textContent='Outfit queue';
+  queueButton.onclick=()=>root.naiOpenOutfitQueue();
+  tools.querySelector('.glCommands').append(queueButton);
+  tools.addEventListener('beforetoggle',()=>{
+    queueButton.hidden=!root.naiGetLibrary()?.characters.some(c=>c.id===root.getElementById('characterSelect').value);
+  });
 })();

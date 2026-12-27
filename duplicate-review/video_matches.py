@@ -747,10 +747,7 @@ def prepare_approval(org, body, helpers):
     else:
         seconds = next((v['seconds'] for v in copies if v['seconds'] is not None),frame['seconds'])
         capture = helpers()['video_frame_data'](path,seconds,org.engine.state_dir/'video-tools',capture=True)
-        record = org.video_record(path,stamp,digest,capture)
-        if library:
-            src = dict(key=body['id'], label='Media Library', kind='library', path=str(path), quarantine=False)
-            record.update(reference=True, sources={src['key']:src}, origins=[src])
+        record = org.video_record(path,stamp,digest,capture,library_key=body['id'] if library else None)
     with org.lock, org.bulk.lock:
         org.check_collection_idle(body)
         evidence(org,body)

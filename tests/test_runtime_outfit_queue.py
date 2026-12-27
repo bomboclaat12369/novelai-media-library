@@ -1,0 +1,306 @@
+"""Local outfit requests, source validation and protected Wardrobe access."""
+import hashlib
+import io
+import json
+from pathlib import Path
+import runpy
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+runtime = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'runtime-src/companion-runtime.pyw'))
+
+
+class OutfitQueueTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.store = runtime['LibraryStore'](Path(folder.name))
+        self.store._queue_image_thumbnail = lambda *args: None
+        self.owner = self.store.add_character('Example')['id']
+        self.hashes = {}
+        self.a, self.b, self.c, self.loose = [self.photo(self.owner, i) for i in range(4)]
+        self.sid = self.store.create_set(self.owner, 'Event', [self.a, self.b, self.c])['id']
+
+    def photo(self, owner, color):
+        raw = b'P6\n1 1\n255\n' + bytes([color, 0, 0])
+        item, _ = self.store.import_bytes(raw, f'{color}.ppm', owner, [], {}, 'image/x-portable-pixmap')
+        self.store.set_needs_replacement(item['id'], False)  # Tiny swatches trigger the size warning.
+        self.hashes[item['id']] = hashlib.sha256(raw).hexdigest()
+        return item['id']
+
+    def request(self, *ids, sid=None, expected=0):
+        return dict(action='queue', character_id=self.owner, set_id=sid, expected=expected,
+                    media_ids=list(ids), hashes={mid: self.hashes[mid] for mid in ids})
+
+    def rows(self, owner=None):
+        result = self.store.outfit_queue(dict(action='list', character_id=owner or self.owner))
+        self.assertEqual(result['previous_revision'], result['revision'])
+        self.assertEqual(result['revision'], self.store.revision)
+        return result['items']
+
+    def rejected(self, body, errors=ValueError):
+        before = self.store.db_path.read_bytes()
+        revision = self.store.revision
+        with self.assertRaises(errors):
+            self.store.outfit_queue(body)
+        self.assertEqual(self.store.db_path.read_bytes(), before)
+        self.assertEqual(self.store.revision, revision)
+
+    def test_exact_ordered_subset_and_loose_photo_survive_reopen(self):
+        self.assertEqual(self.rows(), [])
+        revision = self.store.revision
+        request = self.request(self.c, self.a, sid=self.sid)
+        result = self.store.outfit_queue(request)
+        self.assertEqual(result['previous_revision'], revision)
+        self.assertNotEqual(result['revision'], revision)
+        self.assertEqual(result['revision'], self.store.revision)
+        item, = result['items']
+        for key in ('character_id', 'set_id', 'media_ids', 'hashes'):
+            self.assertEqual(item[key], request[key])
+        self.assertEqual(item['status'], 'queued')
+        self.assertIs(item['stale'], False)
+        self.assertTrue(item['updated_at'])
+        self.assertGreater(item['version'], 0)
+        self.assertNotIn('_outfit_queue', self.store.public_library())
+        self.assertIn(b'library._outfit_queue', self.store.tracking.export())
+        self.store.outfit_queue(self.request(self.loose))
+        self.store = runtime['LibraryStore'](self.store.root)
+        items = self.rows()
+        self.assertEqual(len(items), 2)
+        self.assertIn(item, items)
+        solo, = [row for row in items if row['set_id'] is None]
+        self.assertEqual(solo['media_ids'], [self.loose])
+        self.assertNotEqual(solo['id'], item['id'])
+
+    def test_repeat_edit_cancel_and_requeue_keep_one_history(self):
+        request = self.request(self.a, sid=self.sid)
+        first, = self.store.outfit_queue(request)['items']
+        self.rejected(request)
+        repeated = self.store.outfit_queue(dict(request, expected=first['version']))
+        self.assertEqual(repeated['items'], [first])
+        self.assertEqual(repeated['revision'], repeated['previous_revision'])
+        edit = self.request(self.b, self.c, sid=self.sid, expected=first['version'])
+        changed, = self.store.outfit_queue(edit)['items']
+        self.assertEqual(changed['id'], first['id'])
+        self.assertEqual(changed['media_ids'], [self.b, self.c])
+        self.assertGreater(changed['version'], first['version'])
+        self.rejected(dict(request, expected=first['version']))
+        cancel = dict(action='cancel', character_id=self.owner, id=first['id'], expected=first['version'])
+        self.rejected(cancel)
+        cancelled, = self.store.outfit_queue(dict(cancel, expected=changed['version']))['items']
+        self.assertEqual(cancelled['status'], 'cancelled')
+        self.rejected(dict(cancel, expected=cancelled['version']))
+        again, = self.store.outfit_queue(dict(request, expected=cancelled['version']))['items']
+        self.assertEqual((again['id'], again['status']), (first['id'], 'queued'))
+        self.store = runtime['LibraryStore'](self.store.root)
+        saved, = self.rows()
+        self.assertEqual(saved, again)
+        history = [(event['status'], event['media_ids']) for event in saved['history']]
+        self.assertEqual(history, [('queued', [self.a]), ('queued', [self.b, self.c]),
+                                   ('cancelled', [self.b, self.c]), ('queued', [self.a])])
+        self.assertTrue(all(event['at'] for event in saved['history']))
+
+    def test_only_queued_requests_can_be_cancelled_and_revision_can_be_edited(self):
+        entry, = self.store.outfit_queue(self.request(self.a, sid=self.sid))['items']
+        event, = self.store.data['_outfit_queue'].values()
+        edit = self.request(self.b, sid=self.sid, expected=entry['version'])
+        cancel = dict(action='cancel', character_id=self.owner, id=entry['id'], expected=entry['version'])
+        for status in ('working', 'blocked', 'review', 'completed', 'revision'):
+            with self.subTest(status=status):
+                event['status'] = status
+                self.rejected(cancel)
+                if status != 'revision':
+                    self.rejected(edit)
+        revised, = self.store.outfit_queue(edit)['items']
+        self.assertEqual((revised['id'], revised['media_ids']), (entry['id'], [self.b]))
+
+    def test_owner_isolation_applies_to_sources_listing_and_cancellation(self):
+        other = self.store.add_character('Other')['id']
+        foreign = self.photo(other, 5)
+        self.rejected(self.request(foreign))
+        self.rejected(dict(self.request(self.a, sid=self.sid), character_id=other))
+        item, = self.store.outfit_queue(self.request(self.loose))['items']
+        self.assertEqual(self.rows(other), [])
+        self.rejected(dict(action='cancel', character_id=other, id=item['id'], expected=item['version']))
+        result = self.store.outfit_queue(dict(self.request(foreign), character_id=other))
+        self.assertEqual([row['media_ids'] for row in result['items']], [[foreign]])
+        self.assertEqual(self.rows(), [item])
+
+    def test_bad_membership_hashes_and_actions_leave_queue_empty(self):
+        valid = self.request(self.a, sid=self.sid)
+        for body in (self.request(self.a), self.request(sid=self.sid), self.request(self.a, self.a, sid=self.sid),
+                     self.request(self.a, self.loose, sid=self.sid), self.request(self.loose, self.a),
+                     dict(valid, hashes={}), dict(valid, hashes={self.a: 'x'}),
+                     dict(valid, hashes={self.a: self.hashes[self.b]}), dict(valid, hashes=self.hashes),
+                     dict(valid, expected=False), dict(valid, action='generate')):
+            with self.subTest(body=body):
+                self.rejected(body)
+        self.assertEqual(self.rows(), [])
+
+    def test_missing_or_replaced_original_rejects_the_whole_selection(self):
+        request = self.request(self.a, self.b, sid=self.sid)
+        path, _ = self.store.media_path(self.b)
+        path.write_bytes(self.store.media_path(self.c)[0].read_bytes())
+        self.rejected(request)
+        path.unlink()
+        self.rejected(request, (ValueError, OSError))
+        self.assertEqual(self.rows(), [])
+
+    def test_solo_photo_joining_a_set_keeps_the_old_request_visibly_stale(self):
+        solo, = self.store.outfit_queue(self.request(self.loose))['items']
+        self.store.update_set(self.sid, add_media_ids=[self.loose])
+        stale, = self.rows()
+        self.assertEqual((stale['id'], stale['status'], stale['set_id']), (solo['id'], 'queued', None))
+        self.assertIs(stale['stale'], True)
+        self.rejected(self.request(self.loose, expected=solo['version']))
+        cancelled, = self.store.outfit_queue(dict(action='cancel', character_id=self.owner,
+                                                  id=solo['id'], expected=solo['version']))['items']
+        self.assertEqual(cancelled['status'], 'cancelled')
+
+    def test_held_photo_or_set_stops_new_work_and_marks_existing_choice_stale(self):
+        request = self.request(self.a, sid=self.sid)
+        self.store.set_purgatory(self.a, True)
+        self.rejected(request)
+        self.store.set_purgatory(self.a, False)
+        self.store.outfit_queue(request)
+        self.store.update_set(self.sid, in_purgatory=True)
+        item, = self.rows()
+        self.assertIs(item['stale'], True)
+        self.rejected(self.request(self.b, sid=self.sid, expected=item['version']))
+
+    def test_review_membership_prevents_standalone_requests(self):
+        self.store.create_set(self.owner, 'Unconfirmed', [self.loose], under_review=True)
+        self.assertTrue(self.store.media_item(self.loose)['in_all'])
+        self.rejected(self.request(self.loose))
+
+    def test_failed_write_rolls_back_and_interrupted_tracking_replays_once(self):
+        request = self.request(self.b, sid=self.sid)
+        with patch.object(self.store, '_write_atomic', side_effect=OSError('temporary failure')):
+            self.rejected(request, OSError)
+        self.assertEqual(self.rows(), [])
+        with patch.object(self.store.tracking, 'ingest', side_effect=OSError('ledger busy')):
+            saved = self.store.outfit_queue(request)['items']
+        pending = self.store.data['_tracking_pending']
+        event, = [e for e in pending if e['kind'] == 'library._outfit_queue']
+        for _ in range(2):
+            self.store = runtime['LibraryStore'](self.store.root)
+            self.assertEqual(self.rows(), saved)
+            self.assertEqual(self.store.tracking.export().count(event['id'].encode()), 1)
+
+    def test_restore_keeps_exact_snapshot_and_later_decision_evidence(self):
+        first = self.store.outfit_queue(self.request(self.b, self.a, sid=self.sid))['items']
+        cp = self.store.create_checkpoint({})
+        self.store.outfit_queue(self.request(self.c, sid=self.sid, expected=first[0]['version']))
+        change, = [e for e in self.store.data['_tracking_pending'] if e['kind'] == 'library._outfit_queue']
+        self.store.checkpoint_restore(self.store.checkpoint_preview(cp))
+        self.store = runtime['LibraryStore'](self.store.root)
+        self.assertEqual(self.rows(), first)
+        self.assertIn(change['id'].encode(), self.store.tracking.export())
+
+    def test_post_requires_local_origin_and_wardrobe_header(self):
+        handler = object.__new__(runtime['MediaHandler'])
+        handler.server = SimpleNamespace(store=self.store, server_port=8765)
+        handler.path = '/api/wardrobe/queue'
+        raw = json.dumps(self.request(self.loose)).encode()
+        local = dict(Host='127.0.0.1:8765', Origin='http://127.0.0.1:8765')
+        protected = {**local, 'X-Library-Wardrobe': '1'}
+        for headers, expected in ((local, 403), (dict(protected, Origin='https://novelai.net'), 403),
+                                  ({**protected, 'Sec-Fetch-Site': 'cross-site'}, 403), (protected, 200)):
+            with self.subTest(headers=headers):
+                handler.headers = {**headers, 'Content-Length': str(len(raw))}
+                handler.rfile = io.BytesIO(raw)
+                responses = []
+                handler._send_json = lambda status, value: responses.append((status, value))
+                handler.do_POST()
+                (status, body), = responses
+                self.assertEqual(status, expected, body)
+                self.assertEqual(self.rows(), [] if expected == 403 else body['items'])
+        self.assertEqual(self.rows()[0]['media_ids'], [self.loose])
+
+    def stage_status(self, source, status, variant='original', **changes):
+        store = hashlib.sha256(self.store.data['_tracking_store'].encode()).hexdigest()
+        report = {key: source[key] for key in ('character_id', 'set_id', 'media_ids', 'hashes')}
+        report.update(schema=1, store=store, id=source.get('id'), expected=source.get('version', 0),
+                      status=status, variant=variant, attempt=hashlib.sha256(variant.encode()).hexdigest(),
+                      evidence=hashlib.sha256(f'{variant}-{status}'.encode()).hexdigest(),
+                      output='a'*64 if status in ('review', 'completed') else None,
+                      approval='b'*64 if status == 'completed' else None,
+                      completion='c'*64 if status == 'completed' else None)
+        report.update(changes)
+        path = self.store._wardrobe_file('outfit-status.json')
+        path.parent.mkdir(exist_ok=True)
+        raw = json.dumps(report, indent=2).encode()
+        path.write_bytes(raw)
+        return dict(action='record', character_id=self.owner, digest=hashlib.sha256(raw).hexdigest())
+
+    def record_status(self, source, status, variant='original'):
+        body = self.stage_status(source, status, variant)
+        item, = self.store.outfit_queue(body)['items']
+        if 'id' in source:
+            self.assertEqual(item['id'], source['id'])
+        self.assertEqual(item['version'], source.get('version', 0) + 1)
+        self.assertEqual(item['status'], status)
+        self.assertEqual(item['media_ids'], source['media_ids'])
+        return item
+
+    def test_record_working_review_and_completion_requires_output_and_both_receipts(self):
+        queued, = self.store.outfit_queue(self.request(self.b, self.a, sid=self.sid))['items']
+        working = self.record_status(queued, 'working')
+        self.rejected(self.stage_status(working, 'review', output=None))
+        review = self.record_status(working, 'review')
+        for missing in ('output', 'approval', 'completion'):
+            with self.subTest(missing=missing):
+                self.rejected(self.stage_status(review, 'completed', **{missing: None}))
+        self.rejected(self.stage_status(review, 'completed', output='d'*64))
+        completed = self.record_status(review, 'completed')
+        self.store = runtime['LibraryStore'](self.store.root)
+        self.assertEqual(self.rows(), [completed])
+        self.assertEqual([row['status'] for row in completed['history']],
+                         ['queued', 'working', 'review', 'completed'])
+
+    def test_record_is_bound_to_file_store_job_order_and_version(self):
+        queued, = self.store.outfit_queue(self.request(self.b, self.a, sid=self.sid))['items']
+        body = self.stage_status(queued, 'working')
+        self.rejected(dict(body, digest='d'*64))
+        self.rejected(dict(action='blocked', character_id=self.owner, id=queued['id'], expected=queued['version']))
+        for changes in (dict(id='f'*32), dict(store='d'*64), dict(media_ids=[self.a, self.b]),
+                        dict(expected=0), dict(attempt='bad'), dict(evidence=None)):
+            with self.subTest(changes=changes):
+                self.rejected(self.stage_status(queued, 'working', **changes))
+        self.assertEqual(self.rows(), [queued])
+        working = self.record_status(queued, 'working')
+        self.rejected(self.stage_status(queued, 'review'))
+        self.assertEqual(self.rows(), [working])
+        body = self.stage_status(working, 'review')
+        self.store.media_path(self.a)[0].write_bytes(self.store.media_path(self.c)[0].read_bytes())
+        self.rejected(body)
+
+    def test_historical_review_needs_current_sources_and_cannot_replace_an_existing_row(self):
+        source = self.request(self.c, self.a, sid=self.sid)
+        self.rejected(self.stage_status(source, 'review', 'A'))
+        self.rejected(self.stage_status(source, 'review', hashes={self.c: self.hashes[self.b],
+                                                                  self.a: self.hashes[self.a]}))
+        self.rejected(self.stage_status(source, 'review', expected=1))
+        self.assertEqual(self.rows(), [])
+        review = self.record_status(source, 'review')
+        self.assertTrue(review['id'])
+        self.rejected(self.stage_status(source, 'review'))
+        self.rejected(self.stage_status(self.request(self.b, sid=self.sid), 'review'))
+        self.assertEqual(self.rows(), [review])
+
+    def test_blocked_original_is_retained_when_studio_reports_variant_a(self):
+        queued, = self.store.outfit_queue(self.request(self.loose))['items']
+        self.rejected(self.stage_status(queued, 'review', 'A'))
+        blocked = self.record_status(queued, 'blocked')
+        self.rejected(self.request(self.loose, expected=blocked['version']))
+        review = self.record_status(blocked, 'review', 'A')
+        self.assertEqual([row['status'] for row in review['history']], ['queued', 'blocked', 'review'])
+        self.assertEqual([row['variant'] for row in review['history'][-2:]], ['original', 'A'])
+        other = self.store.outfit_queue(self.stage_status(review, 'blocked', 'B'))['items'][0]
+        self.assertEqual(other['status'], 'review')
+        self.assertEqual(other['history'][-1]['status'], 'blocked')
+        self.assertEqual(other['history'][-1]['variant'], 'B')
+        self.rejected(self.stage_status(other, 'review', 'B'))
+        self.record_status(other, 'completed', 'A')

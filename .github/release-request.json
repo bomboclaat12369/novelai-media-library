@@ -1,10 +1,11 @@
 {
   "schema": 1,
-  "id": "return-to-results-find-drafts-2.0.175",
+  "id": "outfit-queue-video-sources-2.0.176",
   "components": [
     "standalone",
+    "runtime",
     "workbench"
   ],
-  "workbench_notes": "In Suggested shoots, search for a draft by name or type draft to find unfinished groups. Go to draft and Next draft let you review them and return to your previous place without changing any selections.",
+  "workbench_notes": "Workbench keeps source details when a matching video already exists in Library. The companion also supports the new Outfit queue in Library. Select one standalone photo or choose exact references from a Set. Saving a request keeps it local.",
   "publish": true
 }

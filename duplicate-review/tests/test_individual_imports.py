@@ -332,6 +332,89 @@ class IndividualHTTPTests(unittest.TestCase):
         request=Request('http://127.0.0.1:'+str(self.server.server_port)+'/api/organizer/'+route,data=json.dumps(body).encode() if body is not None else None,headers={'X-Review-Token':'test-solo','Content-Type':'application/json'})
         with urlopen(request) as response:return response.read() if raw else json.load(response)
 
+    def test_video_receipts_survive_library_alias_reuse_and_reopen(self):
+        import hashlib, sqlite3
+        from test_download_posts import DownloadQueue, database, receive
+        org=self.server.organizer
+        job=self.request('state')['job']
+        owner=self.owner['id']
+        org.bulk.current['config']['library_instance']=self.engine.library.request('/api/tracking/status')['instance']
+        queue=DownloadQueue(database(self.engine.state_dir,org.bulk.current).parent)
+        def local(data,name):
+            item,_=self.store.import_bytes(data,name,owner,[],dict(kind='local',original_name=name),'video/mp4')
+            return item['id']
+        first=local(b'early','first.mp4')
+        receive(queue,'a',101,1,'a.mp4',b'early')
+        receive(queue,'b',102,1,'b.mp4',b'late')
+        receive(queue,'c',103,2,'c.mp4',b'early')
+        url='https://fixture.invalid/posts/104/'
+        queue.observe('d',post_url=url,post_id='104',post_date=None,position=1,child='[]',source_url=url)
+        def unnamed(scratch):
+            path=scratch/'2025-01-01 clip.mp4'
+            path.write_bytes(b'fresh')
+            return path
+        queue.receive('d',unnamed,lambda path:path.suffix)
+        def receipts(record):
+            return sorted((o['media_key'],o['post_id'],o['post_date']) for o in record['origins'] if o.get('media_key'))
+        expected={hashlib.sha256(k).hexdigest():v for k,v in [
+            (b'early',[('a','101','2026-12-01'),('c','103','2026-12-01')]),
+            (b'late',[('b','102','2026-12-01')]),(b'fresh',[('d','104',None)])]}
+        rows=org.video_queue()['videos']
+        self.assertEqual(len(rows),3)
+        self.assertEqual([r['id'] for r in rows if r.get('library')],['library:'+first])
+        frame=Path(org.catalog[self.ids[3]]['path']).read_bytes()
+        def capture(*args,**kwargs):return dict(seconds=1,image=frame)
+        ids=[]
+        with patch.dict(runtime_helpers(),video_frame_data=capture), patch.dict(self.store.organizer_apply.__globals__,video_frame_data=capture):
+            for row in rows:
+                org.video_queue()
+                ident=org.video_action('frame',dict(job=job,id=row['id'],seconds=1))['id']
+                ids.append(ident)
+                record=org.catalog[ident]
+                self.assertEqual(receipts(record),expected[record['sha']])
+            late=local(b'late','late.mp4')
+            org.mutate('save',dict(job=job,revision=org.state()['revision'],ids=ids,name='Three clips'))
+            plan=org.transfer('preview',dict(job=job,character_id=owner))
+            self.assertEqual(plan['issues'],[])
+            self.assertEqual(len(plan['imports']),1)
+            body=dict(job=job,token=plan['token'])
+            org.transfer('import',dict(body,id=plan['imports'][0]['id']))
+            self.assertFalse(self.store.media_item(first)['source'].get('origins'))
+            result=org.transfer('apply',body)
+            self.assertEqual(result['sets'],1)
+            self.assertEqual(org.transfer('receipt',body)['receipt'],result)
+        self.store._thumbnail_queue.join()
+        reopened=type(self.store)(self.store.root)
+        self.assertEqual(len(reopened.data['media']),3)
+        self.assertCountEqual(reopened.data['sets'][0]['media_ids'],[m['id'] for m in reopened.data['media']])
+        for mid in (first,late):
+            self.assertEqual(reopened.media_item(mid)['source']['kind'],'local')
+        with closing(sqlite3.connect(reopened.root/'tracking.sqlite3')) as db:
+            for item in reopened.data['media']:
+                digest=item['sha256']
+                self.assertEqual(receipts(item['source']),expected[digest])
+                self.assertEqual(item['video_match_frame']['seconds'],1)
+                rows=db.execute("SELECT payload FROM tracking_events WHERE kind='source.appearance' AND entity=?",(item['id'],))
+                records=[json.loads(raw).get('catalog_record') for raw, in rows]
+                self.assertTrue(any(r and r['sha']==digest and receipts(r)==expected[digest] for r in records))
+
+    def test_video_receipts_require_exact_bytes_and_keep_previous_observations(self):
+        attach=runtime_helpers()['LibraryStore']._attach_video_receipts
+        prior=dict(kind='folder',post_id=None)
+        item=dict(media_type='video',sha256='a'*64,source=dict(kind='local',origins=[prior]))
+        receipt=dict(media_key='one',post_id='101',post_date=None,receipt_sha256='a'*64)
+        record=dict(media_type='video',sha='a'*64,origins=[receipt,dict(receipt,receipt_sha256='b'*64),
+                    dict(receipt,matched_version_sha='b'*64),dict(receipt,media_key=None)])
+        for invalid in (dict(record,sha='b'*64),dict(record,media_type='image')):
+            attach(item,invalid)
+            self.assertEqual(item['source']['origins'],[prior])
+        attach(item,record)
+        attach(item,record)
+        self.assertEqual(item['source'],dict(kind='local',origins=[prior,receipt]))
+        del item['source']['origins'][1]['receipt_sha256']
+        attach(item,record)
+        self.assertEqual(len(item['source']['origins']),2)
+
     def test_solo_main_over_real_http_and_checkpoint_receipt(self):
         state=self.request('state');job=state['job'];catalog=self.request('import-catalog',{'job':job});self.assertEqual(catalog['name'],'Nikki')
         created=self.request('import-category-create',{'job':job,'character_id':self.owner['id'],'name':'New category'});self.assertIn(created['id'],[c['id'] for c in self.store.character(self.owner['id'])['categories']])

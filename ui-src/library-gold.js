@@ -282,6 +282,8 @@
       function populate(){
         const actions=[id('naiSetRenameBtn'),id('naiAddToOpenSetBtn'),id('naiSetEditBtn'),id('naiArrangeSet'),id('naiPickCards'),...head.querySelectorAll('.naiSetReminders button')].filter(Boolean);
         opts.replaceChildren(...actions.map(el=>proxy(el)));
+        if(root.naiOpenOutfitQueue && currentSet && !currentSet.in_purgatory)
+          opts.append(button('Outfit queue',()=>root.naiOpenOutfitQueue({sid:currentSet.id})));
         if(root.naiOpenWardrobe && currentSet)opts.append(button('Wardrobe',()=>root.naiOpenWardrobe(currentSet.id)));
       }
       more.addEventListener('beforetoggle',e=>{if(e.newState==='open')populate()});
@@ -400,6 +402,8 @@
       else links.append(link);
     }
     if(groups.length)membership.replaceChildren(...groups);
+    const outfit=item.media_type==='image'&&root.naiOutfitTarget?.([item.id]);
+    if(outfit)links.append(button('Outfit queue',()=>root.naiOpenOutfitQueue(outfit)));
     const head=pane.querySelector('.naiEditMediaHead');
     if(links.childElementCount)(head.querySelector('.libImageActions')||head.lastElementChild).append(links);
     const flags=pane.querySelector('#naiMoveReview270').parentElement;

@@ -4294,7 +4294,7 @@ class LibraryStore:
                         events.append(self._tracking_event('relationship.replacement', ident,
                             {'before_sha256': old.get('sha256'), 'after_sha256': new.get('sha256'),
                              'relationship': 'replacement', 'same_photo_verified': False, **context}))
-        for table in ('duplicate_replacements','duplicate_cleanups','organizer_links','organizer_review_links','retired_sets','_wardrobe','workbench_discards'):
+        for table in ('duplicate_replacements','duplicate_cleanups','organizer_links','organizer_review_links','retired_sets','_wardrobe','_outfit_queue','workbench_discards'):
             before=self._saved_data.get(table,{})
             after=self.data.get(table,{})
             for key in before.keys() | after.keys():
@@ -5955,6 +5955,27 @@ class LibraryStore:
             key = self._organizer_request_key(body,str(body.get('scope') or '')+':'+owner,body.get('receipt_instance'))
             return {'receipt':self._saved_transfer(owner,key)}
 
+    @staticmethod
+    def _attach_video_receipts(item, record):
+        """Retain exact Workbench post evidence when Apply reuses a Library video."""
+        digest = item.get('sha256')
+        if (not digest or item.get('media_type') != 'video' or record.get('media_type') != 'video'
+                or record.get('sha') != digest or not isinstance(record.get('origins'), list)):
+            return
+        source = item.get('source', {})
+        if not isinstance(source, dict) or not isinstance(source.get('origins', []), list):
+            return
+        for origin in record['origins']:
+            if (not isinstance(origin, dict) or origin.get('receipt_sha256') != digest
+                    or origin.get('matched_version_sha', digest) != digest
+                    or not origin.get('media_key') or not origin.get('post_id')):
+                continue
+            # A missing post_date stays unknown. Keep the first source, all
+            # earlier observations and distinct reposts, even on repeated Apply.
+            origins = item.setdefault('source', {}).setdefault('origins', [])
+            if not any(isinstance(old, dict) and {'receipt_sha256': digest, **old} == origin for old in origins):
+                origins.append(copy.deepcopy(origin))
+
     @TrackingJournal.action("manual")
     def organizer_apply(self,body):
         with self.lock:
@@ -5994,7 +6015,9 @@ class LibraryStore:
                 skipped={c['id'] for c in session['conflicts']} if mode=='skip' else set()
                 for ident in set_members - skipped:
                     item=self.media_item(mapping[ident]);seconds=catalog[ident].get('frame_seconds')
-                    if item.get('media_type')!='video' or seconds is None:continue
+                    if item.get('media_type')!='video':continue
+                    self._attach_video_receipts(item,catalog[ident])
+                    if seconds is None:continue
                     current=item.get('video_match_frame') or {}
                     if current.get('seconds')==seconds and current.get('video_sha256')==item['sha256']:continue
                     frame=video_frame_data(self.root/item['stored_rel'],seconds,self.root/'.video-tools',capture=True)
@@ -6973,6 +6996,182 @@ class LibraryStore:
             raise ValueError('A Set or reference changed. Run a fresh outfit review.')
         return group
 
+    def _check_outfit_selection(self, row, members, held, *, verify=False):
+        """Validate the exact choice. Only a separate studio handoff can authorize its use."""
+        owner, sid, ids, hashes = (row.get(k) for k in ('character_id', 'set_id', 'media_ids', 'hashes'))
+        if (not isinstance(ids, list) or not ids or not all(isinstance(mid, str) and mid for mid in ids)
+                or len(set(ids)) != len(ids) or not isinstance(hashes, dict) or set(ids) != hashes.keys()):
+            raise ValueError('Select distinct photos and check the selection again.')
+        if sid is None:
+            if len(ids) != 1 or ids[0] in members:
+                raise ValueError('Choose one standalone photo or open its Set.')
+        elif not isinstance(sid, str) or not sid:
+            raise ValueError('Select an active Set.')
+        for mid in ids:
+            photo = self.media_item(mid)
+            sha = hashes[mid]
+            if (not photo or mid in held or photo.get('character_id') != owner or photo.get('media_type') != 'image'
+                    or not isinstance(sha, str) or not re.fullmatch('[0-9a-f]{64}', sha)
+                    or photo.get('sha256') != sha or not photo.get('stored_rel')):
+                raise ValueError('A selected photo changed. Reopen the selection.')
+            if sid is not None:
+                self._wardrobe_reference(dict(owner=owner, sid=sid, mid=mid, sha=sha))
+            elif (not self._in_main(photo) or (photo.get('source') or {}).get('organizer_pending')
+                    or any(photo.get(k) for k in ('flagged_for_removal', 'reference_old', 'needs_replacement'))):
+                raise ValueError('This standalone photo is unavailable.')
+            try:
+                original, _ = self.media_path(mid)
+                if (not original.is_relative_to(self.media_dir.resolve()) or not original.is_file()
+                        or (verify and self._hash_file(original) != sha)):
+                    raise ValueError('An original changed. Review the selected photos again.')
+            except OSError as exc:
+                raise ValueError('An original photo is missing or unreadable.') from exc
+
+    def _outfit_receipt(self, owner, digest):
+        # The local studio stages one receipt. No client paths, arbitrary status
+        # writes, or import as a side effect of opening the queue.
+        try:
+            with self._wardrobe_file('outfit-status.json').open('rb') as f:
+                data = f.read(1024 * 1024 + 1)
+            if len(data) > 1024 * 1024 or hashlib.sha256(data).hexdigest() != digest:
+                raise ValueError('Mismatched receipt')
+            entry = json.loads(data.decode('utf-8'))
+        except (OSError, ValueError, RecursionError) as exc:
+            raise ValueError('Check the local outfit receipt and try again.') from exc
+        store = hashlib.sha256(self.data['_tracking_store'].encode()).hexdigest()
+        if (not isinstance(entry, dict) or type(entry.get('schema')) is not int
+                or entry['schema'] != 1 or entry.get('store') != store
+                or entry.get('character_id') != owner or 'id' not in entry or 'set_id' not in entry
+                or entry.get('variant') not in ('original', 'A', 'B', 'change')
+                or entry.get('status') not in ('working', 'blocked', 'review', 'revision', 'completed')):
+            raise ValueError('This receipt does not match the Library or profile.')
+        for key in ('attempt', 'evidence', 'output', 'approval', 'completion'):
+            value = entry.get(key)
+            required = key in ('attempt', 'evidence') or entry['status'] == 'completed' or (
+                key == 'output' and entry['status'] == 'review')
+            if value is None and not required:
+                continue
+            if not isinstance(value, str) or not re.fullmatch('[a-f0-9]{64}', value):
+                raise ValueError('Incomplete outfit evidence.')
+        if ((entry['status'] in ('blocked', 'working', 'revision') and entry.get('output') is not None)
+                or (entry['status'] != 'completed' and any(entry.get(k) for k in ('approval','completion')))
+                or (entry['status'] == 'completed' and entry['approval'] == entry['completion'])):
+            raise ValueError('The outfit evidence conflicts with the reported result.')
+        return entry
+
+    @staticmethod
+    def _check_outfit_result(rows, receipt, choice):
+        old = rows[-1] if rows else None
+        if not old:
+            if (receipt['id'] is not None or receipt['status'] == 'working'
+                    or receipt['variant'] in ('A', 'B')):
+                raise ValueError('No matching selection for this attempt.')
+            return
+        if (old['id'] != receipt['id'] or any(old[k] != v for k,v in choice.items())
+                or old['status'] == 'cancelled'):
+            raise ValueError('This result belongs to a different or closed selection.')
+        # A blocked original stays in history even if an authorized variant succeeds.
+        start = max((i for i,r in enumerate(rows) if r['status'] == 'queued'), default=0)
+        attempts = rows[start:]
+        prior = next((r for r in reversed(rows) if r.get('attempt') == receipt['attempt']), None)
+        if prior:
+            allowed = {'working': ('review', 'blocked', 'revision'), 'review': ('revision', 'completed')}
+            if (prior['version'] < attempts[0]['version'] or prior['variant'] != receipt['variant']
+                    or receipt['status'] not in allowed.get(prior['status'], ())
+                    or (receipt['status'] == 'completed' and receipt['output'] != prior['output'])):
+                raise ValueError('This attempt changed or has already ended.')
+        elif (receipt['status'] == 'completed' or (old['status'] == 'completed' and receipt['variant'] not in ('A','B'))
+                or (receipt['variant'] in ('A', 'B') and not any(
+                    r.get('variant') == 'original' and r['status'] == 'blocked' for r in attempts))
+                or (receipt['variant'] != 'change' and any(r.get('variant') == receipt['variant'] for r in attempts))):
+            raise ValueError('Check the outfit attempt and its preceding decision.')
+
+    @TrackingJournal.action('manual')
+    def outfit_queue(self, body):
+        """One current choice per Set or standalone photo. Keep every revision in the outbox."""
+        with self.lock:
+            action, owner = body.get('action'), body.get('character_id')
+            if not isinstance(owner, str) or not self.character(owner):
+                raise ValueError('Choose a Library profile.')
+            previous = self.revision
+            members = {mid for g in self.data.get('sets', []) if g.get('character_id') == owner
+                       for mid in g.get('media_ids', [])}
+            held = {mid for g in self.data.get('review_sets', []) for mid in g.get('media_ids', [])}
+            versions = {}
+            for entry in self.data.get('_outfit_queue', {}).values():
+                if entry['character_id'] == owner:
+                    versions.setdefault(entry['id'], []).append(entry)
+            for rows in versions.values():
+                rows.sort(key=lambda r: r['version'])
+
+            def result():
+                items = []
+                for rows in versions.values():
+                    latest = rows[-1]
+                    try:
+                        self._check_outfit_selection(latest, members, held)
+                        stale = False
+                    except ValueError:
+                        stale = True
+                    history = [dict(status=r['status'], at=r['updated_at'], media_ids=r['media_ids'],
+                                    version=r['version'], variant=r.get('variant')) for r in rows]
+                    item = {k:latest[k] for k in ('id','version','status','updated_at','character_id',
+                                                  'set_id','media_ids','hashes')}
+                    # One paired design can still be ready when its sibling was blocked.
+                    if latest.get('variant') in ('A', 'B'):
+                        pair = {}
+                        for r in reversed(rows):
+                            if r['status'] == 'queued':
+                                break
+                            if r.get('variant') in ('A', 'B'):
+                                pair.setdefault(r['variant'], r['status'])
+                        item['status'] = next(s for s in ('review','working','revision','completed','blocked')
+                                              if s in pair.values())
+                    items.append(dict(item, history=history, stale=stale))
+                return dict(items=items, previous_revision=previous, revision=self.revision)
+
+            if action == 'list':
+                return result()
+            if action == 'record':
+                body = self._outfit_receipt(owner, body.get('digest'))
+            expected = body.get('expected')
+            if type(expected) is not int or expected < 0:
+                raise ValueError('Reopen the outfit queue and try again.')
+            if action in ('queue', 'record'):
+                if 'set_id' not in body:
+                    raise ValueError('Choose a Set or a standalone photo.')
+                choice = {k:body.get(k) for k in ('character_id', 'set_id', 'media_ids', 'hashes')}
+                self._check_outfit_selection(choice, members, held, verify=True)
+                sid = choice['set_id']
+                old = next((rows[-1] for rows in versions.values() if rows[-1]['set_id'] == sid
+                            and (sid is not None or rows[-1]['media_ids'] == choice['media_ids'])), None)
+                status = 'queued'
+            elif action == 'cancel' and isinstance(body.get('id'), str) and body['id'] in versions:
+                old = versions[body['id']][-1]
+                choice = {k:old[k] for k in ('character_id', 'set_id', 'media_ids', 'hashes')}
+                status = 'cancelled'
+            else:
+                raise ValueError('Unknown outfit request.')
+            if expected != (old['version'] if old else 0):
+                raise ValueError('The outfit queue changed. Reopen it before saving.')
+            evidence = {}
+            if action == 'record':
+                self._check_outfit_result(versions[old['id']] if old else [], body, choice)
+                status = body['status']
+                evidence = {k:body.get(k) for k in ('variant','attempt','evidence','output','approval','completion')}
+            elif old:
+                allowed = ('queued',) if action == 'cancel' else ('queued', 'revision', 'cancelled')
+                if old['status'] not in allowed:
+                    raise ValueError('This request is no longer editable. Check its status.')
+                if status == old['status'] and all(old[k] == v for k, v in choice.items()):
+                    return result()
+            ident = old['id'] if old else uuid.uuid4().hex
+            event = dict(choice, id=ident, version=expected + 1, status=status, updated_at=now_iso(), **evidence)
+            self.data.setdefault('_outfit_queue', {})[ident + ':' + str(event['version'])] = event
+            self.save(media_ids=[])
+            versions.setdefault(ident, []).append(event)
+            return result()
+
     def wardrobe_search(self):
         """Local, read-only index of current saved wording. Never opens the seed."""
         with self.lock:
@@ -7258,7 +7457,7 @@ class LibraryStore:
         private = {'sets', 'undo_history', 'duplicate_replacements', 'duplicate_cleanups', 'rapid_queue',
                    'rapid_states', 'review_sets', 'organizer_review_links', '_tracking_store',
                    '_tracking_pending', '_tracking_batch', '_set_recency_restore_event', '_organizer_receipts', '_organizer_latest',
-                   '_wardrobe', '_wardrobe_initialized', 'workbench_discards'}
+                   '_wardrobe', '_wardrobe_initialized', '_outfit_queue', 'workbench_discards'}
         return {**{k:v for k,v in self.data.items() if k not in private},
                 'sets':[self._public_set(g) for g in self.data.get('sets', [])], 'revision':self.revision}
 
@@ -10885,7 +11084,7 @@ class MediaHandler(BaseHTTPRequestHandler):
         try:
             path = urllib.parse.urlparse(self.path).path
             if path in ('/api/wardrobe/open', '/api/wardrobe/save', '/api/wardrobe/drafts',
-                        '/api/wardrobe/preview', '/api/wardrobe/decide', '/api/wardrobe/search'):
+                        '/api/wardrobe/preview', '/api/wardrobe/decide', '/api/wardrobe/search', '/api/wardrobe/queue'):
                 if not self._wardrobe_origin() or self.headers.get('X-Library-Wardrobe') != '1':
                     self._send_json(403, {'error':'Local Library only'})
                     return
@@ -10901,6 +11100,8 @@ class MediaHandler(BaseHTTPRequestHandler):
                     self.send_header('X-Content-Type-Options', 'nosniff')
                     self.end_headers()
                     self.wfile.write(raw)
+                elif path == '/api/wardrobe/queue':
+                    self._send_json(200, self.store.outfit_queue(body))
                 elif path.endswith('/search'):
                     self._send_json(200, self.store.wardrobe_search())
                 elif path.endswith('/drafts'):

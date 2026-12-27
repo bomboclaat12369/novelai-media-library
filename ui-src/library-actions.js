@@ -131,9 +131,17 @@
   action.onchange=()=>category.hidden=!action.value.startsWith('category');
   const apply=button(bar,'naiApplyImages','Apply',save);
   const cancel=button(bar,'naiCancelImages','Cancel',end);
+  const outfit=button(bar,'naiQueuePicked','Outfit queue',()=>{
+    const target=root.naiOutfitTarget?.([...chosen]);
+    if(target && !selection?.saving)root.naiOpenOutfitQueue(target);
+  });
   const chosen=new Set();
   let selection=null,last=null;
   root.naiSelectingImages=()=>!!selection;
+  // Only advance over our own queue-only writes, never an intervening media edit.
+  root.naiAdvanceOutfitSelection=(before,after)=>{
+    if(selection?.revision===before && library().revision===after)selection.revision=after;
+  };
   const selectable=m=>m?.media_type==='image' && m.character_id===owner() && !m.in_review && !m.in_purgatory;
   const target=add(bar,'select');
   target.setAttribute('aria-label','Card Set');
@@ -170,6 +178,7 @@
   function cardActions() {
     const ids=[...chosen], groups=groupsFor(ids);
     const picking=!!selection?.cards;
+    outfit.hidden=picking||!root.naiOutfitTarget?.(ids);
     action.hidden=apply.hidden=picking;
     category.hidden=picking || !action.value.startsWith('category');
     if (picking) count.textContent=ids.length===0?'Choose the first photo':

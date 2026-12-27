@@ -268,6 +268,7 @@ def attach(catalog, database, legacy_stamps, *, only_versions=None):
                 elif decision != 'accepted':
                     withheld.add(sha)
         for key,status,digest,size,filename,post,url,date,pos,child,source,name,entry in rows:
+            receipt_digest = digest
             if (digest in withheld if only_versions is None else digest not in only_versions):
                 continue
             user = account(entry)
@@ -359,6 +360,10 @@ def attach(catalog, database, legacy_stamps, *, only_versions=None):
                 'post_id':str(post),'post_date':date,'post_url':url,'source_url':source,'entry_url':entry,
                 'media_key':key,'position':[pos,*json.loads(child)],'original_name':name,
                 'path':item['path'],'quarantine':False}
+            # A reviewed move may have resolved a different keeper. Its digest
+            # must never stand in for the bytes observed at this occurrence.
+            if item.get('media_type') == 'video' and status == 'complete':
+                origin['receipt_sha256'] = receipt_digest
             if digest in item.get('retired_hashes',()):
                 origin['matched_version_sha']=digest
             if digest in item.get('retired_hashes',()) and any(

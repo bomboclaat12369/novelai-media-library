@@ -180,6 +180,60 @@ for (const [person,ownerId] of [['Alice','744a53a2ad5b4aa59696ea97e7c645f4'],['M
   });
 }
 
+test('Outfit queue reviews exact ordered picks without changing grid selection or mixing other sources',async()=>{
+ const media=['one','two','three','solo','held','old','bad','other'].map((id,i)=>({...image,id,
+  original_name:id+'.jpg',sha256:String(i).repeat(64),in_all:!['three','bad','old'].includes(id),reference_old:id==='old',
+  needs_replacement:id==='bad',character_id:id==='other'?'other':'character'}));
+ const f=await fixture({media,configure(w){
+  w.matchMedia=()=>({matches:false,addEventListener(){},removeEventListener(){}});
+  w.HTMLElement.prototype.scrollIntoView=()=>{};
+  w.HTMLDialogElement.prototype.showModal=function(){this.open=true};
+  w.HTMLDialogElement.prototype.close=function(){this.open=false};
+ }});
+ try{
+  const {root,w}=f,lib=root.naiGetLibrary(),requests=[];
+  lib.revision='r1';
+  lib.sets=[{id:'s',name:'Event',character_id:'character',media_ids:['one','two','three','old','bad']}];
+  root.naiOutfitRequest=async path=>{
+   assert.equal(path,'/api/review-sets?character_id=character');
+   return {sets:[{media_ids:['held']}]};
+  };
+  w.fetch=async(path,{headers,body})=>{
+   assert.equal(path,'/api/wardrobe/queue');
+   assert.equal(headers['X-Library-Wardrobe'],'1');
+   const request=JSON.parse(body);requests.push(request);
+   const list=request.action==='list',revision=list?'r1':'r2';
+   return {ok:true,json:async()=>({revision,previous_revision:'r1',items:list?[]:[
+    {...request,id:'request',status:'queued',version:1,history:[]}]})};
+  };
+  const id=key=>root.getElementById(key);
+  id('naiSelectImages').click();
+  const pick=mid=>root.querySelector('.tile[data-id="'+mid+'"]').click();
+  pick('two');pick('one');pick('solo');
+  assert.ok(id('naiQueuePicked').hidden,'mixed photos cannot become a single request');
+  pick('solo');
+  assert.ok(!id('naiQueuePicked').hidden);
+  id('naiQueuePicked').click();
+  const queue=id('naiOutfitDialog').firstElementChild.shadowRoot;
+  const find=key=>queue.getElementById(key);
+  await waitFor(()=>find('progress').hidden,f.errors);
+  assert.equal(find('summary').textContent,'2 of 2 sources · 1 unsaved');
+  const tiles=()=>[...queue.querySelectorAll('.tile')].map(t=>t.dataset.mid);
+  assert.deepEqual(tiles(),['one','two','three']);
+  find('all').click();find('next').click();
+  assert.deepEqual(tiles(),['two','one','three']);
+  assert.deepEqual(requests,[{action:'list',character_id:'character'}]);
+  find('next').click();
+  await waitFor(()=>find('progress').hidden,f.errors);
+  assert.deepEqual(requests[1],{action:'queue',character_id:'character',set_id:'s',
+    media_ids:['two','one','three'],hashes:{two:'1'.repeat(64),one:'0'.repeat(64),three:'2'.repeat(64)},expected:0});
+  assert.equal(find('status').textContent,'Queued');
+  find('exit').click();
+  assert.equal(root.querySelectorAll('.naiPicked').length,2);
+  assert.deepEqual(f.errors,[]);
+ }finally{f.dom.window.close()}
+});
+
 test('Saved outfit words match one current Set and compose with existing media filters',async()=>{
  const f=await fixture({media:[image]});
  try{

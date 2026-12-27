@@ -143,8 +143,12 @@ class Organizer:
         self.keeper_aliases=download_posts.project_kept_versions(self.catalog,self.engine)
         switches=sorted((i,r['sha'],r['stamp']) for i,r in self.catalog.items() if r.get('retired_hashes'))
         self.image_revision=hashlib.sha256(repr(switches).encode()).hexdigest()[:16]
-        self.intake_videos={item['path']:item for item in self.catalog.values() if item.get('media_type')=='video' and item.get('download_name')}
+        self.intake_videos={item['path']:item for item in self.catalog.values() if item.get('media_type')=='video' and 'download_name' in item}
+        self.video_receipts={}
         for video in self.intake_videos.values():
+            digest=video['sha']
+            self.video_receipts[digest]=[o for o in video['origins'] if o.get('receipt_sha256')==digest
+                                         and o.get('matched_version_sha',digest)==digest]
             del self.catalog[video['id']]
         self.video_files={}
         alias=tracking.collection_alias(current)
@@ -157,9 +161,7 @@ class Organizer:
         with self.db() as db:
             for digest,raw in db.execute('SELECT sha,data FROM video_references WHERE scope=?',(self.scope,)):
                 record=json.loads(raw)
-                incoming=self.intake_videos.get(record['path'])
-                if incoming:
-                    record.update(origins=incoming['origins'],sources=incoming['sources'])
+                self._attach_video_receipts(record)
                 self.catalog[record['id']]=record
         cat=self.catalog
         for ident,item in cat.items():
@@ -2346,7 +2348,7 @@ class Organizer:
                 if not Path(name).is_file():continue
                 key=hashlib.sha256(name.encode()).hexdigest()
                 self.video_files[key]=Path(name)
-                rows.append({'id':key,'name':item['download_name'],'source':' · '.join(s['label'] for s in item['sources'].values()),
+                rows.append({'id':key,'name':item['download_name'] or Path(name).name,'source':' · '.join(s['label'] for s in item['sources'].values()),
                     'frame_seconds':references.get(name,{}).get('frame_seconds'),'assigned':item['id'] in assigned})
             for root in roots:
                 folder=Path(root)
@@ -2364,15 +2366,33 @@ class Organizer:
             notice=video_matches.add_library(self,rows,assigned,references)
             return {'videos':sorted(rows,key=lambda r:(r['assigned'],natural(r['name']))),'notice':notice}
 
-    def video_record(self,path,stamp,digest,result):
+    def _attach_video_receipts(self,record):
+        # A Library copy wins the video picker even if the exact download is
+        # present. Keep its own path and add only occurrences for these bytes.
+        digest=record['sha']
+        for origin in self.video_receipts.get(digest,()):
+            # Upgrade an otherwise identical pre-marker observation in place.
+            for old in record['origins']:
+                if {'receipt_sha256':digest,**old}==origin:
+                    old.setdefault('receipt_sha256',digest)
+                    break
+            else:
+                record['origins'].append(origin)
+            record['sources'].setdefault(origin['key'],origin)
+
+    def video_record(self,path,stamp,digest,result,*,library_key=None):
         from bulk.sources import source_of
         frame_sha=hashlib.sha256(result['image']).hexdigest();frame=self.engine.state_dir/'video-frames'/(frame_sha+'.jpg');frame.parent.mkdir(exist_ok=True);frame.write_bytes(result['image'])
-        source=source_of(str(path),move=self.engine.source_move);ident='video:'+digest
+        if library_key:
+            source=dict(key=library_key,label='Media Library',kind='library',path=str(path),quarantine=False)
+        elif str(path) in self.intake_videos and self.video_receipts.get(digest):
+            source=self.video_receipts[digest][0]
+        else:
+            source=source_of(str(path),move=self.engine.source_move)
+        ident='video:'+digest
         record={'id':ident,'sha':digest,'analysis_sha':frame_sha,'path':str(path),'stamp':stamp,'media_type':'video',
-            'matching_frame_path':str(frame),'frame_seconds':result['seconds'],'origins':[source],'sources':{source['key']:source},'copies':[],'reference':False,'existing_sets':[]}
-        incoming=self.intake_videos.get(str(path))
-        if incoming:
-            record.update(origins=incoming['origins'],sources=incoming['sources'])
+            'matching_frame_path':str(frame),'frame_seconds':result['seconds'],'origins':[source],'sources':{source['key']:source},'copies':[],'reference':bool(library_key),'existing_sets':[]}
+        self._attach_video_receipts(record)
         return record
 
     def video_action(self,action,body):
@@ -2382,6 +2402,7 @@ class Organizer:
             if self.job['running']:raise ValueError('Pause analysis before changing its reference frames.')
             path=getattr(self,'video_files',{}).get(str(body.get('id')))
             if not path or not path.is_file() or linked(path):raise ValueError('Video unavailable. Refresh the video queue.')
+            library=getattr(self,'library_videos',{}).get(body['id'])
             scope=self.scope;stamp=stat_key(path)
         result=runtime_helpers()['video_frame_data'](path,body.get('seconds',0),self.engine.state_dir/'video-tools',int(body.get('direction',0)),capture=action=='frame')
         if action=='step':return result
@@ -2389,7 +2410,8 @@ class Organizer:
         digest=sha256(path)
         with self.lock,self.bulk.lock:
             if self.scope!=scope or stat_key(path)!=stamp:raise ValueError('Video or collection changed. Select the frame again.')
-            record=self.video_record(path,stamp,digest,result);ident=record['id']
+            if library and (library['path']!=path or library['digest']!=digest):raise ValueError('Library video changed. Refresh the queue.')
+            record=self.video_record(path,stamp,digest,result,library_key=body['id'] if library else None);ident=record['id']
             with self.db() as db:db.execute('INSERT OR REPLACE INTO video_references VALUES (?,?,?)',(scope,digest,json.dumps(record)))
             self.bound=None;self.bind();state=self.state();state['suggestion_reference']=ident
             with self.db() as db:self.put_state(db,state)

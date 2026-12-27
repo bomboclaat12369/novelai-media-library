@@ -240,12 +240,39 @@ class VideoMatches(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'Library video list'):
             vm.start(self.org,dict(self.body,library_only=True),self.helpers)
 
+    def test_reviewed_different_keeper_does_not_inherit_video_receipt(self):
+        from test_download_posts import DownloadQueue, database, receive
+        queue=DownloadQueue(database(self.engine.state_dir,self.bulk.current).parent)
+        receive(queue,'original',101,1,'original.mp4',b'different version')
+        original,=(queue.directory/'files').glob('*.mp4')
+        moved=self.root/'reviewed.mp4'
+        original.rename(moved)
+        keeper=sha256(self.path)
+        with patch('download_posts.reviewed_move',return_value=(str(moved),str(self.path),keeper)):
+            self.org.video_queue()
+        incoming=self.org.intake_videos[str(self.path)]
+        self.assertEqual(incoming['origins'][0]['receipt_sha256'],sha256(moved))
+        record=self.org.video_record(self.path,incoming['stamp'],keeper,dict(seconds=1,image=self.frame))
+        self.assertTrue(record['origins'])
+        self.assertFalse(any(o.get('media_key') for o in record['origins']))
+
     def test_video_from_linked_library_only(self):
+        self.check_linked_library(download=False)
+
+    def test_approved_library_video_carries_exact_download_receipts_and_refreshes(self):
+        self.check_linked_library(download=True)
+
+    def check_linked_library(self,download):
+        import json
+        from test_download_posts import DownloadQueue, database, receive
         root=self.root/'library'
         (root/'media').mkdir(parents=True)
         path=root/'media'/'imported.mp4'
         path.write_bytes(b'library video')
         self.bulk.current['config'].update(character_id='alice',library_instance='one')
+        if download:
+            queue=DownloadQueue(database(self.engine.state_dir,self.bulk.current).parent)
+            receive(queue,'same',101,1,'same.mp4',path.read_bytes())
         record=dict(id='v',character_id='alice',sha256=sha256(path),media_type='video',stored_rel='media/imported.mp4')
         table={'/api/health':dict(library_root=str(root)),'/api/tracking/status':dict(instance='one'),
                '/api/library':dict(media=[record,dict(record,id='other',character_id='other'),
@@ -258,5 +285,18 @@ class VideoMatches(unittest.TestCase):
             request=self.scan()
             vm.prepare_approval(self.org,request,self.helpers)
             self.assertTrue(self.org.catalog['video:'+sha256(path)]['reference'])
+            if download:
+                with self.org.db() as db:
+                    saved,=db.execute('SELECT data FROM video_references WHERE scope=? AND sha=?',(self.org.scope,sha256(path))).fetchone()
+                before=json.loads(saved)
+                self.assertEqual(before['origins'][0]['kind'],'library')
+                self.assertEqual([o.get('media_key') for o in before['origins']],[None,'same'])
+                receive(queue,'repost',103,2,'other.mp4',path.read_bytes())
+                self.org.video_queue()
+                updated=self.org.catalog[before['id']]
+                self.assertEqual(updated['path'],str(path))
+                self.assertEqual([o.get('media_key') for o in updated['origins']],[None,'same','repost'])
             table['/api/tracking/status']['instance']='other'
-            self.assertEqual(len(self.org.video_queue()['videos']),1)
+            sources=self.org.video_queue()['videos']
+            self.assertEqual(len(sources),2 if download else 1)
+            self.assertFalse(any(r.get('library') for r in sources))
