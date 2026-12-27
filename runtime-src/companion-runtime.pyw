@@ -10156,6 +10156,207 @@ class LibraryStore:
             self.save()
             return m
 
+    _video_post_sites = {'smg':'forum', 'famousboard':'forum', 'instagram':'instagram', 'x':'twitter'}
+
+    @staticmethod
+    def _video_post_source(origin):
+        # Only an explicit publication day belongs here. No label, filename or ID estimates.
+        if not isinstance(origin, dict) or not origin.get('post_id'):
+            return None
+        kind = origin.get('kind')
+        site = origin.get('site')
+        if kind == 'forum':
+            key = str(origin.get('key') or '')
+            if key.startswith('forum:famousboard:'):
+                site = 'famousboard'
+            elif key.startswith('forum:smg:'):
+                site = 'smg'
+            elif site not in ('smg','famousboard'):
+                site = 'forum'
+        elif kind in ('twitter','x'):
+            site = 'x'
+        elif kind == 'instagram':
+            site = 'instagram'
+        else:
+            site = 'other'
+        return dict(site=site, post_id=str(origin['post_id']), post_date=photo_day(origin.get('post_date')))
+
+    @staticmethod
+    def _video_origins(item):
+        source = item.get('source') or {}
+        yield source
+        for parent in (source, item):
+            if isinstance(parent, dict) and isinstance(parent.get('origins'), list):
+                yield from parent['origins']
+
+    def _video_post_item(self, media_id):
+        item = self.media_item(media_id)
+        if (not item or item.get('media_type') != 'video' or not _hash(item.get('sha256'))
+                or not self.character(item['character_id'])):
+            raise ValueError('Choose a Library video.')
+        source = item.get('source', {})
+        if (not isinstance(source, dict) or not isinstance(source.get('origins', []), list)
+                or not isinstance(source.get('video_post_events', []), list)
+                or not all(isinstance(e,str) for e in source.get('video_post_events', []))):
+            raise ValueError('Check the saved video source before editing its posts.')
+        return item
+
+    def _video_post_history(self, item):
+        import sqlite3
+        # The snapshot selects the timeline, even after a full restore into a
+        # different store. Historical observations never reactivate a post.
+        ids = item.get('source', {}).get('video_post_events', [])
+        if not ids:
+            return []
+        events = {}
+        with closing(sqlite3.connect(self.tracking.path)) as db:
+            for ident, at, raw in db.execute(
+                    "SELECT id,at,payload FROM tracking_events WHERE kind='decision.video_post' AND entity=?",
+                    (item['id'],)):
+                events[ident] = (at, json.loads(raw))
+        for event in self.data.get('_tracking_pending', []):
+            if event['entity'] == item['id'] and event['kind'] == 'decision.video_post':
+                events[event['id']] = (event['at'],event['payload'])
+        history = []
+        for ident in reversed(ids):
+            at, decision = events.get(ident, (None, {}))
+            if (decision.get('character_id') == item['character_id'] and decision.get('sha256') == item['sha256']
+                    and decision.get('schema') == 1 and decision.get('actor') == 'manual'
+                    and isinstance(decision.get('entry'),dict)):
+                history.append(dict(id=ident, at=at, **decision['entry']))
+        return history
+
+    def _video_post_rows(self, item, history):
+        records = {e['id']:e for e in history if e['action'] in ('record','correct')}
+        rows = []
+        editable = {}
+        for origin in self._video_origins(item):
+            info = self._video_post_source(origin)
+            if not info:
+                continue
+            event_id = origin.get('evidence_event')
+            event = records.get(event_id) if isinstance(event_id,str) else None
+            manual = bool(event and origin.get('provenance') == 'user_verified_original_post'
+                          and origin.get('verified_sha256') == item['sha256']
+                          and not origin.get('media_key') and not origin.get('receipt_sha256')
+                          and all(event.get(k) == v for k,v in info.items())
+                          and any(o is origin for o in item.get('source',{}).get('origins',[])))
+            if manual:
+                editable[event_id] = origin
+            rows.append(dict(info,id=event_id if manual else 'source-'+str(len(rows)),editable=manual))
+        return rows, editable
+
+    def _video_post_days(self, owner, post_ids, skip=None):
+        # Another clip or photo from the same post may already establish its day.
+        days = {}
+        if post_ids:
+            for item in self.data['media']:
+                if item.get('character_id') != owner:
+                    continue
+                for origin in self._video_origins(item):
+                    if (origin is skip or not isinstance(origin,dict)
+                            or str(origin.get('post_id')) not in post_ids):
+                        continue
+                    row = self._video_post_source(origin)
+                    if row and row['post_date']:
+                        days.setdefault((row['site'],row['post_id']),set()).add(row['post_date'])
+        return days
+
+    def _video_post_view(self, item, history):
+        posts, _ = self._video_post_rows(item, history)
+        days = self._video_post_days(item['character_id'], {p['post_id'] for p in posts})
+        for p in posts:
+            p['conflict'] = len(days.get((p['site'],p['post_id']),())) > 1
+        return dict(media_id=item['id'], character_id=item['character_id'], sha256=item['sha256'],
+                    revision=self.revision, posts=posts, history=history)
+
+    def video_posts(self, media_id):
+        with self.lock:
+            item = self._video_post_item(media_id)
+            return self._video_post_view(item, self._video_post_history(item))
+
+    @TrackingJournal.action('manual')
+    def change_video_post(self, media_id, body):
+        if not isinstance(body,dict) or body.get('action') not in ('record','correct','withdraw'):
+            raise ValueError('Choose a single video post action.')
+        action = body['action']
+        fields = {'action','character_id','sha256','revision'}
+        if action != 'record':
+            fields.add('entry_id')
+        if action != 'withdraw':
+            fields.update(('site','post_id','post_date','verified'))
+        if set(body) != fields:
+            raise ValueError('Supply one complete post decision.')
+
+        def current():
+            item = self._video_post_item(media_id)
+            if (body['revision'] != self.revision or body['character_id'] != item['character_id']
+                    or body['sha256'] != item['sha256']):
+                raise ValueError('Video or Library changed. Reopen the post list.')
+            if not (item.get('stored_rel') or '').startswith('media/'):
+                raise ValueError('Check the Library original before editing this post.')
+            path = self._checkpoint_target(item['stored_rel'])
+            if not path.is_file():
+                raise ValueError('The original video is unavailable. Reconnect it before editing its posts.')
+            stat = path.stat()
+            return item, path, (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+
+        with self.lock:
+            item, path, stamp = current()
+            history = self._video_post_history(item)
+            posts, editable = self._video_post_rows(item, history)
+            old = None
+            if action != 'record':
+                key = body['entry_id']
+                if not isinstance(key,str) or key not in editable:
+                    raise ValueError('Only an active user-entered post on this video can be changed.')
+                old = editable[key]
+            if action == 'withdraw':
+                info = self._video_post_source(old)
+            else:
+                site, post, day = body['site'], body['post_id'], body['post_date']
+                if (body['verified'] is not True or not isinstance(site,str) or site not in self._video_post_sites
+                        or not isinstance(post,str) or not re.fullmatch(
+                            r'[A-Za-z0-9_-]{5,32}' if site == 'instagram' else r'[1-9][0-9]{0,18}', post)
+                        or not photo_day(day)):
+                    raise ValueError('Check the source, post ID and publication date, then confirm you verified the video.')
+                info = dict(site=site, post_id=post, post_date=day)
+                if old and self._video_post_source(old) == info:
+                    raise ValueError('This post is unchanged.')
+                days = self._video_post_days(item['character_id'], {post}, skip=old)
+                if days.get((site,post),set()) - {day}:
+                    raise ValueError('A different day is recorded for this post. Check the existing source first.')
+                if any(p['site']==site and p['post_id']==post and p['post_date']==day for p in posts):
+                    raise ValueError('This video already has that post and date.')
+
+        # A large original must not hold the Library lock during verification.
+        if self._hash_file(path) != body['sha256']:
+            raise ValueError('The video bytes changed. Check the original before editing its posts.')
+        with self.lock:
+            latest, checked, after = current()
+            if latest is not item or checked != path or after != stamp:
+                raise ValueError('The video changed while checking the source. Reopen the post list.')
+            entry = dict(info,action=action)
+            if old:
+                entry['entry_id'] = body['entry_id']
+            event = self._tracking_event('decision.video_post', media_id, dict(
+                schema=1, actor='manual', character_id=item['character_id'], sha256=item['sha256'],
+                provenance='user_verified_original_post', entry=entry, previous=self._video_post_source(old)))
+            source = item.setdefault('source',{})
+            origins = source.setdefault('origins',[])
+            if old:
+                origins.remove(old)
+            if action != 'withdraw':
+                origins.append(dict(info,kind=self._video_post_sites[info['site']],
+                                    provenance='user_verified_original_post', evidence_event=event['id'],
+                                    verified_sha256=item['sha256']))
+            source.setdefault('video_post_events',[]).append(event['id'])
+            self._tracking_queue.append(event)
+            self.save(media_ids={media_id})
+            # The metadata and outbox are committed even if SQLite needs a retry.
+            history.insert(0, dict(id=event['id'],at=event['at'],**entry))
+            return self._video_post_view(item, history)
+
     @TrackingJournal.action("manual")
     def set_video_meta(self, media_id: str, thumb_seconds: float | None = None, markers: list[Any] | None = None) -> dict[str, Any]:
         with self.lock:
@@ -11043,6 +11244,16 @@ class MediaHandler(BaseHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(image)
                 return
+            match = re.fullmatch(r"/api/media/([0-9a-f]+)/video-posts", path)
+            if match:
+                if not self._wardrobe_origin():
+                    self._send_json(403, {'error':'Local Library only'})
+                    return
+                try:
+                    self._send_json(200, self.store.video_posts(match[1]))
+                except ValueError as error:
+                    self._send_json(400, {'error':str(error)})
+                return
             match = re.fullmatch(r"/api/media/([0-9a-f]+)/post-history", path)
             if match:
                 query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
@@ -11128,6 +11339,14 @@ class MediaHandler(BaseHTTPRequestHandler):
                     '/api/organizer/apply':self.store.organizer_apply,'/api/checkpoints/create':self.store.create_checkpoint,
                     '/api/checkpoints/preview':self.store.checkpoint_preview,'/api/checkpoints/restore':self.store.checkpoint_restore}
                 self._send_json(200,methods[path](self._read_json()));return
+            match = re.fullmatch(r"/api/media/([0-9a-f]+)/video-posts", path)
+            if match:
+                if not self._wardrobe_origin():
+                    self._send_json(403, {'error':'Local Library only'})
+                    return
+                body = json.loads(self._read_raw(4096).decode('utf-8'))
+                self._send_json(200, self.store.change_video_post(match[1],body))
+                return
             video_match=re.fullmatch(r'/api/media/([0-9a-f]+)/video-(loop|step|frame)',path)
             if video_match:
                 self._send_json(200,self.store.video_workflow(video_match[1],video_match[2],self._read_json()));return

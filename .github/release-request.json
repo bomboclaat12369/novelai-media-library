@@ -1,11 +1,11 @@
 {
   "schema": 1,
-  "id": "outfit-queue-video-sources-2.0.176",
+  "id": "video-source-posts-2.0.177",
   "components": [
     "standalone",
     "runtime",
     "workbench"
   ],
-  "workbench_notes": "Workbench keeps source details when a matching video already exists in Library. The companion also supports the new Outfit queue in Library. Select one standalone photo or choose exact references from a Set. Saving a request keeps it local.",
+  "workbench_notes": "Library can now record, correct and withdraw the original post and publication date for a selected video. Workbench includes the matching companion code. Existing download records stay separate from entries you verify yourself. Outfit queue filters now find prior blocked attempts, current results and changed sources.",
   "publish": true
 }

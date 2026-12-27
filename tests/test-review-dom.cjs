@@ -3,6 +3,51 @@ const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const {fixture,waitFor,delay,config,assembled}=require('./ui-fixture.cjs');
 
+test('Record source post follows the exact video slot and stops if that selection changes',async()=>{
+ const media=['first','second','still'].map((id,i)=>({id,character_id:'character',sha256:String(i).repeat(64),
+  media_type:i===2?'image':'video',original_name:id+(i===2?'.png':'.mp4'),categories:[],in_all:true,in_videos:true}));
+ const calls=[];
+ const f=await fixture({media,configure(w){
+  w.HTMLDialogElement.prototype.showModal=function(){this.open=true};
+  w.HTMLDialogElement.prototype.close=function(){this.open=false};
+  const original=w.GM_xmlhttpRequest;
+  w.GM_xmlhttpRequest=opts=>{
+   const url=new URL(opts.url);
+   if(!url.pathname.endsWith('/video-posts'))return original(opts);
+   calls.push([opts.method,url.pathname]);
+   const response={status:200,responseText:JSON.stringify({media_id:'second',character_id:'character',
+    sha256:media[1].sha256,revision:'r1',posts:[],history:[]})};
+   queueMicrotask(()=>{opts.onload(response);opts.onloadend?.(response)});
+   return {abort(){}};
+  };
+ }});
+ try{
+  const {root,w}=f;
+  await root.naiSetActiveSlot(0);await root.naiSelectMedia('first');
+  await root.naiSetActiveSlot(1);await root.naiSelectMedia('second');
+  await root.naiSetActiveSlot(0);
+  await waitFor(()=>root.querySelectorAll('.glVideoPost').length===2,f.errors);
+  assert.equal(calls.length,0);
+  root.querySelectorAll('.glVideoPost')[1].click();
+  const panel=root.getElementById('naiVideoPosts').firstChild.shadowRoot;
+  const field=id=>panel.getElementById(id);
+  await waitFor(()=>!field('body').hidden,f.errors);
+  assert.deepEqual(calls,[['GET','/api/media/second/video-posts']]);
+  assert.match(field('clip').textContent,/Viewer B.*second.mp4/);
+  field('site').value='smg';field('post').value='123';field('day').value='2022-04-01';
+  field('verified').click();
+  assert.ok(!field('save').disabled);
+  await root.naiSelectMedia('still');
+  field('form').dispatchEvent(new w.Event('submit',{cancelable:true}));
+  assert.equal(calls.length,1);
+  assert.match(field('message').textContent,/selected video changed/i);
+  field('close').click();
+  await waitFor(()=>root.querySelectorAll('.glVideoPost').length===1,f.errors);
+  assert.deepEqual([...root.naiSlotMediaIds()],['first','still']);
+  assert.deepEqual(f.errors,[]);
+ }finally{f.dom.window.close()}
+});
+
 test('Back from a viewer Set link keeps the media search, both slots and the scrolled results',async()=>{
  const media=Array.from({length:100},(_,i)=>({id:'m'+i,character_id:'character',media_type:'image',
    original_name:(i?'dress':'jacket')+i+'.png',categories:[],in_all:true}));

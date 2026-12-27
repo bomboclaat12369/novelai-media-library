@@ -777,7 +777,10 @@ function wardrobe(doc,api) {
         <div class="filters">
           <input type="search" id="query" placeholder="Find a Set or photo" aria-label="Find a Set or photo">
           <select id="kind" aria-label="Source"><option value="">All sources</option><option value="set">Sets</option><option value="solo">Solo photos</option></select>
-          <select id="attempt" aria-label="Attempts"><option value="">All attempts</option><option value="new">Never queued</option><option value="prior">Previously queued</option></select>
+          <select id="attempt" aria-label="Attempts">
+            <option value="">All attempts</option><option value="new">Never queued</option><option value="prior">Previously queued</option>
+            <option value="result">Current result</option><option value="blocked">Ever blocked</option><option value="changed">Source changed</option>
+          </select>
           <small id="summary"></small>
         </div>
         <div id="list" aria-label="Outfit sources"></div>
@@ -921,6 +924,7 @@ function wardrobe(doc,api) {
         }
         const row=byKey.get(key);
         row.entry=entry;
+        row.hadBlock=entry.status==='blocked'||entry.history?.some(event=>event.status==='blocked');
         if(entry.status!=='cancelled'){
           row.status=entry.status;
           const eligible=new Set(row.refs);
@@ -937,12 +941,27 @@ function wardrobe(doc,api) {
       node.dataset.state=row.status;
       node.textContent=states[row.status]||'Unavailable';
     }
+    // Each source has one current state. An alternative can succeed after a blocked attempt.
+    let scope=[];
     function overview(){
-      const counts=new Map([['',sources.length]]);
-      for(const row of sources)counts.set(row.status,(counts.get(row.status)||0)+1);
+      const query=el('query').value.trim().toLowerCase(),kind=el('kind').value;
+      const attempt=el('attempt').value;
+      scope=sources.filter(row=>{
+        if((kind&&row.kind!==kind)||(query&&!row.title.toLowerCase().includes(query)))return false;
+        switch(attempt){
+          case 'new':return !row.entry;
+          case 'prior':return !!row.entry;
+          case 'result':return !row.stale&&(row.status==='review'||row.status==='completed');
+          case 'blocked':return row.hadBlock;
+          case 'changed':return row.stale;
+          default:return true;
+        }
+      });
+      const counts=new Map([['',scope.length]]);
+      for(const row of scope)counts.set(row.status,(counts.get(row.status)||0)+1);
       el('states').replaceChildren();
       for(const [key,text] of Object.entries({'':'All',...states,unavailable:'Unavailable'})){
-        if(key==='cancelled'||(key==='unavailable'&&!counts.has(key)))continue;
+        if(key==='cancelled'||(key==='unavailable'&&!sources.some(s=>s.status===key)))continue;
         const tab=make('button',text);
         tab.dataset.status=key;
         tab.append(make('b',counts.get(key)||0));
@@ -951,9 +970,7 @@ function wardrobe(doc,api) {
       }
     }
     function matching(){
-      const query=el('query').value.trim().toLowerCase(),kind=el('kind').value,prior=el('attempt').value;
-      return sources.filter(s=>(!filter||filter===s.status)&&(!kind||s.kind===kind)&&
-        (!prior||!!s.entry===(prior==='prior'))&&(!query||s.title.toLowerCase().includes(query)));
+      return filter?scope.filter(row=>row.status===filter):scope;
     }
     function refilter(){
       listLimit=60;el('list').scrollTop=0;
@@ -963,7 +980,7 @@ function wardrobe(doc,api) {
       }
       list(rows);
     }
-    el('query').oninput=el('kind').onchange=el('attempt').onchange=refilter;
+    el('query').oninput=el('kind').onchange=el('attempt').onchange=()=>{overview();refilter()};
     function thumbnail(mid){
       const img=make('img');
       img.alt='';img.loading='lazy';img.decoding='async';img.src=photoUrl(mid,'thumb');
@@ -1195,6 +1212,7 @@ function wardrobe(doc,api) {
             message='The selection includes unavailable photos. Check the references again.';
           }
         }
+        overview();
         const rows=matching();
         if(current&&!rows.includes(current))current=null;
         if(current)listLimit=Math.max(listLimit,rows.indexOf(current)+1);
@@ -1202,7 +1220,7 @@ function wardrobe(doc,api) {
         if(!start.ids&&!start.sid)current ||= rows[0];
         else if(!current&&!message)message='This source is unavailable. Choose another Set or solo photo.';
         mode='pick';
-        overview();list(rows);detail();
+        list(rows);detail();
         if(!writing)el('list').querySelector('[aria-current=true]')?.scrollIntoView({block:'nearest'});
         hint(message);
         start={};

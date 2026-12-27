@@ -234,6 +234,71 @@ test('Outfit queue reviews exact ordered picks without changing grid selection o
  }finally{f.dom.window.close()}
 });
 
+test('Outfit queue finds blocked attempts independently of current results, source changes and status',async()=>{
+ const media=['first','last','solo','changed','blocked','fresh','cancelled'].map((id,i)=>({...image,id,
+  original_name:id+'.jpg',sha256:String(i).repeat(64)}));
+ const f=await fixture({media,configure(w){
+  w.matchMedia=()=>({matches:false,addEventListener(){},removeEventListener(){}});
+  w.HTMLElement.prototype.scrollIntoView=()=>{};
+  w.HTMLDialogElement.prototype.showModal=function(){this.open=true};
+  w.HTMLDialogElement.prototype.close=function(){this.open=false};
+ }});
+ try{
+  const {root,w}=f,lib=root.naiGetLibrary(),calls=[];
+  lib.revision='one';
+  lib.sets=[{id:'set',name:'Evening',character_id:'character',media_ids:['first','last']}];
+  function entry(i,status,variants=[],set_id=null){
+   const m=media[i],media_ids=[m.id];
+   return {id:'request'+i,version:4,character_id:'character',set_id,status,media_ids,hashes:{[m.id]:m.sha256},
+    history:variants.map(([variant,status])=>({variant,status,media_ids,at:'2025-03-01'}))};
+  }
+  const mixed=entry(1,'review',[['original','blocked'],['A','review'],['B','blocked']],'set');
+  const completed=entry(2,'completed',[['original','blocked'],['A','review'],['A','completed']]);
+  const changed={...entry(3,'completed'),hashes:{changed:'f'.repeat(64)}};
+  const items=[mixed,completed,changed,entry(4,'blocked'),entry(6,'cancelled')];
+  root.naiOutfitRequest=async()=>({sets:[]});
+  w.fetch=async(path,{body})=>{
+   calls.push(JSON.parse(body).action);
+   return {ok:true,json:async()=>({items,previous_revision:'one',revision:'one'})};
+  };
+  root.getElementById('naiOutfitQueue').click();
+  const queue=root.getElementById('naiOutfitDialog').firstElementChild.shadowRoot;
+  const field=id=>queue.getElementById(id),tab=status=>queue.querySelector('[data-status="'+status+'"]');
+  const choose=(id,value)=>{
+   const el=field(id);el.value=value;
+   el.dispatchEvent(new w.Event(id==='query'?'input':'change'));
+  };
+  const keys=()=>Array.from(queue.querySelectorAll('.source'),el=>el.dataset.key);
+  await waitFor(()=>field('progress').hidden,f.errors);
+  choose('attempt','blocked');
+  assert.deepEqual(keys(),['set:set','solo:solo','solo:blocked']);
+  assert.equal(tab('blocked').querySelector('b').textContent,'1');
+  assert.equal(field('status').textContent,'Awaiting review');
+  assert.equal(queue.querySelectorAll('#variants [data-state="blocked"]').length,2);
+  assert.equal(queue.querySelector('#photos .tile').dataset.mid,'last');
+  choose('kind','solo');
+  assert.equal(tab('').querySelector('b').textContent,'2');
+  tab('completed').click();
+  assert.deepEqual(keys(),['solo:solo']);
+  choose('query','blocked');
+  assert.deepEqual(keys(),[]);
+  assert.equal(tab('completed').querySelector('b').textContent,'0');
+  tab('').click();choose('query','');choose('kind','');
+  choose('attempt','result');
+  assert.deepEqual(keys(),['set:set','solo:solo']);
+  choose('attempt','changed');
+  assert.deepEqual(keys(),['solo:changed']);
+  assert.equal(field('next').hidden,true);
+  assert.equal(queue.querySelectorAll('#photos .tile').length,0);
+  choose('attempt','new');
+  assert.deepEqual(keys(),['solo:fresh']);
+  choose('attempt','prior');tab('available').click();
+  assert.deepEqual(keys(),['solo:cancelled']);
+  assert.deepEqual(calls,['list']);
+  assert.deepEqual(f.errors,[]);
+ }finally{f.dom.window.close()}
+});
+
 test('Saved outfit words match one current Set and compose with existing media filters',async()=>{
  const f=await fixture({media:[image]});
  try{

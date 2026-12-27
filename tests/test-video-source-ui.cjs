@@ -1,0 +1,126 @@
+// Run with Playwright and optionally NAI_CHROMIUM. No server or real Library required.
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const path=require('node:path');
+const {chromium}=require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES
+ ? path.join(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES,'playwright') : 'playwright');
+
+test('video source decisions are explicit, bound to the clip and recover safely from stale edits',async t=>{
+ const browser=await chromium.launch({executablePath:process.env.NAI_CHROMIUM,headless:true});
+ t.after(()=>browser.close());
+ const page=await browser.newPage({viewport:{width:380,height:635}});
+ page.setDefaultTimeout(4000);
+ const errors=[];
+ page.on('pageerror',error=>errors.push(error.message));
+ await page.route('**/*',r=>r.abort());
+ await page.setContent('<div id="nai-media-host" data-active-slot="1" data-dual="true"></div>');
+ await page.evaluate(()=>{
+  const root=document.getElementById('nai-media-host').attachShadow({mode:'open'});
+  root.innerHTML='<div id="modalRoot"></div><select id="characterSelect"><option value="other">Other</option></select>';
+  const video={id:'bb',media_type:'video',sha256:'b'.repeat(64),character_id:'owner',original_name:'Movie 2022-12-10.mp4'};
+  root.naiFindMedia=id=>id==='bb'&&video;
+  root.naiSlotMediaIds=()=>['aa','bb'];
+  root.naiGetLibrary=()=>({characters:[{id:'owner',name:'Creator'}]});
+  root.naiOutfitRefreshLibrary=async()=>{};
+  window.start=()=>root.naiRecordVideoPost(video,1);
+  window.calls=[];
+  window.GM_xmlhttpRequest=options=>{
+   const {method,url,data}=options;
+   calls.push({method,path:new URL(url).pathname,body:JSON.parse(data)});
+   window.reply=(data,status=200)=>{
+    delete window.reply;
+    options.onload({responseText:JSON.stringify(data),status});
+   };
+  };
+ });
+ await page.addScriptTag({path:path.resolve(__dirname,'../ui-src/video-workflow-library.js')});
+ const dialog=page.locator('#naiVideoPosts'),q=s=>dialog.locator(s);
+ const binding={character_id:'owner',sha256:'b'.repeat(64),revision:'v1'};
+ const empty={...binding,media_id:'bb',posts:[],history:[]};
+ const reply=async(data,status)=>{
+  await page.evaluate(([result,code])=>reply(result,code),[data,status]);
+  await q('#progress').waitFor({state:'hidden'});
+ };
+ const calls=()=>page.evaluate(()=>window.calls);
+ const save=q('#save'),verify=q('#verified');
+ await page.evaluate(()=>start());
+ assert.ok(await q('#progress').isVisible());
+ await reply(empty);
+ assert.match(await q('#clip').textContent(),/Viewer B .*Creator.*Movie/);
+ assert.equal(await q('#day').inputValue(),'');
+ assert.equal(await q('#done').textContent(),'Leave unknown');
+ await q('#done').click();
+ assert.deepEqual(await calls(),[{method:'GET',path:'/api/media/bb/video-posts',body:null}]);
+
+ const imported={site:'smg',post_id:'45',post_date:'2021-05-03',id:'source-0',editable:false,conflict:true};
+ const known={...empty,posts:[imported]};
+ await page.evaluate(()=>start());
+ await reply(known);
+ assert.match(await q('#posts').textContent(),/Conflicting dates/);
+ assert.equal(await q('#posts button').count(),0);
+ assert.equal(await q('#body').evaluate(e=>e.scrollWidth<=e.clientWidth),true);
+ await q('#site').selectOption('smg');
+ await q('#post').fill('45');
+ await q('#day').fill('2021-05-04');
+ await verify.check();
+ assert.ok(await save.isDisabled());
+ await q('#post').fill('https://example.invalid/posts/22');
+ await verify.check();
+ assert.ok(await save.isDisabled());
+ await q('#post').fill('651');
+ assert.ok(!await verify.isChecked());
+ await verify.check();
+ await q('#site').selectOption('x');
+ assert.ok(!await verify.isChecked());
+ await q('#day').fill('2999-01-01');
+ await verify.check();
+ assert.ok(await save.isDisabled());
+ await q('#day').fill('2021-05-06');
+ assert.ok(!await verify.isChecked());
+ await verify.check();
+ await save.click();
+ const fields={site:'x',post_id:'651',post_date:'2021-05-06'};
+ assert.deepEqual((await calls()).at(-1),{method:'POST',path:'/api/media/bb/video-posts',
+  body:{...binding,...fields,action:'record',verified:true}});
+ await page.keyboard.press('Escape');
+ assert.ok(await dialog.isVisible());
+ assert.ok(await q('#done').isDisabled());
+ const manual={...fields,id:'evt1',editable:true,conflict:false};
+ const saved={...empty,revision:'v2',posts:[manual],history:[{...manual,action:'record'}]};
+ await reply(saved);
+ await q('#posts').getByText('Edit',{exact:true}).click();
+ assert.ok(!await verify.isChecked());
+ await verify.check();
+ assert.ok(await save.isDisabled());
+ await q('#day').fill('2021-05-05');
+ assert.ok(!await verify.isChecked());
+ await verify.check();
+ await save.click();
+ assert.deepEqual((await calls()).at(-1).body,{...binding,revision:'v2',action:'correct',entry_id:'evt1',
+  ...fields,post_date:'2021-05-05',verified:true});
+ await reply({error:'Library changed. Reopen the post list.'},400);
+ assert.match(await q('#message').textContent(),/changed/);
+ assert.ok(await save.isDisabled());
+ await q('#retry').click();
+ assert.equal((await calls()).at(-1).method,'GET');
+ await reply({...saved,revision:'v3'});
+ assert.ok(!await verify.isChecked());
+ const withdraw=q('#posts').getByText('Withdraw',{exact:true});
+ await withdraw.click();
+ await q('#keep').click();
+ assert.equal((await calls()).length,5);
+ await withdraw.click();
+ await q('#withdraw').click();
+ assert.deepEqual((await calls()).at(-1).body,{...binding,revision:'v3',action:'withdraw',entry_id:'evt1'});
+ await reply({...empty,revision:'v4',history:[{...manual,action:'withdraw'},...saved.history]});
+ assert.equal(await q('#events p').count(),2);
+ assert.ok(await q('#unknown').isVisible());
+ await page.keyboard.press('Escape');
+ await dialog.waitFor({state:'hidden'});
+ await page.evaluate(()=>start());
+ await reply({...saved,sha256:'a'.repeat(64)});
+ assert.ok(!await q('#form').isVisible());
+ assert.match(await q('#message').textContent(),/selected video changed/);
+ assert.equal((await calls()).filter(x=>x.method==='POST').length,3);
+ assert.deepEqual(errors,[]);
+});

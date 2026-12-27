@@ -469,14 +469,25 @@
       slot.memberships.append(link);
     }
   }
-  function paintQuality(slot,item){
+  function paintQuality(slot,item,index){
     const box=slot.quality;
-    const key=item && item.media_type!=='video' ? item.id+':'+(item.sha256||'') : '';
+    const key=item ? [item.media_type,item.id,item.character_id,item.sha256].join(':') : '';
     if(slot.qualityKey===key)return;
     slot.qualityKey=key;
     box.replaceChildren();
     box.removeAttribute('title');
     if(!key)return;
+    if(item.media_type==='video'){
+      const post=button('Record source post',()=>{
+        if(root.naiSlotMediaIds()[index]!==item.id)return;
+        selectSlot(index);
+        root.naiRecordVideoPost(root.naiFindMedia(item.id),index);
+      },'glVideoPost');
+      post.setAttribute('aria-label','Record source post · Viewer '+(index?'B':'A'));
+      post.replaceChildren(element('span','','Record '),'source post');
+      box.append(post);
+      return;
+    }
     function show(source,loading=false){
       if(slot.qualityKey!==key)return;
       const w=Number(source?.width||item.width),h=Number(source?.height||item.height);
@@ -508,7 +519,7 @@
       const pos=current?current.indexOf(mid):root.naiVirtualGrid.mediaIndex?.(mid)??-1;
       const total=current?.length??root.naiVirtualGrid.mediaCount;
       s.count.textContent=active?id('counter').textContent:((pos<0?'—':pos+1)+' / '+(total??'—'));
-      paintQuality(s,(dual||i===0)?item:null);
+      paintQuality(s,(dual||i===0)?item:null,i);
       paintMemberships(s,(dual||i===0)?item:null,i);
       s.fav.setAttribute('aria-pressed',String(!!item?.favorite));
       s.fav.disabled=s.full.disabled=!item;
@@ -582,6 +593,9 @@
     @container(max-width:565px){.glDetails:has(.glViewerSet) .glMP {display:none}}
     .glQuality {display:flex;align-items:center;justify-content:center;white-space:nowrap;
       color:var(--muted);font:12px/1.2 var(--type);font-variant-numeric:tabular-nums}
+    .app .panel .glRail .glVideoPost {width:auto;height:27px;padding:0 4px;gap:3px;color:var(--gold);font:600 12px var(--type)}
+    @container(max-width:750px){.glDetails:has(.glViewerSet) .glQuality button.glVideoPost {height:18px}}
+    @container(max-width:380px){.glVideoPost span {display:none}}
     .glQuality .glPixels {color:var(--ink)}
     .glQuality span+span::before {content:'·';padding:0 7px;color:var(--muted)}
     @container(max-width:620px){.glQuality .glBytes{display:none}}

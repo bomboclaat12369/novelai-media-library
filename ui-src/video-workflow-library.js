@@ -80,4 +80,232 @@
  }}
  const observer=new MutationObserver(()=>{if(!queued){queued=true;queueMicrotask(mount)}});observer.observe(root,{childList:true,subtree:true});mount();
  root.naiVideoWorkflow={editor,playLoop,stop,identity};
+
+ // Only the video bound to this viewer can be changed. No date is inferred from the file.
+ const postSites=new Map([['smg','SMG forum'],['famousboard','FamousBoard'],['instagram','Instagram'],['x','X']]);
+ const sourcePanel=`
+  <style>
+    :host{display:flex;flex-direction:column;max-height:91dvh;color-scheme:dark;--muted:#bcb6ad;--gold:#efcb91;
+      font:14px/1.45 "Segoe UI",sans-serif;color:#f6f1e8;background:#191815}
+    *{box-sizing:border-box}
+    [hidden]{display:none!important}
+    header,section,footer{padding:16px 20px}
+    header,footer,.row{display:flex;align-items:center;justify-content:space-between;gap:8px}
+    section{overflow:auto;overscroll-behavior:contain;min-height:0;border-block:1px solid #403c34}
+    h2,h3,p{margin:0;overflow-wrap:anywhere}
+    h2{font-size:19px}h3{font-size:14px;font-weight:600}p,small{color:var(--muted);font-size:13px}
+    header>div{min-width:0}
+    #clip{margin-top:4px;font-size:13px;max-height:12dvh;overflow:auto}
+    button,input,select{padding:8px 10px;color:inherit;background:#272520;border:1px solid #514d43;border-radius:7px;font:inherit}
+    button,summary{cursor:pointer}
+    button:enabled:hover{border-color:var(--gold)}
+    button:disabled{opacity:.45;cursor:default}
+    :focus-visible{outline:2px solid var(--gold);outline-offset:2px}
+    button.primary{background:var(--gold);color:#291e0d;border-color:var(--gold);font-weight:600}
+    #close{font:22px/1 sans-serif;background:none;border:0;color:var(--muted)}
+    article{border:1px solid #413c34;border-radius:8px;padding:11px;margin-top:8px;background:#211f1b;overflow-wrap:anywhere}
+    article button{padding:4px 9px;font-size:13px}
+    article strong{font-variant-numeric:tabular-nums}
+    .row{flex-wrap:wrap}
+    .controls{display:flex;gap:6px;flex-wrap:wrap}
+    #unknown{margin-top:6px}
+    #form,#confirmation{margin-top:18px;display:grid;gap:12px}
+    .fields{display:grid;grid-template-columns:minmax(0,1fr) minmax(155px,1fr);gap:10px}
+    label{font-size:13px;color:#d7d1c7;min-width:0}
+    select,input:not([type=checkbox]){width:100%;display:block;font-size:14px;background:#100f0e;color:white;min-height:40px;margin-top:4px}
+    .check{display:flex;align-items:flex-start;gap:9px;color:inherit;font-size:14px;cursor:pointer}
+    input[type=checkbox]{flex:none;margin:2px 0;width:17px;height:17px;accent-color:var(--gold)}
+    .warn{color:#ffc0a6}
+    #hint:empty,#message:empty{display:none}
+    #history{margin-top:18px;border-top:1px solid #403c34;padding-top:12px}
+    summary{color:var(--gold)}
+    #events p{padding-top:9px}
+    #events strong{display:block;color:#ede9e0;font-weight:500}
+    footer{flex-wrap:wrap}footer span{flex:1;min-width:138px;font-size:13px;overflow-wrap:anywhere}
+    progress{width:100%;height:6px;accent-color:var(--gold)}
+    #done{margin-left:auto}
+    @media(max-width:400px){.fields{grid-template-columns:1fr}header,section,footer{padding:12px 14px}}
+  </style>
+  <header>
+    <div><h2>Record source post</h2><p id="clip"></p></div>
+    <button id="close" aria-label="Close">×</button>
+  </header>
+  <section id="body" hidden>
+    <h3>Recorded sources</h3>
+    <p id="unknown">Publication date unknown</p>
+    <div id="posts"></div>
+    <div id="confirmation" hidden>
+      <h3 id="withdrawTitle"></h3>
+      <p>This removes your entry from the current sources. Its history will remain.</p>
+      <div class="controls"><button id="keep">Keep entry</button><button class="warn" id="withdraw">Confirm withdrawal</button></div>
+    </div>
+    <form id="form" autocomplete="off">
+      <div class="row"><h3 id="heading">Add a source</h3><button type="button" id="reset" hidden>Cancel edit</button></div>
+      <label>Site<select id="site" required><option value="">Choose a site</option></select></label>
+      <div class="fields">
+        <label>Post ID<input id="post" type="text" required spellcheck="false" autocapitalize="off" placeholder="ID only"></label>
+        <label>Published on<input id="day" type="date" required min="1990-01-01"></label>
+      </div>
+      <p>Use the publication date shown on the post. The recording date may be different.</p>
+      <p id="hint" class="warn"></p>
+      <label class="check"><input id="verified" type="checkbox" required>I checked the post, verified its publication date and confirmed it shows this exact recording.</label>
+      <button class="primary" type="submit" id="save" disabled>Record post</button>
+    </form>
+    <details id="history"><summary>Source history</summary><div id="events"></div></details>
+  </section>
+  <footer>
+    <progress id="progress" hidden aria-label="Source posts"></progress>
+    <span role="status" id="message"></span>
+    <button id="retry" hidden>Refresh</button><button id="done">Close</button>
+  </footer>`;
+ root.naiRecordVideoPost=(item,index)=>{
+  if(item?.media_type!=='video'||root.getElementById('naiVideoPosts'))return;
+  const {id,character_id:owner,sha256:sha}=item;
+  const selected=()=>{
+   const current=root.naiFindMedia(id);
+   return root.naiSlotMediaIds()[index]===id&&root.host.dataset.activeSlot===String(index)&&
+     (!index||root.host.dataset.dual==='true')&&
+     current?.media_type==='video'&&current.character_id===owner&&current.sha256===sha;
+  };
+  if(!selected())return;
+  const dialog=make('dialog'),host=make('div');
+  dialog.id='naiVideoPosts';
+  dialog.setAttribute('aria-label','Record source post');
+  dialog.style.cssText='position:fixed;inset:0;padding:0;margin:auto 2vw auto auto;width:min(455px,96vw);max-width:96vw;max-height:94dvh;border:1px solid #544e40;border-radius:14px;background:#191815;box-shadow:0 12px 50px #0009;overflow:hidden';
+  const panel=host.attachShadow({mode:'open'});
+  panel.innerHTML=sourcePanel;
+  const el=key=>panel.getElementById(key);
+  const form=el('form'),site=el('site'),post=el('post'),day=el('day'),verified=el('verified');
+  const profile=root.naiGetLibrary().characters.find(c=>c.id===owner);
+  el('clip').textContent=['Viewer '+(index?'B':'A'),profile?.name,item.original_name].filter(Boolean).join(' · ');
+  for(const [value,name] of postSites)site.append(new Option(name,value));
+  const now=new Date();
+  day.max=[now.getFullYear(),String(now.getMonth()+1).padStart(2,'0'),String(now.getDate()).padStart(2,'0')].join('-');
+  let state,editing,withdrawing,busy=false,writing=false,timer;
+  const describe=r=>[postSites.get(r.site)||r.site||'Other source',r.post_id?'Post '+r.post_id:'ID unknown'].join(' · ');
+  const samePost=r=>r.site===site.value&&r.post_id===post.value.trim();
+  function ready(){
+   const seen=state?.posts.find(r=>r!==editing&&r.post_date&&samePost(r));
+   const instagram=site.value==='instagram';
+   const validId=(instagram?/^[a-zA-Z0-9_-]{5,32}$/:/^[1-9][0-9]{0,18}$/).test(post.value.trim());
+   const unchanged=editing&&samePost(editing)&&editing.post_date===day.value;
+   const message=seen?'This post is already dated. Check it under Recorded sources.':
+     site.value&&post.value&&!validId?(instagram?'Use the Instagram post code (5–32 letters, digits, _ or -).':'Use the numeric post ID only, up to 19 digits.'):
+     day.value&&!day.validity.valid?'Use a real publication date from 1990 through today.':'';
+   el('hint').textContent=message;
+   el('save').disabled=busy||!state||!!message||unchanged||!verified.checked||!site.value||
+     !validId||!day.value;
+  }
+  function update(){
+   verified.checked=false;
+   el('message').textContent='';
+   ready();
+  }
+  for(const input of [site,post,day])input.oninput=input.onchange=update;
+  verified.onchange=ready;
+  function edit(row=null){
+   editing=row;withdrawing=null;
+   form.hidden=false;el('confirmation').hidden=true;
+   el('heading').textContent=row?'Correct source':'Add a source';
+   el('save').textContent=row?'Save correction':'Record post';
+   el('reset').hidden=!row;
+   site.value=row?.site||'';post.value=row?.post_id||'';day.value=row?.post_date||'';
+   update();
+   if(row)post.focus();
+  }
+  el('reset').onclick=el('keep').onclick=()=>edit();
+  function confirmWithdrawal(row){
+   edit();withdrawing=row;form.hidden=true;el('confirmation').hidden=false;
+   el('withdrawTitle').textContent='Withdraw '+describe(row)+' · '+row.post_date+'?';
+   el('keep').focus();
+  }
+  function paint(){
+   el('body').hidden=false;
+   el('posts').replaceChildren();el('events').replaceChildren();
+   el('unknown').hidden=!!state.posts.length;
+   el('done').textContent=state.posts.length?'Close':'Leave unknown';
+   for(const row of state.posts){
+    const article=make('article'),title=make('div');
+    title.className='row';
+    title.append(make('strong',describe(row)),make('span',row.post_date||'Date unknown'));
+    const line=make('div'),actions=make('div');
+    line.className='row';actions.className='controls';
+    const canEdit=row.editable===true&&row.id&&postSites.has(row.site);
+    line.append(make('small',canEdit?'Checked by you':'Read-only source'),actions);
+    if(canEdit)actions.append(btn('Edit',()=>edit(row)),btn('Withdraw',()=>confirmWithdrawal(row)));
+    article.append(title,line);
+    if(row.conflict){
+     const issue=make('p','Conflicting dates for this post. Check the original source.');
+     issue.className='warn';article.append(issue);
+    }
+    el('posts').append(article);
+   }
+   el('history').hidden=!state.history.length;
+   for(const h of state.history){
+    const action={record:'Recorded',correct:'Corrected',withdraw:'Withdrawn'}[h.action]||'Source';
+    const line=make('p');
+    line.append(make('strong',[action,describe(h),h.post_date].filter(Boolean).join(' · ')));
+    if(h.at)line.append(h.at.replace('T',' ').slice(0,16));
+    el('events').append(line);
+   }
+   edit();
+  }
+  async function load(change){
+   if(busy||!dialog.open)return;
+   busy=true;writing=!!change;
+   const start=Date.now(),message=el('message');
+   const tick=()=>message.textContent=(writing?'Saving source':'Checking sources')+' · '+Math.floor((Date.now()-start)/1000)+'s';
+   el('body').inert=el('retry').hidden=true;
+   el('close').disabled=el('done').disabled=writing;
+   el('progress').hidden=false;
+   message.classList.remove('warn');
+   tick();timer=setInterval(tick,1000);
+   try{
+    const invalid='The selected video changed. Close this panel and open it again.';
+    if(!selected()||!sha||!owner)throw Error(invalid);
+    const body=change?{character_id:owner,sha256:sha,revision:state.revision,...change}:undefined;
+    const data=await request('/api/media/'+encodeURIComponent(id)+'/video-posts',body);
+    if(!dialog.open)return;
+    if(data.media_id!==id||data.character_id!==owner||data.sha256!==sha)throw Error(invalid);
+    if(data.revision==null||!Array.isArray(data.posts)||!Array.isArray(data.history))throw Error('Could not verify the source history.');
+    // Refresh the Library snapshot without reloading the two playing videos.
+    if(change&&selected()){
+     try{await root.naiOutfitRefreshLibrary()}
+     catch{throw Error('Source saved. Refresh the Library to see the latest details.')}
+    }
+    if(!selected())throw Error(change?'Source saved for the previous video. Close this panel.':invalid);
+    state=data;paint();
+    el('body').inert=false;
+    message.textContent=change?{record:'Source recorded.',correct:'Source corrected.',withdraw:'Source withdrawn.'}[change.action]:'';
+   }catch(error){
+    state=null;verified.checked=false;
+    message.classList.add('warn');
+    message.textContent=error.message;
+    el('retry').hidden=!selected();
+   }finally{
+    clearInterval(timer);
+    busy=writing=el('close').disabled=el('done').disabled=false;
+    el('progress').hidden=true;
+    ready();
+   }
+  }
+  form.onsubmit=e=>{
+   e.preventDefault();ready();
+   if(el('save').disabled||withdrawing)return;
+   const fields={site:site.value,post_id:post.value.trim(),post_date:day.value,verified:true};
+   load(editing?{action:'correct',entry_id:editing.id,...fields}:{action:'record',...fields});
+  };
+  el('withdraw').onclick=()=>{if(state&&withdrawing)load({action:'withdraw',entry_id:withdrawing.id})};
+  el('retry').onclick=()=>load();
+  function close(){
+   if(writing)return;
+   clearInterval(timer);dialog.close();dialog.remove();
+  }
+  el('close').onclick=el('done').onclick=close;
+  dialog.oncancel=e=>{e.preventDefault();close()};
+  dialog.addEventListener('keydown',e=>e.stopPropagation());
+  dialog.append(host);
+  root.getElementById('modalRoot').append(dialog);
+  dialog.showModal();load();
+ };
 })();
