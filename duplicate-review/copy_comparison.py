@@ -12,7 +12,7 @@ from PIL import Image, ImageOps
 import auto_duplicates
 from bulk.history_matching import RECIPE
 from download_posts import database
-from engine import EXTENSIONS, QUARANTINE, linked, pair_key, sha256, stat_key
+from engine import EXTENSIONS, QUARANTINE, linked, pair_key, protected_pair, sha256, stat_key
 from same_photo import is_still
 
 
@@ -115,9 +115,7 @@ def check_library(engine, row, owner, media, *, instance=None, metadata=None, co
 
 def eligible_pair_key(db, engine, rows, *, original=None):
     key = pair_key(*(original or rows),engine.source_move)
-    hashes = tuple(sorted(r['sha'] for r in rows))
-    require(not db.execute('SELECT 1 FROM ignored WHERE key=?',(key,)).fetchone()
-            and not db.execute('SELECT 1 FROM separations WHERE a=? AND b=?',hashes).fetchone())
+    require(not protected_pair(db, *(original or rows), engine.source_move))
     return key
 
 

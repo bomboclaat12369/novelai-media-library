@@ -255,6 +255,36 @@ class AutoScreen(unittest.TestCase):
         with self.main.db() as db:
             self.assertFalse(db.execute('SELECT 1 FROM files').fetchone())
 
+    def test_third_pending_match_cannot_authorize_a_saved_split_or_keep(self):
+        from unittest.mock import patch
+        for choice in ('both','different'):
+            with self.subTest(choice=choice):
+                if choice=='both':
+                    a,b,c = [self.photo(n,q) for n,q in ((731,95),(732,90),(733,80))]
+                    self.scan()
+                group, = self.pair(view='groups')['groups']
+                previous = next(e for e in group['edges'] if {e['a'],e['b']}=={a,b})
+                surviving = [e['id'] for e in group['edges'] if e!=previous]
+                saved = self.pair(view='result',choice=choice,pair=previous['id'])
+                view = self.pair(view='groups')
+                self.assertEqual(view['count'],2)
+                now, = view['groups']
+                self.assertEqual({r['sha'] for r in now['files'] if r['keep']}, {a,b}&{r['sha'] for r in now['files']})
+                self.assertEqual(len(now['files']),2)
+                self.assertEqual(len(now['edges']),1)
+                self.assertIn(c,{r['sha'] for r in now['files']})
+                with patch.object(dup,'relocate',side_effect=AssertionError('unexpected file action')) as move:
+                    with self.assertRaisesRegex(ValueError,'changed'):
+                        self.pair(choice='only',sha=a,pairs=surviving,view='count')
+                    with self.assertRaisesRegex(ValueError,'protects'):
+                        self.pair(choice='move',selection={a:c,b:c},pairs=surviving,view='count')
+                    move.assert_not_called()
+                with closing(self.q.connect()) as db:
+                    self.assertEqual(db.execute('SELECT decision FROM auto_pairs WHERE id=?',(previous['id'],)).fetchone(),(choice,))
+                    self.assertFalse(db.execute("SELECT 1 FROM auto_actions WHERE state='moving'").fetchone())
+                self.assertEqual(self.pair(choice='undo',expected=saved['undo'],view='groups')['count'],3)
+                # Explicit undo authorizes this fixture's three-way comparison again.
+
     def test_grouped_review_splits_only_selected_links_and_protects_regular_queue(self):
         hashes={self.photo(701),self.photo(702,90),self.photo(703,80)}
         self.scan()

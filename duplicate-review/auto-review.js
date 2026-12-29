@@ -87,8 +87,9 @@ function autoReviewControls(){
 
 function autoCard(r,row,badge){
   badge.textContent=r.source==='Media Library'?'In library · protected':r.reference?'Protected reference':'Incoming copy';
-  if(!r.protected&&members.some(f=>f.protected)){
-    const original=members.find(f=>f.protected);
+  if(r.retained)badge.textContent='Kept by an earlier decision';
+  if(!r.protected&&members.some(f=>f.protected&&!f.retained)){
+    const original=members.find(f=>f.protected&&!f.retained);
     row.querySelector('button').title=original.library_info?'Replace the Library photo and preserve its Sets and ratings':'Replace the protected photo and keep its post history. Undo restores the original.';
   }
 }

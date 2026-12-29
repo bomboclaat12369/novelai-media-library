@@ -41,6 +41,7 @@ const dir=path.resolve(__dirname,'..'),config=JSON.parse(fs.readFileSync(path.jo
   assert.equal(await page.locator('#naiAssignExisting').inputValue(),created.id);
   await page.locator('#modalRoot [data-close]').first().click();
   // Scan is read-only until an explicit per-image assignment.
+  if(standalone&&!await page.locator('#naiManageSetsBtn').isVisible())await page.locator('#naiLibTools').click();
   await page.locator('#naiManageSetsBtn').click();await page.locator('#naiToolsScanSets').click();
   const preScan=await api('library');await page.getByRole('button',{name:'Start scan',exact:true}).click();
   await page.getByRole('combobox',{name:'Scan result filter'}).waitFor();
@@ -50,6 +51,12 @@ const dir=path.resolve(__dirname,'..'),config=JSON.parse(fs.readFileSync(path.jo
   await page.locator('.naiScanSuggestion').first().waitFor();
   await page.waitForFunction(()=>[...document.getElementById('nai-media-host').shadowRoot.querySelectorAll('.naiScanReview img')].every(img=>img.complete&&img.naturalWidth>0));
   await page.screenshot({path:'/tmp/set-scan-'+(standalone?'standalone':'novelai')+'.png'});
+  const waitScanChoice=()=>page.waitForFunction(()=>{
+    const root=document.getElementById('nai-media-host').shadowRoot;
+    const source=root.querySelector('.naiScanSource img');
+    const previews=root.querySelector('.naiScanSuggestion')?.querySelectorAll('img');
+    return source?.complete&&source.naturalWidth&&previews&&[...previews].some(img=>img.complete&&img.naturalWidth);
+  });
   if(standalone){
     const scanWindow=page.locator('.naiScanWrap');
     const next=scanWindow.getByRole('button',{name:'Next',exact:true});
@@ -58,12 +65,25 @@ const dir=path.resolve(__dirname,'..'),config=JSON.parse(fs.readFileSync(path.jo
     const resumeId=await scanWindow.locator('.naiScanReview').getAttribute('data-media-id');
     await scanWindow.getByLabel('Set destination').selectOption('under_review');
     await scanWindow.getByRole('button',{name:'Close',exact:true}).click();
+    if(!await page.locator('#naiManageSetsBtn').isVisible())await page.locator('#naiLibTools').click();
     await page.locator('#naiManageSetsBtn').click();await page.locator('#naiToolsScanSets').click();
     await scanWindow.locator('.naiScanSuggestion').first().waitFor();
     assert.equal(await scanWindow.getByLabel('Scan result filter').inputValue(),'all');
     assert.equal(await scanWindow.locator('.naiScanReview').getAttribute('data-media-id'),resumeId);
     assert.equal(await scanWindow.getByLabel('Set destination').inputValue(),'under_review');
     await scanWindow.getByLabel('Set destination').selectOption('regular');
+    const example=scanWindow.locator('.naiScanSuggestion').first();
+    const photo=scanWindow.locator('.naiScanSource img');
+    await waitScanChoice();
+    await photo.focus();
+    await page.keyboard.press('1');
+    assert.equal(await example.locator('.naiScanAssign:focus').count(),1);
+    await page.keyboard.press('z');
+    await scanWindow.locator('.naiMatchZoom').waitFor();
+    await page.keyboard.press('Escape');
+    assert.equal(await scanWindow.locator('.naiMatchZoom').count(),0);
+    assert.equal(await scanWindow.locator('.naiScanReview').getAttribute('data-media-id'),resumeId);
+    assert.deepEqual((await api('library')).sets,preScan.sets);
   }
   const scannedId=await page.locator('.naiScanReview').getAttribute('data-media-id');
   assert(fixture.ungrouped.slice(2).includes(scannedId));
@@ -80,7 +100,11 @@ const dir=path.resolve(__dirname,'..'),config=JSON.parse(fs.readFileSync(path.jo
     assert.deepEqual((await api('library')).sets,preScan.sets);
     assert.equal(await scanWindow.getByLabel('Scan result filter').inputValue(),'all');
     await scanWindow.getByLabel('Set destination').selectOption('under_review');
-    await scanWindow.locator('.naiScanAssign').first().click();await undo.waitFor();
+    const current=scanWindow.locator('.naiScanSource img');
+    await current.focus();
+    await page.keyboard.press('1');
+    await waitScanChoice();
+    await page.keyboard.press('Enter');await undo.waitFor();
     assert.deepEqual((await api('library')).sets,preScan.sets);
     await undo.click();await returned();
     assert.equal(await scanWindow.getByLabel('Set destination').inputValue(),'under_review');

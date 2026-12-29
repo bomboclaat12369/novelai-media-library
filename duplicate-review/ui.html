@@ -236,7 +236,17 @@ function renderCards(warmImages=null){const leaders=resolutionLeaders(members);c
 function keepOnly(keeper,fromCompare=false){if(autoJob)return autoGroupAction('only',{sha:keeper.sha});if(historyModeActive())return confirmHistoryKeeper(keeper,fromCompare);return task(async()=>{const selection=members.filter(r=>!r.protected&&r.id!==keeper.id).map(r=>({target:r.id,keeper:keeper.id,proof:'manual'}));if(!selection.length)return;selected.clear();await api('/api/selection/move',{selection,revision:seenRevision});if(fromCompare)closeCompare();await refresh(true)})}
 $('moveSelected').onclick=()=>task(async()=>{await api('/api/selection/move',{selection:[...selected.values()],revision:seenRevision});selected.clear();await refresh(true)});
 $('clearSelection').onclick=()=>{selected.clear();updateCards();controls()};
-async function autoSelect(pixels){await task(async()=>{const plan=await api('/api/exact/preview',{scope:$('exactScope').value,include_pixels:pixels});selected.clear();for(const m of plan.moves)selected.set(m.target,{target:m.target,keeper:m.keeper,proof:m.proof});$('autoInfo').textContent=plan.count+' exact duplicates selected across all groups. Newest dated folder kept; protected references take priority.'+(plan.skipped_groups?' '+plan.skipped_groups+' groups skipped because of Keep decisions.':'')+(pixels&&plan.missing_pixels?' Run Scan once to add pixel checks for '+plan.missing_pixels+' existing images.':'');updateCards()})}
+async function autoSelect(pixels){await task(async()=>{
+  const plan=await api('/api/exact/preview',{scope:$('exactScope').value,include_pixels:pixels});
+  selected.clear();
+  for(const m of plan.moves)selected.set(m.target,{target:m.target,keeper:m.keeper,proof:m.proof});
+  const uncertain=plan.unresolved_groups||0, held=plan.skipped_groups-uncertain;
+  $('autoInfo').textContent=plan.count+' exact duplicates selected across all groups. Newest dated folder kept. Protected references take priority.'+
+    (held?' '+held+(held===1?' group skipped':' groups skipped')+' because of Keep decisions.':'')+
+    (uncertain?' '+uncertain+(uncertain===1?' large group needs':' large groups need')+' manual review to protect older decisions.':'')+
+    (pixels&&plan.missing_pixels?' Run Scan once to add pixel checks for '+plan.missing_pixels+' existing images.':'');
+  updateCards()
+})}
 $('autoPixels').onclick=()=>autoSelect(true);$('exactBulk').onclick=()=>autoSelect(false);
 $('keepGroup').onclick=()=>task(async()=>{const ids=new Set(members.map(r=>r.id));for(const [id,item] of selected)if(ids.has(id)||ids.has(item.keeper))selected.delete(id);await api('/api/group/dismiss',{group:groups[groupIndex].id,revision:seenRevision});await refresh(true)});
 $('undo').onclick=()=>task(async()=>{await api('/api/undo',{});selected.clear();groups=[];groupIndex=0;await refresh(true)});

@@ -507,14 +507,27 @@ class OutfitMatcher:
         return vector
 
     @staticmethod
-    def _rank_sets(sets, scores):
-        results = []
+    def _rank_sets(sets, scores, scan_vectors=None):
+        groups = []
         for group in sets:
             ranked = sorted([(scores[mid], mid) for mid in set(group.get('media_ids', [])) if mid in scores], reverse=True)
             if ranked:
-                results.append({'set_id': group['id'], 'name': group['name'], 'in_purgatory':bool(group.get('in_purgatory')), 'score': ranked[0][0],
-                                'matches': [mid for score, mid in ranked[:3]], 'image_count': len(ranked)})
-        results.sort(key=lambda r: (-r['score'], r['name'].casefold(), r['set_id']))
+                groups.append((group, ranked))
+        groups.sort(key=lambda pair: (-pair[1][0][0], pair[0]['name'].casefold(), pair[0]['id']))
+        # Scans show five Sets. Pick examples only after the order and scores are fixed.
+        results = []
+        for group, ranked in (groups[:5] if scan_vectors is not None else groups):
+            examples = [mid for score, mid in ranked[:3]]
+            if scan_vectors is not None and len(ranked) >= 5:
+                # A tight burst can occupy all three slots. Keep both best matches.
+                # Only consider the next view if it is closer to the burst than to the tail.
+                gap = ranked[2][0] - ranked[3][0]
+                if ranked[0][0] - ranked[2][0] < gap < ranked[3][0] - ranked[-1][0]:
+                    a,b,c,d = (scan_vectors[mid] for _,mid in ranked[:4])
+                    if min(a @ b, a @ c, b @ c) > max(a @ d, b @ d, c @ d):
+                        examples[2] = ranked[3][1]
+            results.append({'set_id': group['id'], 'name': group['name'], 'in_purgatory':bool(group.get('in_purgatory')), 'score': ranked[0][0],
+                            'matches': examples, 'image_count': len(ranked)})
         return results
 
     @staticmethod
@@ -623,9 +636,9 @@ class OutfitMatcher:
                         if mid in vectors:
                             try:
                                 targets = [s for s in sets if s["id"] == self.contexts[ident]["target_set_id"]] if self.contexts[ident].get("target_set_id") else sets
-                                ranked = self._rank_sets(targets, query_scores(candidates[mid]))
+                                ranked = self._rank_sets(targets, query_scores(candidates[mid]), vectors)
                                 row = self._description(candidates[mid])
-                                row.update(results=ranked[:5], stronger=self._stronger_lead(ranked))
+                                row.update(results=ranked, stronger=self._stronger_lead(ranked))
                                 scan_results.append(row)
                             except Exception as exc:
                                 issues.append({'media_id': mid, 'message': str(exc)})
@@ -4035,6 +4048,7 @@ class LibraryStore:
         self._thumbnail_revisions = {}
         self._thumbnail_queue = queue.Queue()
         self._thumbnail_generation = 0
+        self._last_image_queued = 0.
         self._thumbnail_worker = None
         self._preview_lock = threading.Lock()
         self._crop_analysis_lock = threading.Lock()
@@ -4502,12 +4516,14 @@ class LibraryStore:
                     changed = True
         return changed
 
-    def _write_atomic(self, data: dict[str, Any], backup_existing: bool = True) -> None:
+    def _write_atomic(self, data: dict[str, Any], backup_existing: bool = True, *, preserve_previous=False) -> None:
         self.root.mkdir(parents=True, exist_ok=True)
         self.backup_dir.mkdir(parents=True, exist_ok=True)
         if backup_existing and self.db_path.exists():
             try:
-                shutil.copy2(self.db_path, self.backup_dir / "library-before-last-change.json")
+                previous = self.backup_dir / "library-before-last-change.json"
+                if not preserve_previous or not previous.exists():
+                    shutil.copy2(self.db_path, previous)
                 daily = self.backup_dir / f"library-{datetime.now().strftime('%Y-%m-%d')}.json"
                 if not daily.exists():
                     if hasattr(self,'tracking'):
@@ -4642,7 +4658,11 @@ class LibraryStore:
                 self.data['_tracking_pending'] = self._tracking_changes(self._save_media_ids)
                 self.data['_tracking_batch']=uuid.uuid4().hex
                 self.data["updated_at"] = now_iso()
-                self._write_atomic(self.data)
+                if thumbnail_id is None:
+                    self._write_atomic(self.data)
+                else:
+                    # A background preview must not replace the last manual recovery point.
+                    self._write_atomic(self.data, preserve_previous=True)
             except Exception as error:
                 self.data=copy.deepcopy(self._saved_data)
                 self._encoded_media=None
@@ -9234,12 +9254,26 @@ class LibraryStore:
                 pass
             return None, None, None
 
-    def _queue_image_thumbnail(self, original: Path, media_id: str, character_name: str) -> None:
+    def resume_image_thumbnails(self):
+        # Only resume committed imports after the server owns its port. No legacy rescan.
+        with self.lock:
+            owners = {c['id']: c['name'] for c in self.data['characters']}
+            for table in ('media', 'rapid_queue'):
+                for item in self.data.get(table, []):
+                    if (item.get('thumbnail_pending') is True and not item.get('thumb_rel')
+                            and item.get('media_type') == 'image' and item.get('stored_rel')
+                            and item.get('sha256') and item.get('character_id') in owners):
+                        self._queue_image_thumbnail(self.root / item['stored_rel'], item['id'],
+                                                    owners[item['character_id']], True)
+
+    def _queue_image_thumbnail(self, original: Path, media_id: str, character_name: str, resume=False) -> None:
         # One daemon processes the queue. A batch must not start dozens of simultaneous
         # full-size image decoders and compete with imports, Review, and the browser.
         # Enqueue only: saving the original remains the entire import critical path.
         with self.lock:
-            self._thumbnail_queue.put((original, media_id, character_name, self._thumbnail_generation))
+            if not resume:
+                self._last_image_queued = time.monotonic()
+            self._thumbnail_queue.put((original, media_id, character_name, self._thumbnail_generation, resume))
             if self._thumbnail_worker is None or not self._thumbnail_worker.is_alive():
                 self._thumbnail_worker = threading.Thread(
                     target=self._run_thumbnail_queue,
@@ -9255,7 +9289,7 @@ class LibraryStore:
             try:
                 if job is None:
                     return
-                original, media_id, character_name, generation = job
+                original, media_id, character_name, generation, resume = job
                 # Skip items deleted/replaced while waiting, before decoding anything.
                 with self.lock:
                     if generation != self._thumbnail_generation:
@@ -9263,8 +9297,19 @@ class LibraryStore:
                     item = self.media_item(media_id) or self.rapid_item(media_id)
                     if not item or (self.root / str(item.get("stored_rel") or "")).resolve() != original.resolve():
                         continue
-                # Let the successful import response flush before background work starts.
-                time.sleep(0.10)
+                    digest = item.get('sha256')
+                    if resume and (item.get('thumb_rel') or not item.get('thumbnail_pending')):
+                        continue
+                # Leave time for live import responses. Drain an idle backlog sooner.
+                time.sleep(0.10 if time.monotonic() - self._last_image_queued < 0.10 else 0.04)
+                if resume:
+                    path = original.resolve()
+                    if (self.root.resolve() not in path.parents or self.media_dir.resolve() not in path.parents
+                            or not path.is_file()):
+                        continue
+                    stamp = path.stat()
+                    if self._hash_file(path) != digest:
+                        continue
                 thumbnail_result = self._make_thumbnail(original, media_id, character_name)
                 # Keep the worker compatible with lightweight test/custom thumbnail
                 # hooks that return only a path (or None), while the built-in path
@@ -9275,13 +9320,24 @@ class LibraryStore:
                     thumb_rel, width, height = thumbnail_result, None, None
                 if not thumb_rel:
                     continue
+                if resume:
+                    try:
+                        current = original.stat()
+                        same = (original.resolve() == path and current.st_size == stamp.st_size
+                                and current.st_mtime_ns == stamp.st_mtime_ns and current.st_ctime_ns == stamp.st_ctime_ns)
+                    except OSError:
+                        same = False
+                    if not same:
+                        (self.root / thumb_rel).unlink(missing_ok=True)
+                        continue
                 with self.lock:
                     item = self.media_item(media_id) or self.rapid_item(media_id)
-                    if (generation != self._thumbnail_generation or not item
+                    if (generation != self._thumbnail_generation or not item or item.get("sha256") != digest
                             or (self.root / str(item.get("stored_rel") or "")).resolve() != original.resolve()):
                         (self.root / thumb_rel).unlink(missing_ok=True)
                         continue
                     item["thumb_rel"] = thumb_rel
+                    item.pop('thumbnail_pending', None)
                     item["width"] = width
                     item["height"] = height
                     self._apply_resolution_flag(item)
@@ -9289,10 +9345,15 @@ class LibraryStore:
                         item["file_bytes"] = original.stat().st_size
                     except Exception:
                         pass
-                    if self.media_item(media_id) is item:
-                        self.save(media_ids=[media_id], thumbnail_id=media_id)
-                    else:
-                        self.save()
+                    data = self.data
+                    try:
+                        ids = [media_id] if self.media_item(media_id) is item else None
+                        self.save(media_ids=ids, thumbnail_id=media_id)
+                    except Exception:
+                        # Only discard this worker's new WebP after save rolled back.
+                        if self.data is not data:
+                            (self.root / thumb_rel).unlink(missing_ok=True)
+                        raise
             except Exception:
                 # A bad image or failed thumbnail save must not stop the remaining queue.
                 try:
@@ -9454,6 +9515,8 @@ class LibraryStore:
             }
             if not pending:
                 item["main_added_at"] = item["created_at"]
+            if media_type == 'image' and width and height:
+                item['thumbnail_pending'] = True
             item['category_added_at'] = {key:item['created_at'] for key in categories}
             if review_group:
                 self._append_review_members(review_group, [media_id])
@@ -12043,6 +12106,7 @@ class MediaHTTPServer(ThreadingHTTPServer):
         self.standalone = StandaloneUI(store.root)
         self.ui_updates = UIUpdates(self.standalone)
         store.cleanup_upload_orphans()
+        store.resume_image_thumbnails()
 
 
 def reveal_original(path: Path) -> None:

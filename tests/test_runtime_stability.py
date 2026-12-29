@@ -398,6 +398,78 @@ class RuntimeStabilityTests(unittest.TestCase):
         self.assertEqual(self.store.public_library()['media'], [])
         self.assertEqual(list(self.store.thumb_dir.glob('*.webp')), [])
 
+    def _interrupted_import(self, i, pending=False):
+        path = self.store.root / f'upload-{i}.ppm'
+        path.write_bytes(b'P6\n1 1\n255\n' + bytes((1,2,i)))
+        with patch.object(self.store, '_queue_image_thumbnail'):
+            return self.store._register_file(path, path.name, self.character['id'], [], {},
+                                             'image/x-portable-pixmap', pending=pending)[0]
+
+    @unittest.skipUnless(RUNTIME['Image'] is not None, 'Pillow required')
+    def test_thumbnail_resume_committed_imports_only_and_preserves_manual_recovery(self):
+        photo,rapid,old,changed,removed = [self._interrupted_import(i,i==1) for i in range(5)]
+        old.pop('thumbnail_pending')
+        self.store.save()
+        (self.store.root / changed['stored_rel']).write_bytes(b'P6\n1 1\n255\nxyz')
+        (self.store.root / removed['stored_rel']).unlink()
+        self.store.set_favorite(photo['id'],True)
+        backup = self.store.backup_dir / 'library-before-last-change.json'
+        previous = backup.read_bytes()
+        self.store = RUNTIME['LibraryStore'](self.store.root)
+        self.assertIsNone(self.store._thumbnail_worker)
+        with patch.object(self.store,'_make_thumbnail',wraps=self.store._make_thumbnail) as decode:
+            self.store.resume_image_thumbnails()
+            worker = self.store._thumbnail_worker
+            self.store._thumbnail_queue.join()
+            self.store.resume_image_thumbnails()
+            self.store._thumbnail_queue.join()
+            self.assertIs(worker,self.store._thumbnail_worker)
+            self.assertEqual({c.args[1] for c in decode.call_args_list},{photo['id'],rapid['id']})
+            self.assertEqual(decode.call_count,2)
+        self.assertEqual(backup.read_bytes(),previous)
+        reopened = RUNTIME['LibraryStore'](self.store.root)
+        self.assertTrue(reopened.media_item(photo['id'])['favorite'])
+        self.assertEqual(len(reopened.data['rapid_queue']),1)
+        for item in (reopened.media_item(photo['id']),reopened.rapid_item(rapid['id'])):
+            self.assertFalse(item.get('thumbnail_pending'))
+            self.assertTrue((reopened.root / item['thumb_rel']).is_file())
+        for item in (old,changed,removed):
+            self.assertIsNone(reopened.media_item(item['id'])['thumb_rel'])
+
+    @unittest.skipUnless(RUNTIME['Image'] is not None, 'Pillow required')
+    def test_thumbnail_resume_failed_save_retries_without_orphans(self):
+        mid = self._interrupted_import(3)['id']
+        with patch.object(self.store, '_write_atomic', side_effect=OSError('save failed')), patch('traceback.print_exc'):
+            self.store.resume_image_thumbnails()
+            self.store._thumbnail_queue.join()
+        self.assertTrue(self.store.media_item(mid)['thumbnail_pending'])
+        self.assertEqual(list(self.store.thumb_dir.rglob('*.webp')), [])
+        self.store = RUNTIME['LibraryStore'](self.store.root)
+        self.store.resume_image_thumbnails()
+        self.store._thumbnail_queue.join()
+        item = self.store.media_item(mid)
+        self.assertNotIn('thumbnail_pending', item)
+        self.assertEqual(list(self.store.thumb_dir.rglob('*.webp')), [self.store.root / item['thumb_rel']])
+
+    @unittest.skipUnless(RUNTIME['Image'] is not None, 'Pillow required')
+    def test_thumbnail_resume_rechecks_source_and_restore_generation(self):
+        first,second = self._interrupted_import(1),self._interrupted_import(2)
+        original=self.store._make_thumbnail
+        def change(path,mid,name):
+            value=original(path,mid,name)
+            if mid==first['id']:
+                path.write_bytes(b'changed after decoding')
+            else:
+                with self.store.lock:
+                    self.store._thumbnail_generation+=1
+            return value
+        with patch.object(self.store,'_make_thumbnail',side_effect=change) as decode:
+            self.store.resume_image_thumbnails()
+            self.store._thumbnail_queue.join()
+            self.assertEqual(decode.call_count,2)
+        self.assertFalse(first.get('thumb_rel') or second.get('thumb_rel'))
+        self.assertEqual(list(self.store.thumb_dir.rglob('*.webp')),[])
+
     def test_thumbnail_error_does_not_stop_queue(self):
         with patch.object(self.store, '_make_thumbnail', side_effect=[ValueError('bad image'), None]) as generate:
             with patch('traceback.print_exc'):

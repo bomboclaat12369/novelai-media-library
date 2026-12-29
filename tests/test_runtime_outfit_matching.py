@@ -138,6 +138,57 @@ class OutfitTests(unittest.TestCase):
         self.assertNotIn(group['id'], [s['id'] for s in self.store.public_library()['sets']])
         self.assertFalse(self.scan()['scan_results'])
 
+    def test_scan_examples_vary_only_for_a_close_burst_with_another_supported_view(self):
+        group = dict(id='g',name='Example',media_ids=list('abcde'))
+        scores = dict(zip('abcde',(.99,.98,.97,.91,.65)))
+        vectors = dict(zip('abcde',self.np.eye(5)))
+        display = lambda: self.m._rank_sets([group],scores,vectors)[0]['matches']
+        self.assertEqual(display(), list('abc'))  # Score gap alone is insufficient.
+        vectors['b'] = vectors['c'] = vectors['a']
+        self.assertEqual(display(), list('abd'))
+        self.assertEqual(self.m._rank_sets([group],scores)[0]['matches'], list('abc'))
+        for fourth in (.97,.66):  # Tied alternative, or a distant tail.
+            scores['d'] = fourth
+            self.assertEqual(display(), self.m._rank_sets([group],scores)[0]['matches'])
+        scores['d'] = .91
+        group['media_ids'].pop()
+        self.assertEqual(display(), list('abc'))
+
+    def test_scan_validates_displayed_fourth_view_and_preserves_top_five_and_cache(self):
+        self.store._queue_image_thumbnail = lambda *args: None
+        def add(key):
+            return self.store.import_bytes(key,key.decode()+'.jpg',self.owner['id'],[],{},'image/jpeg')[0]
+        items = [add(key) for key in (b'one',b'two',b'three',b'four',b'five')]
+        group = self.store.create_set(self.owner['id'],'Burst',[m['id'] for m in items])
+        for i in range(4):
+            self.store.create_set(self.owner['id'],str(i),[add(str(i).encode())['id']])
+        query = add(b'query')
+        levels = dict(zip((b'one',b'two',b'three',b'four',b'five',b'query'),(.99,.98,.97,.91,.65,1.)))
+        def encode(path,angle=0):
+            self.calls+=1
+            x=levels.get(Path(path).read_bytes(),0.)
+            v=self.np.zeros(768,dtype=self.np.float32)
+            v[0]=x;v[1]=(1-x*x)**.5
+            return v
+        self.m._encode=encode
+        scan=self.scan(); row=scan['scan_results'][0]
+        results=row['results']
+        self.assertEqual(len(results),5)
+        self.assertEqual(results[0]['matches'],[items[i]['id'] for i in (0,1,3)])
+        self.assertEqual(results[0]['image_count'],5)
+        calls=self.calls
+        self.assertEqual(self.scan()['scan_results'],[row])
+        self.assertEqual(self.calls,calls)
+        search=self.run_search(media_id=query['id'])
+        self.assertEqual(len(search['results']),7)
+        self.assertEqual([(g['set_id'],g['score']) for g in results],
+                         [(g['set_id'],g['score']) for g in search['results'][:5]])
+        self.assertEqual(search['results'][0]['matches'],[m['id'] for m in items[:3]])
+        (self.store.root/items[3]['stored_rel']).write_bytes(b'changed')
+        with self.assertRaisesRegex(ValueError,'changed'):
+            self.m.assign_scan(dict(job_id=scan['id'],media_id=query['id'],set_id=group['id']))
+        self.assertNotIn(query['id'],group['media_ids'])
+
     def test_scan_scope_cache_manual_assignment_and_stale_guard(self):
         self.add_ungrouped();before=self.store.db_path.read_bytes();result=self.scan()
         self.assertEqual({r['media_id'] for r in result['scan_results']},{self.main['id'],self.review['id'],self.purgatory['id']})

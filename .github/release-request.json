@@ -1,11 +1,11 @@
 {
   "schema": 1,
-  "id": "set-comparison-and-corrections-2.9.92",
+  "id": "review-photos-and-kept-copies-2.9.93",
   "components": [
     "standalone",
     "runtime",
     "workbench"
   ],
   "publish": true,
-  "workbench_notes": "Keep the selected Set and frame when opening All Sets. See when video matches are weak or tied. Includes the Companion update for faster Set scan corrections and adding photos to an existing hold."
+  "workbench_notes": "New Keep all decisions protect the selected copies across folder changes and restarts. Duplicate intake respects pairs you marked Different. Companion resumes interrupted previews for new photo imports and shows more varied Set examples."
 }

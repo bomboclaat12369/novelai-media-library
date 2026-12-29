@@ -27,7 +27,7 @@ import crop_match
 import same_photo
 from search_index import SearchIndexes
 
-VERSION = '2.0.182'
+VERSION = '2.0.183'
 ALGORITHM = 1
 QUARANTINE = '_Duplicate_Review_Quarantine'
 EXTENSIONS = {'.jpg', '.jpeg', '.jpe', '.jfif', '.png', '.webp', '.bmp', '.tif', '.tiff', '.avif', '.gif'}
@@ -205,10 +205,130 @@ def similarity(a, b, mode):
     return best
 
 
+def review_identity(file, move):
+    path = move.original(file['path']) if move else file['path']
+    return path+'\0'+file['sha']
+
+
 def pair_key(a, b, move=None):
     # Decisions apply to these particular paths and contents, not every identical file.
-    parts = sorted((move.original(row['path']) if move else row['path'])+'\0'+row['sha'] for row in (a,b))
+    parts = sorted(review_identity(row,move) for row in (a,b))
     return hashlib.sha256('\n'.join(parts).encode()).hexdigest()
+
+
+def review_member(file, move):
+    # Include the original location (including after a supported root move)
+    # and exact bytes. A newly found copy is a new review opportunity.
+    return hashlib.sha256(review_identity(file,move).encode()).hexdigest()
+
+
+class Dismissals(set):
+    """Existing direct keys plus the file identities reviewed together, never their transitive closure."""
+    def __init__(self, db, move):
+        super().__init__(row[0] for row in db.execute('SELECT key FROM ignored'))
+        self.move = move
+        self.members = {}
+        self.opaque = self.copy()
+        self.unresolved = 0
+        for member, decision in db.execute('SELECT member,decision FROM dismissed_members'):
+            if decision.startswith(('exact:', 'keepers:')) or decision in self:
+                self.members.setdefault(member,set()).add(decision)
+                self.opaque.discard(decision)
+
+        # A pre-membership pair may still have both endpoints in the journal.
+        # Accept only a verifiable live key. Never infer another pair from it.
+        if self.opaque:
+            for key, raw in db.execute("""SELECT i.key,h.value FROM ignored i
+                    JOIN tracking_heads h ON h.kind='relationship.review' AND h.entity=json_array(i.key)"""):
+                if key not in self.opaque:
+                    continue
+                try:
+                    evidence = json.loads(raw)
+                except (TypeError,ValueError):
+                    continue
+                if not isinstance(evidence,dict) or evidence.get('decision')!='keep':
+                    continue
+                files = [dict(path=evidence.get(side+'_path'),sha=evidence.get(side+'_sha')) for side in ('a','b')]
+                if (all(isinstance(v,str) and v for r in files for v in r.values()) and
+                        pair_key(*files,move)==key):
+                    for item in files:
+                        self.members.setdefault(review_member(item,move),set()).add(key)
+                    self.opaque.discard(key)
+
+    def retained(self, row):
+        return bool(self.members and review_member(row,self.move) in self.members)
+
+    def held(self, a, b):
+        if not self.members:
+            return False
+        left = self.members.get(review_member(a,self.move))
+        return bool(left and not left.isdisjoint(self.members.get(review_member(b,self.move),())))
+
+    def protects(self, rows):
+        seen = set()
+        if self.members:
+            for row in rows:
+                choices = self.members.get(review_member(row,self.move),())
+                if not seen.isdisjoint(choices):
+                    return True
+                seen.update(choices)
+        # Older opaque decisions have no guaranteed endpoints. Never assume
+        # that two independent Keep both actions meant Keep all.
+        if self.opaque:
+            # Legacy hashes cannot be inverted. For huge families with unresolved
+            # older choices, defer to manual review instead of trying every pair.
+            if len(rows) > 256:
+                self.unresolved += 1
+                return True
+            for i,a in enumerate(rows):
+                for j in range(i):
+                    if pair_key(a,rows[j],self.move) in self.opaque:
+                        return True
+        return False
+
+
+def review_roots(records, edges, choices, blocked, move):
+    """Join ranked direct edges without connecting the ends of a closed decision."""
+    deferred = set()
+    parent, hashes, conflicts = {}, {}, {}
+    def find(x):
+        if x not in parent:
+            parent[x] = x
+            if blocked or choices:
+                digest = records[x]['sha']
+                # A closed decision conflicts only with its own
+                # participants. Different image also covers aliases.
+                actions = choices.get(review_member(records[x],move),())
+                hashes[x] = {digest, *actions}
+                conflicts[x] = set(blocked.get(digest,())).union(actions)
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+    for edge in edges:
+        a,b = find(edge['a']),find(edge['b'])
+        if a == b:
+            continue
+        if blocked or choices:
+            if not hashes[a].isdisjoint(conflicts[b]):
+                deferred.update((edge['a'], edge['b']))
+                continue
+            if len(hashes[a]) < len(hashes[b]):
+                a,b = b,a
+            hashes[a].update(hashes.pop(b))
+            conflicts[a].update(conflicts.pop(b))
+        parent[b] = a
+    return {i:find(i) for i in parent}, deferred
+
+
+def protected_pair(db, a, b, move):
+    key = pair_key(a,b,move)
+    digests = tuple(sorted((a['sha'],b['sha'])))
+    return (db.execute('SELECT 1 FROM ignored WHERE key=?',(key,)).fetchone() or
+            db.execute('SELECT 1 FROM separations WHERE a=? AND b=?',digests).fetchone() or
+            db.execute("""SELECT 1 FROM dismissed_members l JOIN dismissed_members r USING(decision)
+                          WHERE l.member=? AND r.member=? AND (l.decision LIKE 'exact:%' OR l.decision LIKE 'keepers:%') LIMIT 1""",
+                       (review_member(a,move),review_member(b,move))).fetchone())
 
 
 def delete_exact(source, keeper, digest):
@@ -299,8 +419,15 @@ class Engine:
                     db.execute(f'ALTER TABLE {table} ADD COLUMN pixel TEXT')
             if 'library' not in {r[1] for r in db.execute('PRAGMA table_info(files)')}:
                 db.execute('ALTER TABLE files ADD COLUMN library TEXT')
+            self.ensure_review_schema(db)
             tracking.journal().install(db,tracking.ENGINE)
         self.recover_moves()
+
+    @staticmethod
+    def ensure_review_schema(db):
+        # Caller installs journal triggers after opening or replacing the DB.
+        # Separate legacy pair keys cannot establish who was reviewed together.
+        db.execute('CREATE TABLE IF NOT EXISTS dismissed_members(member TEXT,decision TEXT,PRIMARY KEY(member,decision))')
 
     @contextmanager
     def db(self):
@@ -663,7 +790,7 @@ class Engine:
         # Put protected / larger originals first to make exact groups a compact review list.
         records = preferred(records)
         with self.db() as db:
-            ignored = {r[0] for r in db.execute('SELECT key FROM ignored')}
+            ignored = Dismissals(db, self.source_move)
             by_id = {r['id']: r for r in records}
             for index, r in enumerate(records):
                 if self.cancel.is_set():
@@ -768,7 +895,7 @@ class Engine:
             self.set_status(done=completed,elapsed_seconds=round(elapsed),
                             eta_seconds=round(eta) if eta is not None else None,cached_tasks=reused)
         with self.db() as db, ThreadPoolExecutor(max_workers=workers,thread_name_prefix='crop') as pool:
-            ignored = {r[0] for r in db.execute('SELECT key FROM ignored')}
+            ignored = Dismissals(db, self.source_move)
             plans = []
             checked = 0
             for start, stop in starts:
@@ -876,7 +1003,7 @@ class Engine:
             return
         key = pair_key(a, b, self.source_move)
         separated = db.execute('SELECT 1 FROM separations WHERE a=? AND b=?', tuple(sorted((a['sha'], b['sha'])))).fetchone()
-        if key not in ignored and not separated:
+        if key not in ignored and not separated and not (isinstance(ignored,Dismissals) and ignored.held(a,b)):
             db.execute('INSERT OR IGNORE INTO pairs(a,b,kind,score,decision,key) VALUES (?,?,?,?,NULL,?)',
                        (a['id'], b['id'], kind, score, key))
 
@@ -975,7 +1102,7 @@ class Engine:
                     raise ValueError('This pair has already been reviewed.')
                 a, b = self.record(row['a']), self.record(row['b'])
                 if action == 'keep':
-                    db.execute('INSERT OR IGNORE INTO ignored VALUES (?)', (row['key'],))
+                    self._ignore(db, a, b, row['key'])
                     db.execute("UPDATE pairs SET decision='keep' WHERE id=?", (pair_id,))
                     self.invalidate_groups()
                     return {'message': 'Kept both. This pair will stay dismissed on later scans.'}
@@ -984,12 +1111,25 @@ class Engine:
                 target, survivor = (a, b) if action == 'left' else (b, a)
                 return self._move_records(db, target, survivor)
 
+    def _check_choice(self, db, target, keeper):
+        if protected_pair(db, target, keeper, self.source_move):
+            raise ValueError('These copies were kept or separated. Refresh the review before continuing.')
+
+    def _check_moves(self, moves):
+        with self.db() as db:
+            ignored = Dismissals(db, self.source_move)
+            for item in moves:
+                self._check_choice(db, item['target'], item['keeper'])
+                if item.get('proof','manual')!='manual' and ignored.retained(item['target']):
+                    raise ValueError('An earlier decision protects this copy. Review the new arrival manually.')
+
     def _move_records(self, db, target, survivor, batch=None, record_link=True):
         pending = db.execute("SELECT operation FROM replacements WHERE state NOT IN ('complete','undone','cancelled')").fetchall()
         if any(r['operation'] != batch for r in pending):
             raise ValueError('Resume or undo the unfinished replacement before moving other copies.')
         # Only explicit whole-group quarantine may proceed without a keeper.
         if survivor is not None:
+            self._check_choice(db, target, survivor)
             self.validate(survivor)
         source = self.validate(target)
         config = self.config()
@@ -1028,7 +1168,7 @@ class Engine:
         replacement = db.execute('SELECT * FROM files WHERE moved=0 AND (sha=? OR (pixel IS NOT NULL AND pixel=?)) ORDER BY reference DESC,id LIMIT 1', (target['sha'],target.get('pixel'))).fetchone()
         if replacement:
             replacement = dict(replacement)
-            dismissed = {r[0] for r in db.execute('SELECT key FROM ignored')}
+            dismissed = Dismissals(db, self.source_move)
             for edge in db.execute('SELECT * FROM pairs WHERE (a=? OR b=?) AND decision IS NULL', (target['id'], target['id'])).fetchall():
                 other_id = edge['b'] if edge['a'] == target['id'] else edge['a']
                 if other_id == replacement['id']:
@@ -1120,6 +1260,8 @@ class Engine:
                     raise ValueError('Choose a library keeper that will not be removed.')
                 if membership.get(target['id']) is None or membership[target['id']] != membership.get(keeper['id']):
                     raise ValueError('The copy and keeper must be in the same review group.')
+                with self.db() as db:
+                    self._check_choice(db, target, keeper)
                 a, b = json.loads(target['library']), json.loads(keeper['library'])
                 if a['library_id'] != config['library_id'] or b['library_id'] != config['library_id']:
                     raise ValueError('The active library changed. Scan again.')
@@ -1142,7 +1284,7 @@ class Engine:
             for record in payload['records']:
                 db.execute('UPDATE files SET moved=? WHERE path=? AND sha=?', (int(result['state']=='removed'),record['path'],record['sha']))
             if result['state'] == 'removed':
-                ignored = {r[0] for r in db.execute('SELECT key FROM ignored')}
+                ignored = Dismissals(db, self.source_move)
                 for record in payload['records']:
                     target = db.execute('SELECT * FROM files WHERE path=? AND sha=?', (record['path'],record['sha'])).fetchone()
                     if not target:
@@ -1236,8 +1378,11 @@ class Engine:
                 raise ValueError('Choose a valid folder scope.')
             with self.db() as db:
                 records = [dict(r) for r in db.execute('SELECT * FROM files WHERE moved=0')]
-                ignored = {r[0] for r in db.execute('SELECT key FROM ignored')}
+                ignored = Dismissals(db, self.source_move)
                 kept = {(r[0],r[1]) for r in db.execute('SELECT path,sha FROM keeps')}
+                # A new exact alias is reviewable even if it wins folder
+                # priority. Never choose an earlier survivor as its target.
+                kept.update((r['path'],r['sha']) for r in records if ignored.retained(r))
             groups = {}
             for r in records:
                 key = ((r.get('pixel') or r['sha']) if include_pixels else r['sha'], str(Path(r['path']).parent) if scope == 'folder' else '')
@@ -1247,7 +1392,7 @@ class Engine:
                 if len(group) < 2 or all(r['reference'] for r in group):
                     continue
                 # A manual keep-both choice takes precedence over bulk cleanup.
-                if ignored and any(pair_key(a,b,self.source_move) in ignored for i,a in enumerate(group) for b in group[i+1:]):
+                if ignored.protects(group):
                     skipped_groups += 1
                     continue
                 group = preferred(group)
@@ -1258,7 +1403,7 @@ class Engine:
             token = uuid.uuid4().hex
             self.exact_plan = {'token':token, 'moves':moves}
             return {'token':token, 'count':len(moves), 'bytes':sum(m['target']['size'] for m in moves),
-                    'skipped_groups':skipped_groups, 'scope':scope,
+                    'skipped_groups':skipped_groups, 'unresolved_groups':ignored.unresolved, 'scope':scope,
                     'moves':[{'move':m['target']['path'], 'keep':m['keeper']['path'], 'target':m['target']['id'], 'keeper':m['keeper']['id'], 'proof':m['proof']} for m in moves],
                     'missing_pixels':sum(not r.get('pixel') for r in records)}
 
@@ -1273,7 +1418,7 @@ class Engine:
             self.groups()
             groups = [list(g['files']) for g in self.groups_cache['groups']]
             with self.db() as db:
-                ignored = {r[0] for r in db.execute('SELECT key FROM ignored')}
+                ignored = Dismissals(db, self.source_move)
                 separated = {tuple(r) for r in db.execute('SELECT a,b FROM separations')}
                 separated.update(tuple(sorted(r)) for r in db.execute(
                     "SELECT a.sha,b.sha FROM pairs p JOIN files a ON a.id=p.a JOIN files b ON b.id=p.b "
@@ -1330,6 +1475,9 @@ class Engine:
                 break
             chosen = None
             offer = upgrades is not None and library(target)
+            if isinstance(ignored,Dismissals) and ignored.retained(target):
+                keepers.append(target)
+                continue
             if offer or (target['id'] not in exact_members and not target['keep'] and not target['reference'] and not library(target)):
                 for keeper in keepers:
                     # A Library image can only be an explicit replacement candidate.
@@ -1340,7 +1488,9 @@ class Engine:
                         break
                     if scope == 'folder' and Path(target['path']).parent != Path(keeper['path']).parent:
                         continue
-                    if pair_key(target, keeper,self.source_move) in ignored or tuple(sorted((target['sha'],keeper['sha']))) in separated:
+                    if (pair_key(target, keeper,self.source_move) in ignored or
+                            (isinstance(ignored,Dismissals) and ignored.held(target,keeper)) or
+                            tuple(sorted((target['sha'],keeper['sha']))) in separated):
                         continue
                     # Only visual verification can authorize this workflow.
                     proof = None
@@ -1448,6 +1598,7 @@ class Engine:
             if not approved or not approved <= available:
                 raise ValueError('Choose at least one item from this preview.')
             moves = [m for m in plan['moves'] if m['target']['id'] in approved]
+            self._check_moves(moves)
             self.verified_plan = None
             self.exact_plan = None
             self.cancel.clear()
@@ -1467,6 +1618,7 @@ class Engine:
             self.exact_plan = None
             if not moves:
                 return {'message':'No exact duplicates to move.'}
+            self._check_moves(moves)
             self.cancel.clear()
             self.status.update(running=True, phase='Moving selected copies', done=0, total=len(moves))
             self.thread = threading.Thread(target=self._run_exact, args=(moves, uuid.uuid4().hex), daemon=True)
@@ -1488,6 +1640,9 @@ class Engine:
                                 or target['path'] != item['target']['path'] or keeper['path'] != item['keeper']['path']):
                             raise ValueError('The files no longer match the approved batch.')
                         proof = item.get('proof','bytes')
+                        if proof != 'manual' and db.execute('SELECT 1 FROM dismissed_members WHERE member=?',
+                                                           (review_member(target,self.source_move),)).fetchone():
+                            raise ValueError('This copy was kept earlier. Review the new arrival manually.')
                         if proof == 'bytes' and target['sha'] != keeper['sha']:
                             raise ValueError('Files are not byte-identical.')
                         if proof == 'pixels' and (not target.get('pixel') or target['pixel'] != keeper.get('pixel')):
@@ -1516,6 +1671,7 @@ class Engine:
             self.exact_plan = None
             with self.db() as db:
                 db.execute('DELETE FROM ignored')
+                db.execute('DELETE FROM dismissed_members')
                 db.execute('DELETE FROM separations')
                 db.execute('DELETE FROM group_links')
                 db.execute('DELETE FROM keeps')
@@ -1552,23 +1708,29 @@ class Engine:
                         record['library_info'] = json.loads(record['library']) if record.get('library') else None
                     edges = [dict(r) for r in db.execute('SELECT * FROM pairs WHERE decision IS NULL')
                              if r['a'] in records and r['b'] in records]
-                parent = {}
-                def find(x):
-                    parent.setdefault(x,x)
-                    while parent[x] != x:
-                        parent[x] = parent[parent[x]]
-                        x = parent[x]
-                    return x
-                for edge in edges:
-                    a,b = find(edge['a']),find(edge['b'])
-                    parent[b] = a
+                    choices = Dismissals(db, self.source_move).members
+                    blocked = {}
+                    for a,b in db.execute('SELECT a,b FROM separations'):
+                        blocked.setdefault(a,set()).add(b)
+                        blocked.setdefault(b,set()).add(a)
+                # Preserve verified families first. In folder mode references
+                # alone are hidden, so a purely visual reference link must not
+                # claim a bridge ahead of an actionable incoming comparison.
+                def priority(edge):
+                    a,b = records[edge['a']], records[edge['b']]
+                    exact = a['sha']==b['sha'] or (a.get('pixel') and a['pixel']==b.get('pixel'))
+                    hidden = not library_mode and a['reference'] and b['reference']
+                    return (not exact, bool(hidden), edge['kind']!='Manually grouped', -edge['score'], edge['key'])
+                if blocked or choices:
+                    edges.sort(key=priority)
+                roots, deferred = review_roots(records,edges,choices,blocked,self.source_move)
                 clusters = {}
-                for ident in parent:
-                    clusters.setdefault(find(ident),[]).append(records[ident])
+                for ident, root in roots.items():
+                    clusters.setdefault(root,[]).append(records[ident])
                 groups = []
                 membership = {}
                 for members in clusters.values():
-                    if not library_mode and all(r['reference'] for r in members):
+                    if len(members)<2 or (not library_mode and all(r['reference'] for r in members)):
                         continue
                     ordered = preferred(members)
                     ident = min(r['id'] for r in members)
@@ -1580,7 +1742,7 @@ class Engine:
                                    'folder':('Library · '+' · '.join(filter(None,[ordered[0]['library_info'].get('character_name',''), 'Review' if ordered[0]['library_info'].get('in_review') else 'Purgatory' if ordered[0]['library_info'].get('in_purgatory') else '',*ordered[0]['library_info']['sets']]))) if ordered[0].get('library_info') else str(Path(ordered[0]['path']).parent),
                                    'kind':'Verified identical' if same else 'Possible visual matches',
                                    'files':ordered})
-                self.groups_cache = {'groups':groups, 'membership':membership}
+                self.groups_cache = {'groups':groups, 'membership':membership, 'deferred':deferred}
             groups = list(self.groups_cache['groups'])
             groups.sort(key=lambda g:((-g['count'] if sort!='fewest' else g['count']),g['folder'].casefold(),g['id']))
             if sort == 'folder':
@@ -1592,17 +1754,18 @@ class Engine:
     @tracking.journal().action("manual")
     def dismiss_group(self, group_id, revision):
         with self.lock:
-            if self.status['running'] or revision != self.revision:
-                raise ValueError('The review changed. Reload the group and try again.')
-            files = self.groups(group_id)['files']
-            if not files:
-                raise ValueError('Group no longer exists.')
-            ids = {r['id'] for r in files}
+            files = self._group_for_change(group_id, revision)
             with self.db() as db:
-                for edge in db.execute('SELECT * FROM pairs WHERE decision IS NULL').fetchall():
-                    if edge['a'] in ids and edge['b'] in ids:
-                        db.execute('INSERT OR IGNORE INTO ignored VALUES (?)',(edge['key'],))
-                        db.execute("UPDATE pairs SET decision='keep' WHERE id=?",(edge['id'],))
+                # Exact comparisons form stars. Record just the members of
+                # each verified family, even in a mixed visual review.
+                families = {}
+                for row in files:
+                    family = ('pixel',row['pixel']) if row.get('pixel') else ('bytes',row['sha'])
+                    families.setdefault(family,[]).append(row)
+                for family in families.values():
+                    if len(family) > 2:
+                        self._keep_together(db, family, 'exact')
+                self._keep_edges(db, files)
             self.exact_plan = None
             self.invalidate_groups()
             return {'message':'Group kept. No files moved.'}
@@ -1636,6 +1799,7 @@ class Engine:
                 if proof=='pixels' and (not target.get('pixel') or target['pixel']!=keeper.get('pixel')):
                     raise ValueError('Auto-selection requires identical decoded pixels. Run Scan once to add this check.')
                 moves.append({'target':target,'keeper':keeper,'proof':proof})
+            self._check_moves(moves)
             token=uuid.uuid4().hex
             self.exact_plan={'token':token,'moves':moves}
             return self.start_exact(token)
@@ -1649,9 +1813,10 @@ class Engine:
             return {'files':group['files'] if group else [], 'revision':self.revision}
 
     def finish_download_pair(self, group_id, files):
-        # An isolated pair has no edge to another group. Removing it preserves
-        # every other group's membership, sort keys and Keep state.
-        if len(files) != 2 or self.groups_cache is None:
+        # A two-file group may have a pending link kept outside the group
+        # by a saved decision. Rebuild so that comparison is now visible.
+        if (len(files) != 2 or self.groups_cache is None or
+                any(row['id'] in self.groups_cache['deferred'] for row in files)):
             self.invalidate_groups()
             return False
         cache = self.groups_cache
@@ -1670,12 +1835,37 @@ class Engine:
             raise ValueError('Group no longer exists.')
         return files
 
+    def _ignore(self, db, a, b, key):
+        db.execute('INSERT OR IGNORE INTO ignored VALUES (?)', (key,))
+        db.executemany('INSERT OR IGNORE INTO dismissed_members VALUES (?,?)',
+                       ((review_member(row,self.source_move),key) for row in (a,b)))
+
+    def _keep_together(self, db, rows, kind):
+        members = sorted(review_member(row,self.source_move) for row in rows)
+        decision = kind + ':' + hashlib.sha256(''.join(members).encode()).hexdigest()
+        db.executemany('INSERT OR IGNORE INTO dismissed_members VALUES (?,?)',
+                       ((member,decision) for member in members))
+
+    def _keep_edges(self, db, records):
+        by_id = {r['id']:r for r in records}
+        for edge in db.execute('SELECT id,a,b,key FROM pairs WHERE decision IS NULL').fetchall():
+            if edge['a'] in by_id and edge['b'] in by_id:
+                self._ignore(db, by_id[edge['a']], by_id[edge['b']], edge['key'])
+                db.execute("UPDATE pairs SET decision='keep' WHERE id=?",(edge['id'],))
+
     def _dismiss_pairs(self, db, records):
-        for index,a in enumerate(records):
-            for b in records[index+1:]:
-                key = pair_key(a,b,self.source_move)
-                db.execute('INSERT OR IGNORE INTO ignored VALUES (?)', (key,))
-                db.execute("UPDATE pairs SET decision='keep' WHERE key=?", (key,))
+        # Finish explicitly keeps every selected survivor against every
+        # other survivor. A shared decision avoids writing the full clique.
+        if len(records) < 2:
+            return
+        if len(records) == 2:
+            a,b = records
+            key = pair_key(a,b,self.source_move)
+            self._ignore(db,a,b,key)
+            db.execute("UPDATE pairs SET decision='keep' WHERE key=? AND decision IS NULL", (key,))
+            return
+        self._keep_together(db,records,'keepers')
+        self._keep_edges(db, records)
 
     @tracking.journal().action("manual")
     def mark_keep(self, group_id, ident, keep, revision):
@@ -1759,6 +1949,7 @@ class Engine:
                 return self.dismiss_group(group_id, revision)
             if self.config().get('scan_kind') == 'library':
                 return self.remove_library_selection([{'target':m['target']['id'],'keeper':m['keeper']['id'],'proof':'manual'} for m in moves], revision)
+            self._check_moves(moves)
             self.exact_plan = None
             self.cancel.clear()
             self.status.update(running=True, phase='Moving selected copies', done=0, total=len(moves))
@@ -1786,10 +1977,10 @@ class Engine:
                         db.execute('INSERT OR IGNORE INTO separations VALUES (?,?)', digests)
                         db.execute('DELETE FROM group_links WHERE a=? AND b=?', digests)
                         key = pair_key(a,b,self.source_move)
-                        db.execute('INSERT OR IGNORE INTO ignored VALUES (?)',(key,))
-                        db.execute("UPDATE pairs SET decision='different' WHERE key=?",(key,))
+                        self._ignore(db,a,b,key)
+                        db.execute("UPDATE pairs SET decision='different' WHERE key=? AND decision IS NULL",(key,))
                 # Preserve each chosen family even when the original match graph was a star.
-                ignored = {r[0] for r in db.execute('SELECT key FROM ignored')}
+                ignored = Dismissals(db, self.source_move)
                 for family in (chosen,remaining):
                     for r in family[1:]:
                         if family[0]['sha'] != r['sha']:
@@ -1810,6 +2001,7 @@ class Engine:
             with self.db() as db:
                 if db.execute("SELECT 1 FROM replacements WHERE state NOT IN ('complete','undone','cancelled')").fetchone():
                     raise ValueError('Resume or undo the unfinished replacement first.')
+                self._check_choice(db, source, target)
             self.validate(source); self.validate(target)
             operation = uuid.uuid4().hex
             payload = {'source':source, 'target':target, 'meta':json.loads(target['library'])}

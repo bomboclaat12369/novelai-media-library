@@ -8,7 +8,7 @@ import time
 import uuid
 from pathlib import Path
 
-from engine import Engine, EXTENSIONS, QUARANTINE, canonical, delete_exact, inside, linked, restore_exact, stat_key
+from engine import Dismissals, review_roots, review_member, Engine, EXTENSIONS, QUARANTINE, canonical, delete_exact, inside, linked, restore_exact, stat_key
 from download_queue import verified_file
 import tracking
 import discard_matches
@@ -89,7 +89,7 @@ def seed(scanner,main):
     scanner.feature_source=main
     with scanner.db() as db:
         db.execute('ATTACH DATABASE ? AS prior',(str(main.database),))
-        for table in ('ignored','separations','group_links'):
+        for table in ('ignored','dismissed_members','separations','group_links'):
             db.execute('DELETE FROM '+table)
             db.execute('INSERT INTO '+table+' SELECT * FROM prior.'+table)
 
@@ -406,7 +406,40 @@ def checked_path(directory,current,engine,f,catalog=None):
     return p
 
 
-def groups(db,directory):
+def constraints(db,engine,records):
+    # A closed pair remains a boundary even if a third transfer still
+    # matches both sides. Read intake decisions again on every action.
+    blocked = {}
+    def block(a,b):
+        if a in records or b in records:
+            blocked.setdefault(a,set()).add(b)
+            blocked.setdefault(b,set()).add(a)
+    for a,b in db.execute("SELECT a,b FROM auto_pairs WHERE decision IN ('both','different')"):
+        block(a,b)
+    if engine is None:
+        return {},blocked
+    with engine.db() as review:
+        for a,b in review.execute('SELECT a,b FROM separations'):
+            block(a,b)
+        choices = Dismissals(review,engine.source_move).members
+        for path,sha in review.execute('SELECT path,sha FROM keeps'):
+            if sha in records and records[sha]['path']==path:
+                choices.setdefault(review_member(records[sha],engine.source_move),set())
+    return choices,blocked
+
+
+def retained(engine,rows,choices,blocked):
+    return {sha for sha,row in rows.items()
+            if sha in blocked or (choices and review_member(row,engine.source_move) in choices)}
+
+
+def check_survivors(db,engine,records,targets):
+    choices,blocked = constraints(db,engine,records)
+    if not targets.isdisjoint(retained(engine,records,choices,blocked)):
+        raise ValueError('An earlier review protects a selected original. Refresh and keep the protected copy.')
+
+
+def groups(db,directory,engine=None):
     """Group only pending edges. A shared file is not proof that all versions match."""
     origins={}
     for sha,name,post,day,num in db.execute("""SELECT m.digest,s.original_name,o.post_id,o.post_date,o.link_position
@@ -417,6 +450,7 @@ def groups(db,directory):
     incoming={r[0] for r in db.execute("SELECT digest FROM auto_review WHERE decision='duplicate'")}
     marked={d for d, in db.execute('SELECT digest FROM auto_keeps')}
     records={}
+    originals={}
     neighbors={}
     edges={}
     for key,raw in db.execute('SELECT id,evidence FROM auto_pairs WHERE decision IS NULL ORDER BY rowid'):
@@ -425,7 +459,7 @@ def groups(db,directory):
         edges[key]=dict(id=key,a=a['sha'],b=b['sha'],kind=pair['kind'])
         for f in (a,b):
             sha=f['sha']
-            neighbors.setdefault(sha,[]).append(key)
+            originals.setdefault(sha,f)
             if sha in records:
                 continue
             p=Path(f['path'])
@@ -438,9 +472,24 @@ def groups(db,directory):
                 path=(caption or label)+'/'+title,source=label,date=day,caption=caption or f.get('source_caption') or (label if local else p.parent.name),
                 reference=sha not in incoming,protected=sha not in incoming,keep=sha not in incoming or sha in marked,
                 pixel=f.get('pixel'),id=len(records)+1,library_info={'name':title} if f['library_id'] else None)
+    if not edges:
+        return dict(groups=[],count=0,**summary(db))
+    choices,blocked = constraints(db,engine,originals)
+    for sha in retained(engine,originals,choices,blocked):
+        records[sha]['keep'] = True
+        records[sha]['protected'] = True
+        records[sha]['retained'] = True
+    roots,_ = review_roots(originals,edges.values(),choices,blocked,engine.source_move if engine else None)
+    # Defer competing edges until the accepted side is reviewed. Retain
+    # their pending state and pair count, including across refresh and Undo.
+    for key,edge in edges.items():
+        a,b=edge['a'],edge['b']
+        if roots[a]==roots[b]:
+            neighbors.setdefault(a,[]).append(key)
+            neighbors.setdefault(b,[]).append(key)
     visited=set()
     result=[]
-    for sha in records:
+    for sha in neighbors:
         if sha in visited:
             continue
         todo=[sha]
@@ -451,7 +500,9 @@ def groups(db,directory):
             if d in visited:
                 continue
             visited.add(d)
-            files.append(records[d])
+            row=records[d]
+            row['pair']=neighbors[d][0]
+            files.append(row)
             for key in neighbors[d]:
                 edge=links[key]=edges[key]
                 todo.append(edge['b'] if d==edge['a'] else edge['a'])
@@ -567,6 +618,7 @@ def replace_reference(queue,db,current,engine,keys,records,movable,sha,target):
     extras=movable-{sha}
     if not extras and target['library_id']:
         return replace_library(queue,db,current,engine,dict(pair=key,sha=sha))
+    check_survivors(db,engine,records,set(records)-{sha})
     verify_files(queue,current,engine,records.values())
     for d in movable:
         row=db.execute("""SELECT o.filename FROM objects o JOIN object_sites s USING(digest)
@@ -626,6 +678,7 @@ def replace_library(queue,db,current,engine,body,*,pairs=None,extras=()):
     if not pairs and db.execute('SELECT 1 FROM auto_pairs WHERE decision IS NULL AND id!=? AND (a IN (?,?) OR b IN (?,?))',
                   (key,sha,target['sha'],sha,target['sha'])).fetchone():
         raise ValueError('Resolve or split the other matches for this pair before replacing the Library original.')
+    check_survivors(db,engine,{f['sha']:f for f in pair['files']},{target['sha'],*extras})
     instance=current['config'].get('library_instance')
     if instance and engine.library.request('/api/tracking/status')['instance']!=instance:
         raise ValueError('Reconnect the Media Library linked to this collection before replacing the photo.')
@@ -793,7 +846,7 @@ def apply_action(queue,db,current,engine,body):
     elif choice in ('finish','quarantine','only','move'):
         if choice!='move':
             # A stale or partial group must never authorize an expanded batch.
-            group=next((g for g in groups(db,queue.directory)['groups'] if g['id']==keys[0]),None)
+            group=next((g for g in groups(db,queue.directory,engine)['groups'] if g['id']==keys[0]),None)
             if not group or set(pairs)!={e['id'] for e in group['edges']}:
                 raise ValueError('The group changed. Refresh before continuing.')
             if choice=='quarantine':
@@ -810,7 +863,8 @@ def apply_action(queue,db,current,engine,body):
                 targets=movable-{keeper}
                 preferences={d:keeper for d in records if d!=keeper}
             else:
-                targets=movable-marks
+                choices,blocked = constraints(db,engine,records)
+                targets=movable-marks-retained(engine,records,choices,blocked)
                 keepers=set(records)-targets
                 if not keepers:
                     raise ValueError('Mark at least one photo Keep.')
@@ -835,6 +889,8 @@ def apply_action(queue,db,current,engine,body):
                 decisions[k]=('quarantined',None)
     else:
         raise ValueError('Choose how to review these copies.')
+    if targets:
+        check_survivors(db,engine,records,targets)
     verify_files(queue,current,engine,records.values())
     files={d:Path(records[d]['path']).name for d in targets}
     for d in targets:
@@ -866,7 +922,7 @@ def apply_action(queue,db,current,engine,body):
     return None
 
 
-def plan_moves(queue,db,body):
+def plan_moves(queue,db,body,engine):
     scope=body.get('scope','all')
     visual=body.get('plan')=='visual'
     scanner=Engine(queue.directory/'auto-comparison')
@@ -874,7 +930,7 @@ def plan_moves(queue,db,body):
     upgrades=[]
     with scanner.db() as cache:
         pixels=dict(cache.execute('SELECT sha,pixel FROM files WHERE pixel IS NOT NULL'))
-    for g in groups(db,queue.directory)['groups']:
+    for g in groups(db,queue.directory,engine)['groups']:
         records={f['sha']:dict(f) for f in g['files']}
         links={}
         for edge in g['edges']:
@@ -915,7 +971,7 @@ def review(queue,current,engine,body):
             resolved=resolve_library_copies(db,current,engine,body)
         focus=None
         if body.get('plan'):
-            return plan_moves(queue,db,body)
+            return plan_moves(queue,db,body,engine)
         if body.get('view')=='history':
             return [dict(created=t,state=state,label=label,files=list(json.loads(raw)['files'].values()))
                     for t,state,label,raw in db.execute('SELECT created,state,label,payload FROM auto_actions ORDER BY seq DESC LIMIT 200')]
@@ -928,7 +984,7 @@ def review(queue,current,engine,body):
                 recover(db,queue.directory,engine)
                 raise
         if body.get('view')=='groups':
-            result=dict(groups(db,queue.directory),focus=focus)
+            result=dict(groups(db,queue.directory,engine),focus=focus)
             library_files=[r for g in result['groups'] for r in g['files'] if r['library_info']]
             if library_files and current.get('config',{}).get('character_id'):
                 try:

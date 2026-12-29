@@ -223,6 +223,27 @@ class CheckpointIntegrityTests(unittest.TestCase):
         self.assertEqual(len(self.store.data['characters']),2)
         self.assertFalse(self.manager.journal.exists())
 
+    def test_older_review_restore_upgrades_before_next_operation_and_rollback(self):
+        # Open a separate empty pre-membership store and feed just its review
+        # database through the same installer used in restore and recovery.
+        other = self.engine.state_dir/'older-review'
+        with patch.object(Engine,'ensure_review_schema',return_value=None):
+            earlier = Engine(other)
+        with earlier.db() as db:
+            db.execute('INSERT INTO ignored VALUES (?)',('legacy-key',))
+        latest = self.manager.create({})
+        self.manager.install_databases(other)
+        self.assertEqual(self.engine.groups()['groups'],[])
+        self.assertEqual(self.engine.preview_exact('folder')['count'],0)
+        with self.engine.db() as db:
+            self.assertEqual(db.execute('SELECT key FROM ignored').fetchone()[0],'legacy-key')
+            self.assertEqual(db.execute('SELECT count(*) FROM dismissed_members').fetchone()[0],0)
+            self.assertEqual(db.execute("SELECT count(*) FROM sqlite_master WHERE type='trigger' AND tbl_name='dismissed_members'").fetchone()[0],3)
+        self.manager.install_databases(self.manager.root/latest['id'])
+        with self.engine.db() as db:
+            self.assertIsNone(db.execute('SELECT 1 FROM ignored WHERE key=?',('legacy-key',)).fetchone())
+            self.assertEqual(db.execute('SELECT count(*) FROM dismissed_members').fetchone()[0],0)
+
     def test_legacy_and_current_full_snapshots_allow_only_exact_rehashed_sources(self):
         path=self.source()
         stamp=path.stat()

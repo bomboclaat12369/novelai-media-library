@@ -261,6 +261,8 @@ class Checkpoints:
                 history=log.rows(dst)
                 identities=dst.execute('SELECT kind,alias,identity FROM tracking_identities').fetchall()
                 dst.commit();src.backup(dst)
+                if name=='review.sqlite3':
+                    self.engine.ensure_review_schema(dst)
                 # Older checkpoints predate the individual import queue. Restore
                 # an empty queue, then attach its normal durable journal triggers.
                 if name=='organizer.sqlite3':

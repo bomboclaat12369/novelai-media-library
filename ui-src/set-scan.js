@@ -9,6 +9,8 @@
     .naiScanSource h3{overflow-wrap:anywhere}.naiScanSuggestions{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;align-items:start}
     .naiScanSuggestions .naiMatchCard{height:auto}.naiScanTools{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:12px 0}
     .naiScanTools select{width:auto;max-width:100%}.naiScanError{color:#ffd5aa;white-space:pre-wrap;margin:8px 0}
+    .naiScanReview :is(img,button):focus-visible{outline:2px solid #ffd781;outline-offset:2px;scroll-margin-block:12px}
+    .naiScanSuggestion:focus-within{border-color:#ffd781}
     @media(max-width:800px){.naiScanReview{grid-template-columns:1fr}.naiScanSource img{height:220px}.naiScanSuggestions{grid-template-columns:repeat(auto-fit,minmax(180px,1fr))}}
   `;root.append(style);
   root.naiScanForSets=async (owner,targetSetId=null)=>{
@@ -41,11 +43,53 @@
     }
     mode.onchange=async()=>{if(running||saving||!ready)return;saving=true;mode.disabled=start.disabled=true;error.textContent='';try{const pref=await root.naiMatchingPreferences(owner,mode.value);selectSession(pref.mode);}catch(e){mode.value=savedMode;error.textContent=e.message;return;}finally{saving=false;mode.disabled=start.disabled=false;}if(!closed)await resume();};
     const finish=()=>{if(saving)return;closed=true;wrap.remove();document.removeEventListener('keydown',escape,true);if(previousFocus?.isConnected)previousFocus.focus({preventScroll:true});};
-    const escape=e=>{if(e.key==='Escape'){e.preventDefault();e.stopImmediatePropagation();const zoom=dialog.querySelector('.naiMatchZoom');if(zoom)zoom.remove();else finish();}};
+    const escape=e=>{if(e.key==='Escape'){e.preventDefault();e.stopImmediatePropagation();if(e.repeat)return;const zoom=dialog.querySelector('.naiMatchZoom');if(zoom)zoom.remove();else finish();}};
     document.addEventListener('keydown',escape,true);close.onclick=finish;wrap.onclick=e=>{if(e.target===wrap)finish();};
+    dialog.tabIndex=-1;
+    let lastClick;
+    dialog.addEventListener('keydown',e=>{
+      if(e.altKey||e.ctrlKey||e.metaKey||e.isComposing)return;
+      const zoom=dialog.querySelector('.naiMatchZoom'),activate=e.key==='Enter'||e.key===' ';
+      if(zoom){
+        e.preventDefault();e.stopPropagation();
+        if(!e.repeat&&(activate||e.key==='z'))zoom.remove();
+        return;
+      }
+      if(e.key==='Tab'){
+        const buttons=dialog.querySelectorAll('button:enabled:not([hidden]),select:enabled:not([hidden]),img[tabindex]');
+        const first=buttons[0],last=buttons[buttons.length-1];
+        if(saving||e.target===(e.shiftKey?first:last)){
+          e.preventDefault();
+          if(!saving)(e.shiftKey?last:first)?.focus();
+        }
+        return;
+      }
+      if(e.target.matches('select,input,textarea'))return;
+      if(activate&&e.repeat){e.preventDefault();e.stopPropagation();return;}
+      if(e.shiftKey||!views||saving||running||!review.dataset.mediaId)return;
+      const number=/^[1-5]$/.test(e.key)?Number(e.key):0;
+      const direction=e.key==='ArrowRight'?next:e.key==='ArrowLeft'?prev:null;
+      const photo=e.target.closest('.naiScanSuggestion')?.querySelector('img')||review.querySelector('img');
+      if(!number&&!direction&&e.key!=='z'&&!(activate&&e.target.matches('img')))return;
+      e.preventDefault();e.stopPropagation();
+      if(e.repeat)return;
+      if(number){
+        if(number>views[filter.value][index].results.length)return;
+        if(number>3&&!expanded){expanded=true;paint();}
+        review.querySelectorAll('.naiScanAssign')[number-1]?.focus();
+      }else if(direction)direction.click();
+      else (e.target.matches('img')?e.target:photo)?.click();
+    },true);
     function image(mid,alt,container){
       const img=make('img');img.alt=alt;container.append(img);root.naiLoadThumbnail(mid,img);
-      img.onclick=()=>{if(!img.currentSrc)return;const zoom=make('div','naiMatchZoom'),large=make('img');large.src=img.src;large.alt=alt;zoom.append(large);dialog.append(zoom);zoom.onclick=()=>zoom.remove();root.naiOutfitOriginal(mid).then(blob=>{if(zoom.isConnected){const url=URL.createObjectURL(blob);large.onload=large.onerror=()=>URL.revokeObjectURL(url);large.src=url;}}).catch(()=>{});};return img;
+      img.tabIndex=0;img.setAttribute('role','button');img.setAttribute('aria-label','Enlarge '+alt);
+      img.onclick=()=>{
+        if(saving||running||!img.currentSrc||dialog.querySelector('.naiMatchZoom'))return;
+        const zoom=make('div','naiMatchZoom'),large=make('img');
+        large.src=img.src;large.alt=alt;zoom.append(large);dialog.append(zoom);zoom.onclick=()=>zoom.remove();
+        root.naiOutfitOriginal(mid).then(blob=>{if(zoom.isConnected){const url=URL.createObjectURL(blob);large.onload=large.onerror=()=>URL.revokeObjectURL(url);large.src=url;}}).catch(()=>{});
+      };
+      return img;
     }
     // Rebuild once per server snapshot or successful assignment, never per click.
     function rebuild(restore){
@@ -75,6 +119,7 @@
     filter.after(destination);
     function pending(message){
       saving=true;error.textContent='';
+      dialog.focus({preventScroll:true});
       const controls=[...dialog.querySelectorAll('button,select')].filter(el=>!el.disabled);
       controls.forEach(el=>el.disabled=true);
       const previous=status.textContent,since=Date.now();
@@ -100,6 +145,7 @@
       return true;
     }
     function paint(){
+      if(error.querySelector('.naiScanRetry'))error.replaceChildren();
       undo.hidden=!job.last_addition;
       undo.title=job.last_addition?'Undo the last addition · '+job.last_addition.filename:'';
       review.replaceChildren();delete review.dataset.mediaId;
@@ -107,7 +153,24 @@
       session.cursor={filter:filter.value,index,mediaId:row?.media_id,nextId:list[index+1]?.media_id,expanded};
       filter.hidden=false;prev.hidden=next.hidden=!list.length;prev.disabled=index===0;next.disabled=index>=list.length-1;
       position.textContent=row?`${index+1} / ${list.length} · ${job.assigned_ids.length} grouped or held`:'';
-      if(!row){review.style.display='block';review.append(make('p','','No images in this view. Choose All remaining images to inspect weaker or ambiguous suggestions.'));return;}
+      if(row){
+        const keys=row.results.length>1?'1–'+row.results.length:'1';
+        position.append('   |   ← → Browse · Z Enlarge'+(row.results.length?' · '+keys+' Highlight Set · Enter Confirm':''));
+      }
+      if(!row){
+        review.style.display='block';
+        const remaining=views.all.length;
+        if(remaining){
+          const show=make('button','','Show all remaining photos ('+remaining+')');
+          show.onclick=()=>{filter.value='all';filter.onchange();};
+          review.append(make('p','',filter.value==='stronger'?'No stronger leads remaining.':'No other possibilities remaining.'),show);
+        }else{
+          const incomplete=job.issues?.length||job.unsearchable_sets;
+          review.append(make('p','',incomplete?'No more photos in these results.':'Scan complete. All photos in this scan are grouped or held.'));
+        }
+        review.tabIndex=-1;review.focus({preventScroll:true});return;
+      }
+      review.removeAttribute('tabindex');
       review.style.display='';review.dataset.mediaId=row.media_id;
       const source=make('div','naiScanSource'),suggestions=make('div','naiScanSuggestions');review.append(source,suggestions);source.append(make('h3','',row.name));image(row.media_id,row.name,source);source.append(make('p','naiMatchNote',row.placement),make('p','naiMatchNote',row.stronger?(job.matching_mode==='photoshoot'?'Stronger lead — compare the setting and shoot details.':'Stronger lead — compare the outfit details.'):'No strong lead — these are only the closest possibilities.'));
       for(const result of row.results.slice(0,expanded?5:3)){
@@ -115,8 +178,38 @@
         for(const mid of result.matches)image(mid,'Example from '+result.name,previews);
         const held=destination.value==='under_review';
         const accept=make('button','naiScanAssign',(held?'Hold addition to ':'Add to ')+result.name);card.append(accept);
-        accept.onclick=async()=>{
-          if(saving||running)return;
+        const number=suggestions.childElementCount;
+        accept.setAttribute('aria-keyshortcuts',String(number));
+        card.querySelector('h3').prepend(number+' · ');
+        accept.onclick=async e=>{
+          if(saving||running||!accept.isConnected||dialog.querySelector('.naiMatchZoom'))return;
+          // The next row can replace this button between clicks of one double-click.
+          const subject=source.querySelector('img');
+          const loaded=img=>img.complete&&img.naturalWidth>0;
+          const examples=[...previews.querySelectorAll('img')];
+          if(!loaded(subject)||!examples.some(loaded)){
+            error.textContent='Wait for the photo and a Set example to load, then confirm again. You can also skip this photo. ';
+            const retry=make('button','naiScanRetry','Retry previews');
+            error.append(retry);
+            retry.onclick=()=>{
+              if(saving||running||!accept.isConnected)return;
+              for(const img of [subject,...examples]){
+                if(loaded(img)||!img.dataset.mid)continue;
+                if(img.src&&img.complete)root.naiInvalidateThumbnail?.(img.dataset.mid);
+                root.naiLoadThumbnail(img.dataset.mid,img);
+              }
+              subject.focus({preventScroll:true});
+              error.replaceChildren();
+            };
+            return;
+          }
+          if(e.detail){
+            if(e.detail>1||(lastClick&&lastClick.id!==row.media_id&&e.timeStamp-lastClick.at<400&&
+               Math.hypot(e.clientX-lastClick.x,e.clientY-lastClick.y)<8)){
+              subject.focus({preventScroll:true});return;
+            }
+            lastClick={id:row.media_id,at:e.timeStamp,x:e.clientX,y:e.clientY};
+          }
           const done=pending(held?'Holding addition…':'Adding photo…');
           let reconcile=false;
           try{
@@ -141,6 +234,7 @@
       }
       if(!row.results.length)suggestions.append(make('p','','No searchable Set examples are available.'));
       if(!expanded&&row.results.length>3){const more=make('button','','Show all five suggestions');more.onclick=()=>{expanded=true;paint();};source.append(more);}
+      if(!root.activeElement?.matches('select'))source.querySelector('img').focus();
     }
     destination.onchange=()=>{session.destination=destination.value;if(views)paint();};
     undo.onclick=async()=>{
@@ -199,9 +293,13 @@
           if(!job.running){
             if(job.error)throw Error(job.error);
             status.textContent+=' · '+(job.elapsed_seconds||0).toFixed(1)+'s';
-            if(job.issues?.length||job.unsearchable_sets){error.textContent='Some images could not be checked. These results are incomplete.';status.textContent+='\nIncomplete coverage: '+(job.issues?.length||0)+' image issues; '+(job.unsearchable_sets||0)+' Sets without searchable images.';}
+            // The companion counts every untested Set as unsearchable on this early exit.
+            const empty=!job.scan_results?.length&&job.phase==='No ungrouped images to scan';
+            const incomplete=job.issues?.length||(!empty&&job.unsearchable_sets);
+            if(incomplete){error.textContent='Some images could not be checked. These results are incomplete.';status.textContent+='\nIncomplete coverage: '+(job.issues?.length||0)+' image issues; '+(job.unsearchable_sets||0)+' Sets without searchable images.';}
             position.textContent='';
             if(!job.cancelled&&job.scan_results?.length)rebuild(true);
+            else if(!job.cancelled&&!incomplete)position.textContent=empty?'Scan complete.':'No suggestions available.';
             break;
           }
           await new Promise(resolve=>setTimeout(resolve,800));if(!closed)job=await poll();
@@ -229,6 +327,6 @@
       else{start.textContent='Start scan';status.textContent=mode.value==='photoshoot'?'Ready. First use downloads a 331 MB scene model and builds the scene cache. All remaining images are shown by default; each assignment needs your approval.':'Ready. The scan changes nothing until you click Add to a Set.';}
     }
     try{const pref=await root.naiMatchingPreferences(owner);if(closed)return;selectSession(pref.mode);ready=true;mode.disabled=start.disabled=false;await resume();}catch(e){status.textContent='';error.textContent=e.message;}finally{if(!running)progress.hidden=true;}
-    if(!closed)start.focus({preventScroll:true});
+    if(!closed&&!views)start.focus({preventScroll:true});
   };
 })();
