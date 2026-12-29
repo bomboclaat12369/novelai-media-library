@@ -1,6 +1,6 @@
 // Review sampled timestamps without changing the saved reference or membership.
-async function openVideoQueue(){
- await saveDraft();
+async function openVideoQueue(review=null){
+ if(!review)await saveDraft();
  const context={job:data.job,scope:data.scope};
  const dialog=el('dialog',undefined,'video-match');
  dialog.setAttribute('aria-label','Video set matching');
@@ -58,7 +58,7 @@ async function openVideoQueue(){
  transfers.append(include,caption);
  const wider=()=>libraryOnly()&&include.checked;
  const inScope=i=>!libraryOnly()||i.library;
- let items=[],chosen=null,choice=null,frame=null,scan=null,timer,working=false,epoch=0;
+ let items=[],queueRevision,chosen=null,choice=null,frame=null,scan=null,timer,working=false,epoch=0;
  const fmt=t=>Math.floor(t/60)+':'+(t%60).toFixed(2).padStart(5,'0');
  const visible=()=>items.filter(i=>inScope(i)&&(all.checked||!i.assigned)&&(!only.checked||found.get(i.id)?.choices.length));
  const itemBody=()=>({...context,id:chosen.id});
@@ -369,7 +369,7 @@ async function openVideoQueue(){
   controls();
  }
  async function loadList(preferred){
-  const result=await api('videos');items=result.videos;
+  const result=await api('videos');items=result.videos;queueRevision=result.revision;
   if(result.notice)say(result.notice,true);
   select(visible().find(i=>i.id===preferred)||visible()[0]);
  }
@@ -449,7 +449,14 @@ async function openVideoQueue(){
  compare.title='Pause or step to any moment and compare it with the Set photos. This does not save a reference.';
  const use=button('Save as reference frame',()=>perform(async()=>{
   video.pause();
-  const r=await api('video-frame',{...itemBody(),seconds:reviewTime(),step_key:stepPreview?.key});
+  const body={...itemBody(),revision:queueRevision,seconds:reviewTime(),step_key:stepPreview?.key};
+  if(review)Object.assign(body,{review_id:review.id,revision:review.revision});
+  const r=await api('video-frame',body);
+  if(review){
+   dialog.close();
+   await review.saved();
+   return;
+  }
   dialog.close();await refresh(true);referenceImage=data.reference_image;
   if(referenceImage)images.set(referenceImage.id,referenceImage);
   const src=referenceImage?.sources.find(id=>data.posts.some(p=>p.id===id));
@@ -471,18 +478,29 @@ async function openVideoQueue(){
  middle.append(name,source,screen,details,times,manual);
  layout.append(left,middle,right);
  actions.append(notice,undo,next,hold,approve);say('Approving adds the video to a Workbench draft. Your original video stays intact.');
+ if(review){
+  dialog.setAttribute('aria-label','Review video reference');
+  bar.replaceChildren(el('h2','Review video reference','vm-fill'),close);
+  message.textContent=review.message;
+  compare.remove();
+  details.replaceChildren(marker,play);
+  layout.replaceChildren(middle);layout.style.gridTemplateColumns='minmax(0,1fr)';
+  actions.replaceChildren(notice);
+  say('Pause on the intended frame. Saving updates this Workbench reference and opens a new preview.');
+ }
  dialog.append(style,bar,stats,layout,actions);document.body.append(dialog);
  dialog.addEventListener('cancel',e=>{if(working)e.preventDefault()});
- window.addEventListener('pagehide',savePosition);
+ if(!review)window.addEventListener('pagehide',savePosition);
  dialog.addEventListener('close',()=>{
   window.removeEventListener('pagehide',savePosition);
-  savePosition();
+  if(!review)savePosition();
   if(watchId!=null)video.cancelVideoFrameCallback(watchId);
   clearStep();epoch++;clearTimeout(timer);video.pause();video.removeAttribute('src');video.load();dialog.remove();
   if(scan?.running){data.progress=scan;progress(scan);schedulePoll()}
  },{once:true});
  dialog.showModal();
  await perform(async()=>{
+  if(review){select(review.clip);return}
   await loadList();
   const last=await api('video-results',context);
   if(last.token&&!last.library_only){scope.value='both';select(visible()[0])}

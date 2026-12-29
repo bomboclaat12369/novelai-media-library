@@ -176,6 +176,41 @@ async function showTransfer(plan){
  ];
  transferDialog.replaceChildren(el('h2','Import to library'),el('p',summary.join(' · ')+'.'),transferScope());
  const list=el('div');list.style.cssText='max-height:40vh;overflow:auto';
+ // A filename is not a clip identity. Only link a reference to a member of
+ // the exact Set in this preview. Other Companion versions keep plain text.
+ const flags=Array.isArray(plan.frame_issues)?plan.frame_issues.filter(f=>f&&typeof f.message==='string'&&
+  (f.can_skip?(plan.review_warnings||[]):plan.issues).includes(f.message)):[];
+ const described=new Set(flags.map(f=>f.message));
+ const previewScope=data.scope,revision=data.state.revision;
+ if(flags.length){
+  const cards=el('div');
+  cards.style.cssText='max-height:24vh;overflow:auto;overflow-wrap:anywhere';
+  const title=el('strong',flags.length===1?'Check a video reference':'Check '+flags.length+' video references');
+  const repeat=button('Preview again',()=>task(()=>previewTransfer({keepScope:true})));
+  const heading=el('div',undefined,'row');heading.append(title,repeat);
+  transferDialog.append(heading,cards);
+  for(const f of flags){
+   const row=el('div',undefined,'row'),label=el('p',f.message,f.can_skip?'muted':'error');
+   label.style.cssText='flex:1;min-width:150px;margin:6px 0';
+   row.append(label);cards.append(row);
+   const draft=data.sets.find(g=>g.id===f.set_id&&g.members.includes(f.id));
+   if(!draft||!plan.sets.some(g=>g.id===draft.id)||!/^video:[a-f0-9]{64}$/.test(f.id))continue;
+   const review=button('Review video',()=>task(async()=>{
+    if(!review.isConnected||!transferDialog.open||data.scope!==previewScope||data.state.revision!==revision)return;
+    const queue=await api('videos');
+    const clip=queue.videos.find(v=>v.reference_id===f.id);
+    if(!transferDialog.open||!review.isConnected)return;
+    if(!clip){label.textContent=f.message+' Video unavailable. Check the source and preview again.';return}
+    await openVideoQueue({clip,id:f.id,message:f.message,revision,saved:async()=>{
+     await refresh(true);
+     if(transferDialog.open&&review.isConnected)await task(()=>previewTransfer({keepScope:true}));
+    }});
+   }));
+   review.setAttribute('aria-label','Review video · '+f.message);
+   row.append(review);
+  }
+  transferDialog.scrollTop=0;
+ }
  const queuedOld=new Set(individuals.filter(i=>i.options.reference_old).map(i=>i.id));
  const availableOld=new Set(plan.sets.flatMap(g=>g.reference_photos||[]));
  if(availableOld.size||queuedOld.size)list.append(el('p','Excluded photos stay in the Library. This flag applies only to character references. Unchecked photos keep any existing flags.','muted'));
@@ -194,8 +229,8 @@ async function showTransfer(plan){
  if(pending)list.append(el('p',pending+' already in Rapid Review. Their saved review choices will be kept.','muted'));
  if(individuals.some(i=>i.status==='existing'&&['review','purgatory'].includes(i.options.destination)))list.append(el('p','Images already in the library keep their placement; Review/Purgatory stages new images only.','muted'));
  for(const c of plan.conflicts)list.append(el('p',c.name+': move from '+c.from.join(', ')+' to '+c.to,'muted'));
- for(const warning of plan.review_warnings||[])list.append(el('p',warning,'muted'));
- for(const issue of plan.issues)list.append(el('p',issue,'error'));
+ for(const warning of plan.review_warnings||[])if(!described.has(warning))list.append(el('p',warning,'muted'));
+ for(const issue of plan.issues)if(!described.has(issue))list.prepend(el('p',issue,'error'));
  const description=transferReconcileOnly?'Updates review status for the listed Library Sets. New Sets and individual imports are excluded.':
   'Copies originals without resizing. Exact existing images are reused. Ratings, framing and existing metadata stay attached. Changes are applied together after the final check.';
  transferDialog.append(list,el('p',description,'muted'));
@@ -308,6 +343,14 @@ async function openCheckpoints(){
  const status=el('p'),list=el('div'),include=el('input'),label=el('label');include.type='checkbox';label.append(include,document.createTextNode(' Include original media and source files (can be large)'));
  status.setAttribute('role','status');
  const exclusions=result=>result.source_exclusions>0?' Earlier source paths unavailable when saved: '+result.source_exclusions+'.':'';
+ function warnMissing(parent,record){
+  const count=record.missing_file_count;
+  if(!Number.isSafeInteger(count)||count<=0)return;
+  const message=count===1?'1 Library file was missing at capture.':count+' Library files were missing at capture.';
+  const warning=el('strong',message+' Choose Preview restore before relying on this checkpoint.','error');
+  warning.style.display='block';
+  parent.append(warning);
+ }
  async function checkpoint(path,body,message){
   status.textContent=message;
   try{const result=await api(path,body);status.textContent='';return result}
@@ -317,7 +360,8 @@ async function openCheckpoints(){
   create.disabled=true;
   try{
    const result=await checkpoint('checkpoint-create',{include_media:include.checked},'Saving Library, Battles, organizer and duplicate history…');
-   status.textContent='Saved checkpoint '+result.id+'.'+exclusions(result);await reload();
+   status.textContent='Saved checkpoint '+result.id+'.'+exclusions(result);
+   warnMissing(status,result);await reload();
   }finally{create.disabled=false}
  }),'primary');
  async function reload(){const data=await api('checkpoints');list.replaceChildren();for(const item of data.checkpoints){const row=el('div');row.className='row';row.append(el('span',item.at+' · '+item.label),button('Preview restore',()=>task(async()=>{
@@ -340,7 +384,7 @@ async function openCheckpoints(){
   }),'primary');
   confirm.disabled=needsUpdate||!!(missing.length||changed.length);
   list.append(confirm,button('Back',()=>task(reload)));
- })));list.append(row)}}
+ })));warnMissing(row.firstElementChild,item);list.append(row)}}
  dialog.append(el('h2','Complete project checkpoints'),el('p','Includes library metadata, cards, battle history, and Workbench databases. Original media is optional.'),label,create,status,list,button('Close',()=>dialog.close()));
  dialog.addEventListener('close',()=>dialog.remove(),{once:true});document.body.append(dialog);dialog.showModal();await reload();
 }

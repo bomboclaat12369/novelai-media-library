@@ -161,6 +161,119 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(result['sets'], 1)
         self.assertEqual(self.store.character(owner)['collection'], earned)
 
+    def test_video_reference_conflict_before_copy_and_optional_skip(self):
+        owner=self.character['id']
+        row,_=self.store.import_bytes(b'fixture-video','clip.mp4',owner,[],{},'video/mp4')
+        request=self.draft()
+        draft=request['draft']
+        draft['sets'][0]['members'].append('v')
+        record=dict(id='v',path=r'C:\private\clip.mp4',sha=row['sha256'],media_type='video',frame_seconds=.2)
+        draft['source_catalog']['v']=record
+
+        # No bare timestamps. A known mismatch must not stage another file.
+        plan=self.store.organizer_preview(request)
+        self.assertTrue(plan['issues'])
+        self.assertIn('Workbench',plan['issues'][0])
+        record['analysis_sha']=hashlib.sha256(b'expected').hexdigest()
+        prior=self.store.organizer_preview(request)
+        self.assertEqual(prior['issues'],[])
+        with patch.dict(self.store.video_workflow.__globals__,video_frame_data=lambda *a,**kw:dict(seconds=.5,image=b'other')):
+            current=self.store.video_workflow(row['id'],'frame',{'seconds':.5})['video_match_frame']
+        with patch.object(self.store,'_hash_file',side_effect=AssertionError('read original')), \
+             patch.object(self.store,'create_checkpoint',side_effect=AssertionError('created checkpoint')):
+            plan=self.store.organizer_preview(request)
+            problem,=plan['frame_issues']
+            self.assertEqual((problem['id'],problem['set_id'],problem['can_skip']),('v','draft',False))
+            self.assertEqual(plan['issues'],[problem['message']])
+            self.assertIn('clip.mp4',problem['message'])
+            self.assertIn('0.500000',problem['message'])
+            self.assertIn('0.200000',problem['message'])
+            self.assertNotIn('private',problem['message'])
+            with self.assertRaisesRegex(ValueError,'clip.mp4'):
+                self.store.organizer_import({'token':plan['token'],'id':'new'})
+            self.assertEqual(len(self.store.data['media']),1)
+            self.assertFalse(self.store.data['sets'])
+
+        # A new selection after a valid preview must still stop Apply.
+        self.store.organizer_import({'token':prior['token'],'id':'new'})
+        with patch.object(self.store,'create_checkpoint',side_effect=AssertionError('created checkpoint')):
+            with self.assertRaisesRegex(ValueError,'clip.mp4'):
+                self.store.organizer_apply({'token':prior['token']})
+        self.assertFalse(self.store.data['sets'])
+        original=self.store.create_set(owner,'First set',[row['id']])
+        plan=self.store.organizer_preview(request)
+        self.assertTrue(plan['frame_issues'][0]['can_skip'])
+        self.assertEqual(plan['issues'],[])
+        self.assertIn(plan['frame_issues'][0]['message'],plan['review_warnings'])
+        with self.assertRaisesRegex(ValueError,'clip.mp4'):
+            self.store.organizer_apply({'token':plan['token'],'conflicts':'move'})
+        receipt=self.store.organizer_apply({'token':plan['token'],'conflicts':'skip'})
+        self.assertEqual(receipt['skipped'],['v'])
+        self.assertEqual(len(self.store.set_item(receipt['mapping']['draft'])['media_ids']),1)
+        self.assertEqual(self.store.set_item(original['id'])['media_ids'],[row['id']])
+        self.assertEqual(self.store.media_item(row['id'])['video_match_frame'],current)
+
+    def test_rebuild_exact_missing_frame_without_changing_history(self):
+        video,_=self.store.import_bytes(b'generated video','clip.mp4',self.character['id'],[],{},'video/mp4')
+        mid=video['id']
+        def action(op,**kw):
+            body={'character_id':video['character_id'],'video_sha256':video['sha256'],'action':op,**kw}
+            return self.store.video_workflow(mid,'reference',body)
+        def decode(path,seconds,*a,**kwargs):
+            return dict(seconds=seconds,image=b'fixture'+str(seconds).encode())
+        def key(ref):
+            return {k:ref[k] for k in ('sha256','seconds')}
+        with patch.dict(self.store.video_workflow.__globals__,video_frame_data=decode):
+            first,second=[self.store.video_workflow(mid,'frame',{'seconds':x})['video_match_frame'] for x in (.2,.5)]
+            file=self.store.root/second['stored_rel']
+            jpeg=file.read_bytes()
+            original=self.store.root/video['stored_rel']
+            history=copy.deepcopy(self.store.data)
+            (self.store.root/first['stored_rel']).unlink()
+            file.unlink()
+            snapshot=self.store.create_checkpoint({})
+            listing=next(e for e in self.store.checkpoint_list()['checkpoints'] if e['id']==snapshot['id'])
+            self.assertEqual(listing['missing_file_count'],2)
+            self.assertEqual(action('inspect')['missing'],dict(role='current',**key(second)))
+            self.assertFalse(file.exists())
+            request=dict(expected=key(second),choice=key(second))
+            for changes in ({'expected':None},{'choice':key(first)},{'character_id':'other'},{'video_sha256':'0'*64}):
+                with self.assertRaises(ValueError):action('rebuild',**{**request,**changes})
+            original.write_bytes(b'other')
+            with self.assertRaises(ValueError):action('rebuild',**request)
+            original.write_bytes(b'generated video')
+            with patch.dict(self.store.video_workflow.__globals__,video_frame_data=lambda *a,**k:dict(seconds=.5,image=b'changed')):
+                with self.assertRaises(ValueError):action('rebuild',**request)
+            self.assertFalse(file.exists())
+            file.write_bytes(b'another file')
+            with self.assertRaises(ValueError):action('rebuild',**request)
+            self.assertEqual(file.read_bytes(),b'another file')
+            file.unlink()
+            self.assertEqual(action('rebuild',seconds=2,**request),{'rebuilt':True})
+            self.assertEqual(file.read_bytes(),jpeg)
+            with self.assertRaises(ValueError):action('rebuild',**request)
+            self.assertEqual(action('inspect')['missing'],dict(role='previous',**key(first)))
+            action('rebuild',expected=key(second),choice=key(first))
+            result=action('inspect')
+            self.assertEqual((key(result['current']),key(result['previous'])),(key(second),key(first)))
+            self.assertNotIn('missing',result)
+            self.assertEqual(self.store.data,history)
+            self.assertEqual(self.store.checkpoint_preview({'id':snapshot['id']})['missing_media'],[])
+
+            # A missing older picture still blocks checkpoint recovery. Rebuild
+            # those exact bytes without rolling back either visible choice.
+            third=self.store.video_workflow(mid,'frame',{'seconds':.9})['video_match_frame']
+            (self.store.root/first['stored_rel']).unlink()
+            history=copy.deepcopy(self.store.data)
+            state=action('inspect')
+            self.assertEqual(state['missing'],dict(role='history',**key(first)))
+            self.assertEqual(key(state['previous']),key(second))
+            action('rebuild',expected=key(third),choice=key(first))
+            self.assertNotIn('missing',action('inspect'))
+            self.assertEqual(key(action('inspect')['previous']),key(second))
+            self.assertEqual(self.store.data,history)
+            self.assertFalse(self.store.create_checkpoint({})['manifest'].get('missing_files'))
+
     def test_transfer_skip_and_stale_preview(self):
         draft=self.draft(True);plan=self.store.organizer_preview(draft)
         self.store.organizer_import({'token':plan['token'],'id':'new'})

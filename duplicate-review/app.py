@@ -671,6 +671,8 @@ def make_server(engine, port=0, token=None):
                 elif path == '/api/organizer/approve-video':
                     result=video_matches.prepare_approval(organizer,body,runtime_helpers)
                 elif path in ('/api/organizer/video-step','/api/organizer/video-frame'):
+                    if path.endswith('/video-frame') and type(body.get('revision')) is not int:
+                        raise ValueError('Reopen videos before saving this frame.')
                     result=organizer.video_action(path.rsplit('-',1)[-1],body)
                 elif path == '/api/organizer/pause':
                     result=organizer.pause_analysis(body)

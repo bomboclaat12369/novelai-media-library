@@ -55,10 +55,13 @@
   const refs=make('section'),cards=make('div'),tools=make('div');
   const bound={character_id:media.character_id,video_sha256:media.sha256};
   const key=f=>f?{seconds:f.seconds,sha256:f.sha256}:null;
-  let saved,previous,preview;
+  const sameFrame=(a,b)=>a?.seconds===b?.seconds&&a?.sha256===b?.sha256;
+  const frameLabels={current:'Saved',previous:'Previous',history:'Undo history'};
+  let saved,previous,preview,missing;
   function reference(action,choice,seconds){
    if(!overlay.isConnected||!original.isConnected||identity(original)!==id)throw Error('The viewer changed. Reopen the editor.');
-   return request('/api/media/'+id+'/video-reference',{...bound,action,expected:key(saved),choice:key(choice),seconds,confirmed:action==='release'});
+   const expected=key(action==='rebuild'&&choice.role==='current'?choice:saved);
+   return request('/api/media/'+id+'/video-reference',{...bound,action,expected,choice:key(choice),seconds,confirmed:action==='release'});
   }
   function picturesForMatch(){
    cards.replaceChildren();
@@ -68,16 +71,41 @@
     img.alt=caption;img.src='data:image/jpeg;base64,'+f.jpeg;
     box.append(img,make('span',caption));cards.append(box);
    }
-   if(!saved)cards.prepend(make('span','No matching frame selected.'));
+   const currentMissing=missing?.role==='current';
+   if(missing){
+    const label=frameLabels[missing.role];
+    cards.append(make('span',label+' frame at '+missing.seconds.toFixed(6)+' s is missing. Rebuild checks the original video for an exact match.'));
+   }else if(!saved)cards.prepend(make('span','No matching frame selected.'));
+   rebuild.hidden=!missing;show.hidden=currentMissing;
    release.hidden=!saved;
-   jump.hidden=!saved;restore.hidden=!previous;saveFrame.hidden=!preview;match.hidden=!saved||typeof root.naiFindMatchingSets!=='function';
+   jump.hidden=!saved;restore.hidden=currentMissing||!previous;saveFrame.hidden=!preview;match.hidden=!saved||typeof root.naiFindMatchingSets!=='function';
   }
   async function inspect(){
    const state=await reference('inspect');
-   saved=state.current;previous=state.previous;preview=null;
+   const hint=state.missing;
+   if(hint&&(!Object.hasOwn(frameLabels,hint.role)||state[hint.role]!=null||
+      !Number.isFinite(hint.seconds)||hint.seconds<0||!/^[0-9a-f]{64}$/.test(hint.sha256)))throw Error('Cannot verify the missing frame. Reopen the editor.');
+   saved=state.current;previous=state.previous;preview=null;missing=hint;
    picturesForMatch();tools.hidden=false;status.textContent='';
    if(steps[0].parentElement===row)jump.after(...steps);
   }
+  const rebuild=btn('Rebuild missing frame',()=>run(async()=>{
+   const target=missing;
+   if(!target)return;
+   status.textContent='Checking the original video and rebuilding the exact frame…';
+   const result=await reference('rebuild',target);
+   if(result?.rebuilt!==true)throw Error('Rebuild could not be confirmed. Reopen the editor.');
+   const pending=preview,prior=saved,priorPrevious=previous;
+   await inspect();
+   const history=target.role==='history';
+   const confirmed=history
+    ? sameFrame(saved,prior)&&sameFrame(previous,priorPrevious)&&!sameFrame(missing,target)
+    : sameFrame(target.role==='current'?saved:previous,target);
+   if(!confirmed)throw Error('The frame changed. Check the current selection.');
+   if(pending&&sameFrame(saved,prior)){preview=pending;picturesForMatch()}
+   status.textContent=frameLabels[target.role]+' frame rebuilt at '+target.seconds.toFixed(6)+' s.'+
+    (history?' Use Preview restore to check the checkpoint.':'');
+  }));
   const jump=btn('Go to saved frame',()=>run(async()=>{
    if(!saved)return;
    await seek(saved.seconds);
@@ -135,8 +163,8 @@
   if(bound.video_sha256){
    refs.className='nwReferences';tools.hidden=true;
    match.textContent='Find Sets with saved frame';
-   for(const b of [jump,show,saveFrame,restore,release]){b.dataset.edit='1';buttons.push(b)}
-   tools.append(jump,show,saveFrame,restore,match,release);
+   for(const b of [jump,show,saveFrame,restore,release,rebuild]){b.dataset.edit='1';buttons.push(b)}
+   tools.append(rebuild,jump,show,saveFrame,restore,match,release);
    refs.append(make('strong','Matching frame'),make('span',' · Set searches and Workbench transfers. Thumb changes only the cover.'),cards,tools);
   }else refs.append(match);
   panel.append(title,note,video,refs,progress,status,endpoints,row,btn('Close',()=>close()));

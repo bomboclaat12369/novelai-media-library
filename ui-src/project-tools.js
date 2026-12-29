@@ -32,7 +32,20 @@
     }
   }
   const originals=make('input');originals.type='checkbox';const label=make('label',' Include original library media');label.prepend(originals);
-  const list=make('div');const create=button('Create library checkpoint',async()=>{create.disabled=true;try{const result=await checkpoint('create',{include_media:originals.checked},'Creating checkpoint…');status.textContent='Saved '+result.id;await refresh()}catch(e){status.textContent=e.message}finally{create.disabled=false}});
+  const list=make('div'),partial=new Map();
+  const create=button('Create library checkpoint',async()=>{
+   create.disabled=true;
+   try{
+    const result=await checkpoint('create',{include_media:originals.checked},'Creating checkpoint…');
+    const missing=result.manifest?.missing_files?.length||0;
+    if(missing){
+     const warning=missing===1?'1 file was missing':missing+' files were missing';
+     partial.set(result.id,missing);
+     status.textContent='Partial checkpoint saved ('+result.id+'). '+warning+'. Use Preview restore to see what you need.';
+    }else status.textContent='Saved '+result.id;
+    try{await refresh()}catch(e){status.textContent+=' Could not refresh the list. '+e.message}
+   }catch(e){status.textContent=e.message}finally{create.disabled=false}
+  });
   panel.append(button('Missing file finder',()=>window.naiOpenMissingFiles({host:root,request:(action,body)=>request('/api/missing-files/'+action,body)})),label,create,button('Download diagnostics',async()=>{try{const d=await request('/api/diagnostics');d.interface_version=document.documentElement.dataset.naiMediaPayloadVersion;d.browser_timings=root.naiWorkflowTimings||{};download(d,'media-library-diagnostics.json');status.textContent='Diagnostics downloaded.'}catch(e){status.textContent=e.message}}),status,busy,list);
   busy.after(elapsed);
   async function refresh(){const d=await request('/api/checkpoints');list.replaceChildren();for(const item of d.checkpoints){const row=make('p');row.append(make('span',item.at+' · '+item.label+' '),button('Preview restore',async()=>{try{
@@ -50,7 +63,11 @@
    });
    apply.disabled=!!(missing.length||changed.length);
    list.append(apply,button('Back',()=>refresh().catch(e=>status.textContent=e.message)));
-  }catch(e){status.textContent=e.message}}));list.append(row)}}
+  }catch(e){status.textContent=e.message}}));
+   const count=item.missing_file_count??partial.get(item.id);
+   if(Number.isSafeInteger(count)&&count>0)row.append(make('strong',' Saved without '+count+(count===1?' file':' files')));
+   list.append(row)
+  }}
   await refresh();
  }
  async function studio(entry,rows,owner){

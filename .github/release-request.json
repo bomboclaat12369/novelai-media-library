@@ -1,11 +1,11 @@
 {
   "schema": 1,
-  "id": "compare-and-resume-2.9.94",
+  "id": "repair-and-verify-2.9.95",
   "components": [
     "standalone",
     "runtime",
     "workbench"
   ],
   "publish": true,
-  "workbench_notes": "Video Set matching follows the selected frame through stepping, saving and transfer. Workbench waits for the active collection before editing. In Library, Loop & frame lets you check or change a saved choice. Resume Set review in the same tab and compare a competing Outfit suggestion."
+  "workbench_notes": "Preview points to the exact video when a saved frame blocks a transfer. Reopen an older video queue after edits in another window. Checkpoints flag missing Library files. In Library, use Loop & frame to rebuild a missing saved picture from its verified video."
 }

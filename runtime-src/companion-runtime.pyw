@@ -6004,6 +6004,23 @@ class LibraryStore:
                     if held_others or (others and group.get('review_mode')):
                         issues.append('A selected file already belongs to “'+(held_others or others)[0]+'”. Review its membership first.')
                     elif others:conflicts.append({'id':ident,'name':Path(catalog[ident]['path']).name,'from':others,'to':name})
+            # Check claims before a batch can copy any files. A member the
+            # operator can skip must not block the other members.
+            frame_issues=[]
+            skippable={row['id'] for row in conflicts}
+            for group in plan:
+                if group['already_applied']:continue
+                for ident in group['source_members']:
+                    record=catalog.get(ident,{})
+                    if record.get('frame_seconds') is None:continue
+                    current=known.get(record.get('sha'),{}).get('video_match_frame')
+                    try:self._organizer_frame_claim(record,current)
+                    except ValueError as error:
+                        can_skip=ident in skippable
+                        message=f"{group['name']} · {error}"
+                        if can_skip:message+=' You can also skip conflicting members.'
+                        frame_issues.append(dict(id=ident,set_id=group['id'],message=message,can_skip=can_skip))
+                        (review_warnings if can_skip else issues).append(message)
             resolved_targets=list(mapping.values())+[v['target'] for i,v in resolutions.items() if i not in mapping]
             if len(set(resolved_targets))!=len(resolved_targets):issues.append('Multiple selected images resolve to the same library image. Keep only one of them in this import.')
             token=uuid.uuid4().hex
@@ -6051,6 +6068,10 @@ class LibraryStore:
                     elif group.get('review_mode') in ('target', 'target_noop'):
                         target = self.set_item(group['destination_id'])
                         row['count'] = sum(mapping.get(i) not in target['media_ids'] for i in group['source_members'])
+            if frame_issues:
+                result['frame_issues']=frame_issues
+                result['review_warnings']=list(dict.fromkeys(review_warnings))
+                sessions[token]['frame_issue']=next((i['message'] for i in frame_issues if not i['can_skip']),None)
             return result
 
     def _organizer_review_disposition(self, sid, receipt):
@@ -6129,10 +6150,18 @@ class LibraryStore:
     def _organizer_session(self,token):
         session=getattr(self,'_organizer_sessions',{}).get(str(token))
         if not session or time.monotonic()-session['created']>24*3600:raise ValueError('Preview expired. Preview again to resume.')
-        if session['issues']:raise ValueError('Resolve the preview issues first.')
+        if session['issues']:
+            if session.get('frame_issue'):raise ValueError(session['frame_issue'])
+            raise ValueError('Resolve the preview issues first.')
         return session
 
-    def _checked_organizer_frame(self,path,record,current=None):
+    @staticmethod
+    def _organizer_clip(record):
+        name=str(record.get('path') or '').replace('\\','/').rsplit('/',1)[-1]
+        return ' '.join(name.split())[:255] or 'Video'
+
+    @classmethod
+    def _organizer_frame_claim(cls,record,current):
         # Workbench hashes the JPEG used for analysis. Seconds alone are
         # ambiguous across decoder versions, especially with MP4 offsets.
         seconds=record.get('frame_seconds')
@@ -6140,13 +6169,23 @@ class LibraryStore:
         expected=record.get('analysis_sha')
         if (record.get('media_type')!='video' or not isinstance(expected,str)
                 or not re.fullmatch('[0-9a-f]{64}',expected)):
-            raise ValueError('Verify the video reference in Workbench and preview again.')
+            raise ValueError(f'{cls._organizer_clip(record)} · In Workbench, open the assigned video, save the reference frame again and preview the transfer.')
         if isinstance(seconds,bool) or not isinstance(seconds,(int,float)) or not 0<=seconds<=7*86400:
-            raise ValueError('Check the saved video reference time in Workbench.')
+            raise ValueError(f'{cls._organizer_clip(record)} · Check the saved video reference time in Workbench.')
         if current is not None:
             if (not isinstance(current,dict) or current.get('sha256')!=expected
                     or current.get('video_sha256')!=record['sha'] or current.get('seconds')!=seconds):
-                raise ValueError('A different video reference is saved in the Library. Review it before transferring.')
+                saved=current.get('seconds') if isinstance(current,dict) else None
+                times=f'Workbench {seconds:.6f} s'
+                if type(saved) in (int,float) and 0<=saved<=7*86400:times+=f', Library {saved:.6f} s'
+                raise ValueError(f'{cls._organizer_clip(record)} · A different video reference is saved in the Library. {times}. Check Loop & frame in Library or reselect the frame in Workbench.')
+
+    def _checked_organizer_frame(self,path,record,current=None):
+        self._organizer_frame_claim(record,current)
+        seconds=record.get('frame_seconds')
+        if seconds is None:return
+        expected=record['analysis_sha']
+        if current is not None:
             name=current.get('stored_rel')
             if not isinstance(name,str) or not name.startswith('thumbnails/'):
                 raise ValueError('Check the saved Library frame before transferring.')
@@ -6159,7 +6198,7 @@ class LibraryStore:
             return
         frame=video_frame_data(path,seconds,self.root/'.video-tools',capture=True)
         if frame['seconds']!=seconds or hashlib.sha256(frame['image']).hexdigest()!=expected:
-            raise ValueError('Video reference differs from the saved frame. Review the original in Workbench and preview again.')
+            raise ValueError(f'{self._organizer_clip(record)} · Video reference differs from the saved frame. Review the original in Workbench and preview again.')
         return frame
 
     def organizer_import(self,body):
@@ -6304,6 +6343,7 @@ class LibraryStore:
             if (not media or media['character_id']!=session['owner'] or media.get('media_type')!='video'
                     or media['sha256']!=catalog[ident]['sha']):
                 raise ValueError('Video reference source changed. Preview again.')
+            self._organizer_frame_claim(catalog[ident],media.get('video_match_frame'))
             path=self._checkpoint_target(media['stored_rel'])
             try:
                 if not path.is_file():raise ValueError('The original video for a reference is missing. Recover it and preview again.')
@@ -6647,7 +6687,9 @@ class LibraryStore:
         for path in sorted(self.backup_dir.glob('checkpoint-*.zip'),reverse=True):
             try:
                 with zipfile.ZipFile(path) as z:entry=json.loads(z.read('checkpoint.json'))
-                result.append({k:entry.get(k) for k in ('id','at','label','include_media')})
+                row={k:entry.get(k) for k in ('id','at','label','include_media')}
+                if entry.get('missing_files'):row['missing_file_count']=len(entry['missing_files'])
+                result.append(row)
             except (OSError,ValueError,KeyError,zipfile.BadZipFile):continue
         return {'checkpoints':result}
 
@@ -10946,6 +10988,67 @@ class LibraryStore:
                 break
         return current,previous
 
+    def _missing_reference(self,media,ref):
+        # Only rebuild an absent, canonical file belonging to this exact clip.
+        # A different file (including a broken link) must never be replaced.
+        if (not isinstance(ref,dict) or not _hash(ref.get('sha256'))
+                or ref.get('video_sha256')!=media['sha256']
+                or type(ref.get('seconds')) not in (int,float) or not 0<=ref['seconds']<=7*86400
+                or not re.fullmatch('[0-9a-f]{32}',media['id'])):
+            return None
+        name=f"thumbnails/{media['id']}-match-{ref['sha256'][:16]}.jpg"
+        if ref.get('stored_rel')!=name:return None
+        try:
+            path=self._checkpoint_target(name)
+            if not path.exists():return path
+        except (OSError,ValueError):
+            pass
+        return None
+
+    def _first_missing_reference(self,media,current,prior):
+        # A checkpoint retains every Undo reference. Only the immediate
+        # previous choice may be selected again, even after an older file returns.
+        seen=set()
+        def missing(ref):
+            if not isinstance(ref,dict) or not _hash(ref.get('sha256')) or ref['sha256'] in seen:return False
+            seen.add(ref['sha256'])
+            return self._missing_reference(media,ref) is not None
+        if missing(current):return 'current',current
+        if missing(prior):return 'previous',prior
+        for entry in reversed(self.data.get('undo_history',[])):
+            if entry.get('kind')!='fields' or entry.get('media_id')!=media['id']:continue
+            for side in ('after','before'):
+                ref=entry[side].get('video_match_frame')
+                if missing(ref):return 'history',ref
+        return None,None
+
+    def _rebuild_reference(self,media,ref,frame,source,stamp):
+        target=self._missing_reference(media,ref)
+        if target is None:raise ValueError('The matching frame changed. Reopen the editor.')
+        if (frame['seconds']!=ref['seconds'] or len(frame['image'])>12*1024*1024
+                or hashlib.sha256(frame['image']).hexdigest()!=ref['sha256']):
+            raise ValueError('Could not reproduce the exact picture. Recover it from a checkpoint.')
+        target.parent.mkdir(exist_ok=True)
+        staged=target.with_name('.frame-'+uuid.uuid4().hex+'.tmp')
+        try:
+            with staged.open('xb') as dst:
+                dst.write(frame['image'])
+                dst.flush()
+                os.fsync(dst.fileno())
+            if self._checkpoint_target(ref['stored_rel'])!=target or self._hash_file(staged)!=ref['sha256']:
+                raise ValueError('The frame file changed. Reopen the editor.')
+            now=source.stat()
+            if (self._checkpoint_target(media['stored_rel'])!=source or not os.path.samestat(stamp,now)
+                    or (now.st_mtime_ns,now.st_size)!=(stamp.st_mtime_ns,stamp.st_size)):
+                raise ValueError('The original video changed. Reopen the editor.')
+            # The same create-only publication as checkpoint restore.
+            if os.name=='nt':os.rename(staged,target)
+            else:os.link(staged,target)
+        except OSError as error:
+            raise ValueError('Could not restore the missing frame. Reopen the editor and check free space.') from error
+        finally:staged.unlink(missing_ok=True)
+        return {'rebuilt':True}
+
     def _reference_picture(self, media, ref):
         if ref is None:return None
         if not isinstance(ref,dict):raise ValueError('Invalid matching frame.')
@@ -10975,15 +11078,25 @@ class LibraryStore:
                 if not media.get('sha256') or body.get('video_sha256')!=media['sha256'] or body.get('character_id')!=media['character_id']:
                     raise ValueError('The video changed. Reopen the editor.')
                 current,prior=self._video_references(media)
+                if op in ('inspect','rebuild'):
+                    role,missing=self._first_missing_reference(media,current,prior)
                 if op=='inspect':
-                    saved=self._reference_picture(media,current)
-                    try:previous=self._reference_picture(media,prior)
+                    saved=None if role=='current' else self._reference_picture(media,current)
+                    try:previous=None if role in ('current','previous') else self._reference_picture(media,prior)
                     except (OSError,ValueError):previous=None
-                    return dict(current=saved,previous=previous)
-                if op not in ('preview','save','restore','release') or 'expected' not in body or body['expected']!=key(current):
+                    result=dict(current=saved,previous=previous)
+                    if missing:result['missing']=dict(role=role,**key(missing))
+                    return result
+                if op not in ('preview','save','restore','release','rebuild') or 'expected' not in body or body['expected']!=key(current):
                     raise ValueError('The matching frame changed. Reopen the editor.')
                 if op=='release' and (not current or body.get('confirmed') is not True):
                     raise ValueError('Confirm release of the current matching frame.')
+                if op=='rebuild':
+                    # Capture the exact choice under the lock. The request supplies
+                    # neither the output filename nor a trusted seek position.
+                    rebuilding=copy.deepcopy(missing)
+                    if not rebuilding or key(rebuilding)!=body.get('choice'):
+                        raise ValueError('The matching frame changed. Reopen the editor.')
                 path=self._checkpoint_target(media['stored_rel'])
                 stamp=path.stat()
                 action='frame'
@@ -10998,7 +11111,13 @@ class LibraryStore:
         if action not in ('step','frame'):raise ValueError('Unknown video action.')
         if reference and op!='preview' and self._hash_file(path)!=original['sha256']:
             raise ValueError('The original video changed. No frame was saved.')
-        if op not in ('restore','release'):
+        if op=='rebuild':
+            frame=video_frame_data(path,rebuilding['seconds'],self.root/'.video-tools',capture=True)
+            # Exact repair is exceptional. Detect a replaced original even if
+            # its timestamp and size were restored while decoding.
+            if self._hash_file(path)!=original['sha256']:
+                raise ValueError('The original video changed. No frame was restored.')
+        elif op not in ('restore','release'):
             frame=video_frame_data(path,body.get('seconds',0),self.root/'.video-tools',int(body.get('direction',0)),capture=action=='frame')
         with self.lock:
             media=self.media_item(media_id)
@@ -11008,6 +11127,10 @@ class LibraryStore:
                 if (media['character_id']!=original['character_id'] or media.get('video_match_frame')!=current
                         or (stamp.st_size,stamp.st_mtime_ns,stamp.st_ino)!=(now.st_size,now.st_mtime_ns,now.st_ino)):
                     raise ValueError('The video or frame changed. Reopen the editor.')
+                if op=='rebuild':
+                    if self._first_missing_reference(media,*self._video_references(media))!=(role,rebuilding):
+                        raise ValueError('The matching frame changed. Reopen the editor.')
+                    return self._rebuild_reference(media,rebuilding,frame,path,stamp)
                 if op=='release':
                     self._reference_picture(media,current)
                     return self._change_media(media,{'video_match_frame':None},'Release video matching frame')

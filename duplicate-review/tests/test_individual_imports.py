@@ -332,6 +332,36 @@ class IndividualHTTPTests(unittest.TestCase):
         request=Request('http://127.0.0.1:'+str(self.server.server_port)+'/api/organizer/'+route,data=json.dumps(body).encode() if body is not None else None,headers={'X-Review-Token':'test-solo','Content-Type':'application/json'})
         with urlopen(request) as response:return response.read() if raw else json.load(response)
 
+    def test_video_edit_invalidates_other_window_and_pending_transfer(self):
+        org=self.server.organizer
+        job=self.request('state')['job']
+        owner=self.owner['id']
+        org.bulk.current['config']['library_instance']=self.engine.library.request('/api/tracking/status')['instance']
+        self.store.import_bytes(b'clip','one.mp4',owner,[],dict(kind='local',original_name='one.mp4'),'video/mp4')
+        queue=self.request('videos')
+        clip,=queue['videos']
+        frame=Path(org.catalog[self.ids[3]]['path']).read_bytes()
+        def capture(path,seconds,*args,**kwargs):return dict(seconds=seconds,image=frame)
+        with patch.dict(runtime_helpers(),video_frame_data=capture):
+            body=dict(job=job,id=clip['id'],seconds=1)
+            with self.assertRaises(HTTPError) as missing:self.request('video-frame',body)
+            self.addCleanup(missing.exception.close)
+            self.assertEqual(missing.exception.code,400)
+            first=self.request('video-frame',dict(body,revision=queue['revision']))
+            org.mutate('save',dict(job=job,revision=org.state()['revision'],ids=[first['id'],self.ids[3]],name='Draft'))
+            plan=org.transfer('preview',dict(job=job,character_id=owner))
+            revision=self.request('videos')['revision']
+            self.request('video-frame',dict(body,revision=revision,seconds=2))
+            with self.assertRaises(HTTPError) as stale:self.request('video-frame',dict(body,revision=revision))
+            self.addCleanup(stale.exception.close)
+            self.assertEqual(stale.exception.code,400)
+            self.assertIn('Drafts changed',json.load(stale.exception)['error'])
+            self.assertEqual(org.state()['revision'],revision+1)
+            self.assertEqual(org.catalog[first['id']]['frame_seconds'],2)
+            self.assertEqual(len(plan['imports']),1)
+            with self.assertRaisesRegex(ValueError,'Drafts changed'):
+                org.transfer('import',dict(job=job,token=plan['token'],id=plan['imports'][0]['id']))
+
     def test_video_receipts_survive_library_alias_reuse_and_reopen(self):
         import hashlib, sqlite3
         from test_download_posts import DownloadQueue, database, receive

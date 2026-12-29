@@ -151,8 +151,13 @@ class Checkpoints:
                 manifest={'schema':1,'id':ident,'at':companion['manifest']['at'],'label':companion['manifest']['label'],
                     'include_media':bool(body.get('include_media')),'library_root':str(Path(companion['path']).parents[1]),'hashes':hashes,'files':files,'frame_hashes':frame_hashes,
                     'source_exclusions':excluded}
+                # A Library checkpoint can omit a missing matching frame or
+                # manual thumbnail. Keep the count without copying the paths.
+                absent=len(companion['manifest'].get('missing_files',[]))
+                if absent:manifest['missing_file_count']=absent
                 (directory/'checkpoint.json').write_text(json.dumps(manifest),encoding='utf-8')
-                return {'id':ident,'path':str(directory),'include_media':manifest['include_media'],'source_exclusions':len(excluded)}
+                return {'id':ident,'path':str(directory),'include_media':manifest['include_media'],'source_exclusions':len(excluded),
+                        'missing_file_count':absent}
             except Exception:
                 shutil.rmtree(directory,ignore_errors=True);raise
 
@@ -182,7 +187,10 @@ class Checkpoints:
         entries=[]
         for path in sorted(self.root.glob('*/checkpoint.json'),reverse=True):
             try:
-                m=json.loads(path.read_text('utf-8'));entries.append({k:m.get(k) for k in ('id','at','label','include_media')})
+                m=json.loads(path.read_text('utf-8'))
+                row={k:m.get(k) for k in ('id','at','label','include_media')}
+                if m.get('missing_file_count'):row['missing_file_count']=m['missing_file_count']
+                entries.append(row)
             except (OSError,ValueError):continue
         return {'checkpoints':entries}
 

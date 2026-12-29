@@ -2376,7 +2376,14 @@ class Organizer:
                         'assigned':bool(record and record['id'] in assigned)})
                     if len(rows)>=10000:break
             notice=video_matches.add_library(self,rows,assigned,references)
-            return {'videos':sorted(rows,key=lambda r:(r['assigned'],natural(r['name']))),'notice':notice}
+            # A Library copy can replace the source row in this queue. Associate
+            # the draft by its verified content identity, never just a filename.
+            saved={r['sha']:r['id'] for r in references.values()}
+            for row in rows:
+                linked_media=self.library_videos.get(row['id'])
+                digest=linked_media['digest'] if linked_media else references.get(str(self.video_files[row['id']]),{}).get('sha')
+                if digest in saved:row['reference_id']=saved[digest]
+            return {'revision':self.state()['revision'],'videos':sorted(rows,key=lambda r:(r['assigned'],natural(r['name']))),'notice':notice}
 
     def _attach_video_receipts(self,record):
         # A Library copy wins the video picker even if the exact download is
@@ -2412,6 +2419,10 @@ class Organizer:
             self.bind()
             if body.get('job')!=(self.bulk.current or {}).get('id'):raise ValueError('Collection changed. Reopen videos.')
             if self.job['running']:raise ValueError('Pause analysis before changing its reference frames.')
+            if action=='frame':
+                revision=self.state()['revision']
+                if body.get('revision',revision)!=revision:
+                    raise ValueError('Drafts changed. Reopen videos or preview again before choosing a frame.')
             path=getattr(self,'video_files',{}).get(str(body.get('id')))
             if not path or not path.is_file() or linked(path):raise ValueError('Video unavailable. Refresh the video queue.')
             library=getattr(self,'library_videos',{}).get(body['id'])
@@ -2435,8 +2446,25 @@ class Organizer:
         with self.lock,self.bulk.lock:
             if self.scope!=scope or stat_key(path)!=stamp:raise ValueError('Video or collection changed. Select the frame again.')
             if library and (library['path']!=path or library['digest']!=digest):raise ValueError('Library video changed. Refresh the queue.')
-            record=self.video_record(path,stamp,digest,result,library_key=body['id'] if library else None);ident=record['id']
-            with self.db() as db:db.execute('INSERT OR REPLACE INTO video_references VALUES (?,?,?)',(scope,digest,json.dumps(record)))
-            self.bound=None;self.bind();state=self.state();state['suggestion_reference']=ident
-            with self.db() as db:self.put_state(db,state)
+            original=self.catalog.get('video:'+digest)
+            if 'review_id' in body and (not original or original['id']!=body['review_id'] or body.get('scope')!=scope):
+                raise ValueError('The video or draft changed. Preview again before choosing a frame.')
+            with self.db() as db:
+                db.execute('BEGIN IMMEDIATE')
+                state=self.state(db)
+                # A saved frame changes the transfer payload even when membership
+                # stays identical. Serialize both editors against the preview.
+                if revision!=state['revision']:
+                    raise ValueError('Drafts changed. Reopen videos or preview again before choosing a frame.')
+                record=self.video_record(path,stamp,digest,result,library_key=body['id'] if library else None)
+                if original and ('review_id' in body or library):
+                    # Playing an exact Library copy must not replace intake evidence.
+                    record=dict(original,analysis_sha=record['analysis_sha'],matching_frame_path=record['matching_frame_path'],
+                                frame_seconds=record['frame_seconds'])
+                ident=record['id']
+                db.execute('INSERT OR REPLACE INTO video_references VALUES (?,?,?)',(scope,digest,json.dumps(record)))
+                state['suggestion_reference']=ident
+                state['revision']+=1
+                self.put_state(db,state)
+            self.bound=None;self.bind()
             return {'id':ident,'seconds':result['seconds'],'state':self.summary()}

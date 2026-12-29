@@ -16,6 +16,25 @@ class CheckpointIntegrityTests(unittest.TestCase):
     tearDown=recovery.CoordinatedCheckpointTests.tearDown
     request=recovery.CoordinatedCheckpointTests.request
 
+    def test_partial_library_checkpoint_reports_absent_files(self):
+        store=self.store
+        video,_=store.import_bytes(b'fixture clip','clip.mp4',store.data['characters'][0]['id'],[],{},'video/mp4')
+        decode=lambda *a,**kw:dict(seconds=.5,image=b'fixture frame')
+        with patch.dict(store.video_workflow.__globals__,video_frame_data=decode):
+            ref=store.video_workflow(video['id'],'frame',{'seconds':.5})['video_match_frame']
+        file=store.root/ref['stored_rel']
+        saved=self.manager.create({})
+        self.assertEqual(saved['missing_file_count'],0)
+        file.unlink()
+        partial=self.manager.create({})
+        self.assertEqual(partial['missing_file_count'],1)
+        rows={v['id']:v for v in self.manager.list()['checkpoints']}
+        self.assertNotIn('missing_file_count',rows[saved['id']])
+        self.assertEqual(rows[partial['id']]['missing_file_count'],1)
+        self.assertIn(ref['stored_rel'],self.manager.preview(partial)['companion']['missing_media'])
+        file.write_bytes(b'fixture frame')
+        self.assertEqual(self.manager.preview(partial)['companion']['missing_media'],[])
+
     def source(self,index=3):
         return Path(self.org.catalog[self.ids[index]]['path'])
 
