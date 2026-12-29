@@ -20,7 +20,21 @@ def appearance_scores(matrix, references, outfit):
     return matrix @ references.T
 
 
-PHOTO_REVIEW_RULE = 'shoot-review-outfit-details-v6'
+def single_view_adjustments(matrix, ids, reference, visual):
+    """Rerank eligible neighbors without changing retrieval or approval thresholds."""
+    if len(ids) < 12 or matrix.shape[1]!=2304 or reference not in ids:
+        return {}
+    pos = ids.index(reference)
+    relative = clothing.relative_views(matrix)
+    details = clothing.view_details(matrix)
+    scores = relative @ relative[pos] + clothing.detail_support(details[[pos]], details)[0]
+    # Map the relative evidence into the eligible range. A weaker, post-only
+    # candidate must not jump ahead just because it missed the visual cutoff.
+    supported = .60 + .40*np.clip(scores,0,1)
+    return {i: (float(s)-visual[i])*2/3 for i,s in zip(ids,supported) if visual.get(i,0)>=.60}
+
+
+PHOTO_REVIEW_RULE = 'shoot-review-outfit-details-v7'
 FOCUSED_SCORE = .80
 FRAGMENT_SCORE = .84
 

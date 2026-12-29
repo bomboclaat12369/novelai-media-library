@@ -37,6 +37,27 @@ def detail_axes():
     return np.concatenate(axes)
 
 
+def view_details(matrix):
+    """Project the uncentered clothing channel once per gallery."""
+    clothes = matrix[:, :768]
+    return (clothes / np.maximum(np.linalg.norm(clothes, axis=1, keepdims=True), 1e-8)) @ detail_axes().T
+
+
+def detail_support(queries, gallery):
+    # Keep the distance adjustment smaller than a strong visual match.
+    # Evaluate a block of views without a frames x photos x prompts tensor.
+    squared = ((queries * queries).sum(axis=1)[:, None]
+               + (gallery * gallery).sum(axis=1) - 2 * (queries @ gallery.T))
+    return np.clip(.8 * (.115 - np.sqrt(np.maximum(0, squared))), -.075, .07)
+
+
+def relative_views(matrix):
+    """Outfit, whole scene and edges relative to this photo collection."""
+    centered = (matrix - matrix.mean(axis=0)).reshape(len(matrix), 3, 768)
+    centered /= np.maximum(np.linalg.norm(centered, axis=2, keepdims=True), 1e-8)
+    return (centered * np.sqrt(np.array([.60, .12, .28], np.float32))[:, None]).reshape(len(matrix), -1)
+
+
 # Matches the 13 color prompts after the 16 garment prompts in outfit-details-1.
 _COLORS = ('black','white','gray','red','pink','orange','yellow','green',
            'blue','teal','purple','brown','beige')

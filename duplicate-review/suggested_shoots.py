@@ -12,6 +12,7 @@ RULE = 'shoot-neighbors-v4'
 RECOVERY = 'outfit-neighbors-v2'
 POST_PARTNERS = 'remaining-post-partners-v1'
 CROSS_POST_VIEWS = 'cross-post-outfit-views-v1'
+POST_VIEWS = 'same-post-outfit-views-v1'
 SETTING_FLOOR = .4
 MAX_SHOOT = 80
 
@@ -361,6 +362,68 @@ def cross_post_views(items, valid, ids, sources, index, matrix, top, taken, dism
                    strength=round(score,6),neighbor_margin=round(lead,6))
 
 
+def post_views(items, valid, ids, sources, index, matrix, top, taken, dismissed):
+    """Last, review-only pairs with independent support from the original post."""
+    if len(ids)<12:
+        return
+    candidates = []
+    for a,i in enumerate(ids):
+        if a in taken:
+            continue
+        for b in top[a][:3]:
+            if b<=a or b in taken or a not in top[b][:3]:
+                continue
+            j = ids[b]
+            shared = sources[a] & sources[b]
+            # Two-photo posts have their own receipt requirement. Never
+            # reconstruct a pair from a shortened or mixed compilation.
+            if not shared or any(len(index.orders[p])<=2 for p in shared):
+                continue
+            mutual = top[a][0]==b and top[b][0]==a
+            posts = [p for p in shared if len(index.orders[p])<=MAX_SHOOT and
+                     (mutual or abs(index.positions[p][i]-index.positions[p][j])<=3)]
+            if not posts or not independent_photos(items,[i,j]):
+                continue
+            if (matrix[a] @ matrix[b] < .75 or
+                    not np.all(channel_agreement(matrix[a],matrix[b]) >= [.80,.60,.60])):
+                continue
+            candidates.append((a,b,min(posts,key=lambda p:(len(index.orders[p]),p))))
+    if not candidates:
+        return
+
+    views = clothing.relative_views(matrix)
+    profiles = clothing.view_details(matrix)
+    # All photos still compete, including stronger proposals already shown.
+    # Bound memory for large collections by comparing only candidate blocks.
+    queries = sorted({n for a,b,_ in candidates for n in (a,b)})
+    winners = {}
+    for start in range(0,len(queries),64):
+        block = queries[start:start+64]
+        scores = views[block] @ views.T + clothing.detail_support(profiles[block],profiles)
+        for n,row in zip(block,scores):
+            row[n] = -np.inf
+            best = int(row.argmax())
+            score = float(row[best])
+            row[best] = -np.inf
+            margin = score - float(row.max())
+            if score>=.55 and margin>=.05:
+                winners[n] = best,score,margin
+    for a,b,post in candidates:
+        if winners.get(a,(None,))[0]!=b or winners.get(b,(None,))[0]!=a:
+            continue
+        members = sorted([ids[a],ids[b]],key=index.positions[post].__getitem__)
+        key = proposal_key(items,members,None)
+        if (key in dismissed or np.linalg.norm(profiles[a]-profiles[b])>.09
+                or outfit_warning(members,valid)):
+            continue
+        yield dict(key=key,members=members,posts=dict.fromkeys(members,post),
+                   positions={k:index.positions[post][k]+1 for k in members},
+                   outfit_warning=False,check_individually=True,target=None,alternatives=[],references=[],
+                   source_links=[],reference_evidence={},rule_version=POST_VIEWS,
+                   run_reason='Same post with similar outfit details and surroundings. Check both photos.',
+                   strength=round(winners[a][1],5),neighbor_margin=round(min(winners[a][2],winners[b][2]),5))
+
+
 def recover(items, vectors, index, families, mixed, dismissed, reserved):
     """Look for remaining groups after existing shoots and pairs have first choice."""
     known = {h for i in reserved for h in families[i]}
@@ -456,6 +519,9 @@ def recover(items, vectors, index, families, mixed, dismissed, reserved):
                            run_reason='Closest remaining match in the same post. Check for a larger Set.',
                            strength=round(-score,5),neighbor_margin=round(lead,6)))
     result.extend(cross_post_views(items,valid,ids,sources,index,matrix,top,taken,dismissed))
+    used = {i for group in result for i in group['members']}
+    taken.update(n for n,i in enumerate(ids) if i in used)
+    result.extend(post_views(items,valid,ids,sources,index,matrix,top,taken,dismissed))
     return result
 
 

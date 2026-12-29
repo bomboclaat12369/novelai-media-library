@@ -10,6 +10,43 @@ from engine import sha256
 from organizer import Organizer
 
 
+class RankingTests(unittest.TestCase):
+    def test_brief_change_outranks_steady_weak_lookalikes(self):
+        # The first outfit fills most of the clip. A brief change has one
+        # perfect match and six competitors share only the first outfit.
+        ids=list('abcdefgh')
+        matrix=np.eye(8,dtype=np.float32)
+        matrix[1:7,0]=.4
+        groups=[dict(id=i,name=i,members=[i]) for i in ids]
+        frames=[(t,matrix[0]) for t in range(12)]+[(20,matrix[-1])]
+        choices=vm.rank(groups,ids,matrix,frames)
+        self.assertEqual([r['target'] for r in choices[:2]],['a','h'])
+        self.assertEqual(choices[1]['evidence'][0]['seconds'],20)
+        self.assertEqual(choices[1]['reason'],'Outfit at this moment')
+
+    def test_same_color_different_garments_and_scene_only(self):
+        from test_auto_sets import descriptor
+        # Same hue, equally close images. The second matches garment type.
+        frame=descriptor({1:.12,16:.08,100:1},200,200)
+        dress=descriptor({1:.12,16:.08,101:(2*.12**2)**.5,100:1},201,201)
+        other=descriptor({2:.12,16:.08,100:1},201,201)
+        room=descriptor(103,200,200)
+        ids=['other','dress','room']
+        groups=[dict(id=i,name=i,colors=['Green'],members=[i]) for i in ids]
+        with patch('bulk.clothing.detail_axes',return_value=np.eye(48,768,dtype=np.float32)):
+            choices=vm.rank(groups,ids,np.stack([other,dress,room]),[(4,frame)],colors=[('green',1.)])
+            self.assertEqual(choices[0]['target'],'dress')
+            self.assertFalse(next(r['visual'] for r in choices if r['target']=='room'))
+
+    def test_pose_change_can_use_a_different_photo_in_the_same_set(self):
+        matrix=np.eye(3,dtype=np.float32)
+        matrix[2,:2]=.83
+        groups=[dict(id='pair',name='pair',members=['a','b']),dict(id='other',name='other',members=['c'])]
+        result=vm.rank(groups,list('abc'),matrix,[(0,matrix[0]),(2,matrix[1])])
+        self.assertEqual(result[0]['target'],'pair')
+        self.assertEqual([e['photos'] for e in result[0]['evidence']],[['a'],['b']])
+
+
 class VideoMatches(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

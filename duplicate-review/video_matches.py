@@ -20,10 +20,11 @@ import numpy as np
 
 import tracking
 import video_outfits
+from bulk import clothing
 from engine import linked, sha256, stat_key
 
 SAMPLE_RECIPE = 'video-set-visible-v3'
-RECIPE = 'video-set-outfit-v4'
+RECIPE = 'video-set-outfit-v5'
 MIN_SCORE = .62
 MAX_SAMPLES = 24
 
@@ -106,7 +107,7 @@ def focused_scores(frames, matrix, index, focused=None):
     if index is None:
         queries, gallery = videos, matrix
     else:
-        mean, gallery = index
+        mean, gallery = index[:2]
         queries = center(videos,mean)
 
     def unit(x):
@@ -122,7 +123,25 @@ def focused_scores(frames, matrix, index, focused=None):
         if index is not None:
             crop -= mean[:768]
         detail = unit(crop) @ photos.T
-    return outfit,detail,.67*outfit+.28*detail+.05*context
+    if matrix.shape[1] != 2304:
+        return outfit,detail,.67*outfit+.28*detail+.05*context
+    # A crop can lose the distinguishing part of an outfit. Compare the
+    # same full view's garment, color and pattern against each photo too.
+    profiles = index[2] if index is not None and len(index)>2 else clothing.view_details(matrix)
+    cues = clothing.detail_support(clothing.view_details(videos), profiles)
+    outer = unit(queries[:,1536:]) @ unit(gallery[:,1536:]).T
+    # A change of camera or room is common in clips. Let consistent scenery
+    # support clothing evidence, never make a match from scenery alone.
+    scene = np.clip(.2*(np.maximum(outer,context)-.45),0,.10)
+    agreement = .8*outfit + .2*detail
+    scores = agreement + np.minimum(cues+scene, np.maximum(agreement,0))
+    return outfit,detail,scores
+
+
+def clip_score(best):
+    # The same outfit can turn or briefly leave the shot. Each timestamp
+    # may match a different photograph, always within the same Set.
+    return .5*best.max(axis=0) + .5*best.mean(axis=0)
 
 
 def rank(groups, ids, matrix, frames, index=None, post_ids=(), remaining=None, *, focused=None, colors=()):
@@ -140,7 +159,7 @@ def rank(groups, ids, matrix, frames, index=None, post_ids=(), remaining=None, *
         peak = int(best.argmax())
         same_post = [i for i in group['members'] if i in post_ids and i in lookup]
         visual = best[peak] >= (.12 if index is not None else MIN_SCORE)
-        score = .90*block.mean(axis=0).max() + .10*best[peak]
+        score = clip_score(best)
         bonus,clue = video_outfits.color_adjustment(group,colors)
         row = dict(target=group['id'], name=group['name'], score=round(float(score)+bonus,4),
                    color_clue=clue,
@@ -153,30 +172,27 @@ def rank(groups, ids, matrix, frames, index=None, post_ids=(), remaining=None, *
     # Independent lists, no common top-N cut afterwards. A brief outfit
     # change can win a frame even if it loses every whole-clip comparison.
     lead = set(range(min(12,len(rows))))
-    clothing = set(sorted(range(len(rows)),key=lambda k:-rows[k][2])[:20])
+    outfit_leads = set(sorted(range(len(rows)),key=lambda k:-rows[k][2])[:20])
     color_hits = {k for k,r in enumerate(rows) if 'match' in r[0]['color_clue']}
     color_hits = set(sorted(color_hits)[:8])
-    moments = {}
+    moments = set()
     for column in (3,4,5):
         peaks = np.stack([row[column] for row in rows])
         winners = np.argsort(-peaks,axis=0,kind='stable')[:3]
         for n in range(len(frames)):
             for k in winners[:,n]:
                 if peaks[k,n] > .035:
-                    moments.setdefault(k,[]).append(n)
+                    moments.add(k)
 
     selected = []
     for k,(row,cols,_,strength,best,closeup) in enumerate(rows):
         suggested = bool(row['source_photos'] or k in moments or k in color_hits or
-                         ((k in lead or k in clothing) and strength.max()>.035))
+                         ((k in lead or k in outfit_leads) and strength.max()>.035))
         if not suggested and remaining is None:
             continue
         block = scores[:,cols]
         peak = int(best.argmax())
         order = list(np.argsort(-best,kind='stable'))
-        if k in moments:
-            # Always show the moment that brought this Set into the list.
-            order.insert(0,max(moments[k],key=lambda n:best[n]))
         evidence = []
         for n in order:
             seconds = frames[n][0]
@@ -187,10 +203,11 @@ def rank(groups, ids, matrix, frames, index=None, post_ids=(), remaining=None, *
             if len(evidence)==4:
                 break
         row['evidence'] = evidence
+        sustained = k in lead and k in outfit_leads and len(best)>1 and best.mean()>=.7*best[peak]
         row['reason'] = ('Shared post' if row['source_photos'] else
-                         'Outfit across the clip' if k in lead and k in clothing else
+                         'Outfit across the clip' if sustained else
                          'Outfit at this moment' if k in moments else
-                         'Possible outfit' if k in clothing else 'Visual similarity')
+                         'Possible outfit' if k in outfit_leads else 'Visual similarity')
         if not suggested:
             remaining.append(row)
         else:
@@ -337,7 +354,7 @@ def photo_index(ids, known):
         return None
     matrix = np.stack([known[i] for i in ids])
     mean = matrix.mean(axis=0)
-    return matrix, (mean,center(matrix,mean)) if len(ids)>=12 else None
+    return matrix, (mean,center(matrix,mean),clothing.view_details(matrix)) if len(ids)>=12 else None
 
 
 def individual_choices(ids, data, frames, focused, post_ids, manual, details=None, colors=()):
@@ -358,9 +375,9 @@ def individual_choices(ids, data, frames, focused, post_ids, manual, details=Non
             bonus,clue = video_outfits.color_adjustment({'name':'','colors':palette},colors)
             scores[:,j] += bonus*.7
             clues[j]=clue
-    scores_overall = .6*scores.mean(axis=0)+.4*scores.max(axis=0)
+    scores_overall = clip_score(scores)
     keep = set(np.argsort(-scores_overall)[:24])
-    for signal in signals:
+    for signal in [*signals,scores]:
         keep.update(np.argsort(-signal,axis=1)[:,:2].ravel())
     keep.update(j for j,i in enumerate(ids) if i in post_ids)
     choices = []

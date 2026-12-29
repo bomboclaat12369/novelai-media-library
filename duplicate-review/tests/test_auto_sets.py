@@ -34,6 +34,20 @@ def inventory(axes, sources):
 
 
 class MatcherTests(unittest.TestCase):
+    def test_single_photo_reranks_same_room_without_expanding_retrieval(self):
+        from likely_shoots import single_view_adjustments
+        def view(i,*values):
+            return descriptor(*[{100:v,100+i:(1-v*v)**.5} for v in values])
+        matrix=np.stack([descriptor(100),view(1,.91,.65,.71),view(2,.68,.95,.86),
+                         *[descriptor(i) for i in range(103,112)]])
+        ids=list(range(len(matrix)))
+        visual=dict(enumerate((matrix @ matrix[0]).tolist()))
+        self.assertGreater(visual[2],visual[1])
+        changed=single_view_adjustments(matrix,ids,0,visual)
+        self.assertEqual(set(changed),{0,1,2})
+        self.assertGreater(visual[1]+changed[1],visual[2]+changed[2])
+        self.assertFalse(single_view_adjustments(matrix,ids,50,visual))
+
     def test_type_supports_a_color_change_only_with_repeated_evidence(self):
         from bulk import clothing
         from video_outfits import NEIGHBORS

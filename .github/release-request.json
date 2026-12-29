@@ -1,11 +1,9 @@
 {
   "schema": 1,
-  "id": "video-source-posts-2.0.177",
+  "id": "photo-video-set-matching-2.0.178",
   "components": [
-    "standalone",
-    "runtime",
     "workbench"
   ],
-  "workbench_notes": "Library can now record, correct and withdraw the original post and publication date for a selected video. Workbench includes the matching companion code. Existing download records stay separate from entries you verify yourself. Outfit queue filters now find prior blocked attempts, current results and changed sources.",
+  "workbench_notes": "Video Set matching now weighs brief outfit changes and compares each moment with multiple photos in a Set. It shows the strongest matching moment first. Single-photo suggestions use clothing details and surroundings to separate similar shoots. Suggested shoots can surface extra same-post pairs for individual review. You still choose what to save.",
   "publish": true
 }

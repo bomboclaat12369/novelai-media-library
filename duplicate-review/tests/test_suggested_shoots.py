@@ -28,6 +28,33 @@ def partial_outfit(bulk,org,ids):
 
 
 class ShootTests(unittest.TestCase):
+    def test_same_post_detail_pair_stays_manual_and_keeps_competitors(self):
+        from test_auto_sets import descriptor
+        from suggested_shoots import POST_VIEWS
+        import post_filmstrip
+        index = SourceIndex(self.items,self.posts)
+        vectors = {str(i):descriptor(100+i) for i in range(12)}
+        def view(i, *values):
+            return descriptor(*[{100:v,100+i:(1-v*v)**.5} for v in values])
+        vectors['1'] = view(1,.91,.65,.71)
+        vectors['2'] = view(2,.68,.95,.86)  # same room, weaker outfit
+        families = {i:{i} for i in vectors}
+        def find(mixed=(), dismissed=(), reserved=()):
+            rows = recover(self.items,vectors,index,families,set(mixed),set(dismissed),set(reserved))
+            return [r for r in rows if r['rule_version']==POST_VIEWS]
+        pair, = find()
+        self.assertEqual(pair['members'],['0','1'])
+        self.assertTrue(pair['check_individually'])
+        self.assertFalse(post_filmstrip.batches([pair]))
+        self.assertFalse(find(mixed=['forum:mix']))
+        self.assertFalse(find(dismissed=[pair['key']]))
+        self.assertFalse(find(reserved=['1']))
+        index.orders['forum:mix'] = ['0','1']
+        self.assertFalse(find())
+        index.orders['forum:mix'] = list(vectors)
+        vectors['3'] = view(3,.91,.65,.71)
+        self.assertFalse(find())  # competing views cannot create a clear pair
+
     def test_extra_comparisons_guard_type_and_color_but_allow_layer_changes(self):
         from unittest.mock import patch
         from suggested_shoots import compatible_profiles

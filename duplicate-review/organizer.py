@@ -15,7 +15,8 @@ import video_outfits
 import download_posts
 import library_discards
 import organizer_auto_sets
-from likely_shoots import FOCUSED_SCORE, FRAGMENT_SCORE, appearance_scores, review_score, review_similarities, source_anchors
+from likely_shoots import (FOCUSED_SCORE, FRAGMENT_SCORE, appearance_scores, review_score,
+                           review_similarities, single_view_adjustments, source_anchors)
 import organizer_finish_shoot
 import organizer_likely_sets
 import post_filmstrip
@@ -1060,6 +1061,9 @@ class Organizer:
                 anchors=source_anchors(index,self.catalog,evidence_ids)
             else:
                 visual=self.scores(evidence_ids,outfit=True) if outfit else self.scores(evidence_ids)
+            adjustments = {}
+            if not outfit and len(evidence_ids)==1:
+                adjustments = single_view_adjustments(self.matrix,self.vector_ids,evidence_ids[0],visual)
             selected=set(seeds)|set(evidence_ids);sources={s for i in evidence_ids for s in self.catalog[i]['sources'] if s in self.posts and not self.is_mixed(s,evidence)}
             with self.db() as db:
                 rejected={r[0] for r in db.execute('SELECT id FROM rejected WHERE scope=? AND context=?',(self.scope,context))}
@@ -1093,6 +1097,9 @@ class Organizer:
                         if video_outfits.clash(hue,video_outfits.photo_hue(self.catalog[ident]))
                         else (score,ident,reason) for score,ident,reason in ranked[:90]]
                 ranked[:90] = sorted(head,key=lambda r:(-r[0],r[1]))
+            if adjustments:
+                # Keep the original focused boundary, even after a hue warning.
+                ranked.sort(key=lambda r:(focus and r[0]<.82, -r[0]-adjustments.get(r[1],0.), r[1]))
             counts={}
             if group_pool is not None:
                 # Inspect a sibling's other views only if they passed this search's filters.
@@ -1126,7 +1133,10 @@ class Organizer:
                 tags=video_outfits.tagged_hues(g)
                 if len(tags)==1 and video_outfits.clash(hue,next(iter(tags))):v_adjust=-.105
                 else:v_adjust=0.
-                if overlap or shared or v>=.60:sets.append({'id':g['id'],'name':g['name'],'count':len(members),'overlap':overlap,'score':overlap*10+bool(shared)+v+v_adjust,'library':bool(g.get('library_id')),'in_purgatory':bool(g.get('in_purgatory'))})
+                if overlap or shared or v>=.60:
+                    if adjustments and v>=.60:
+                        v=max(visual[i]+adjustments[i] for i in members if i in adjustments)
+                    sets.append({'id':g['id'],'name':g['name'],'count':len(members),'overlap':overlap,'score':overlap*10+bool(shared)+v+v_adjust,'library':bool(g.get('library_id')),'in_purgatory':bool(g.get('in_purgatory'))})
             sets.sort(key=lambda g:(-g['score'],g['name']))
             posts=[{'id':s,'label':self.posts[s]['label'],'count':len(self.posts[s]['ids']),'shared':sum(s in self.catalog[i]['sources'] for i in evidence_ids),'anchor_id':next(i for i in reversed(evidence_ids) if s in self.catalog[i]['sources'])} for s in sources]
             posts.sort(key=lambda p:(-p['shared'],p['count'],p['label']))
