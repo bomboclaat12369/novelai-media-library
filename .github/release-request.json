@@ -1,11 +1,11 @@
 {
   "schema": 1,
-  "id": "set-scan-recovery-2.9.91",
+  "id": "set-comparison-and-corrections-2.9.92",
   "components": [
     "standalone",
     "runtime",
     "workbench"
   ],
   "publish": true,
-  "workbench_notes": "Video Set review remembers the clip, Set, moment and photo in this tab. Include transferred Sets checks missing photos in partially represented Sets. Includes the Companion update for Undo and held photos."
+  "workbench_notes": "Keep the selected Set and frame when opening All Sets. See when video matches are weak or tied. Includes the Companion update for faster Set scan corrections and adding photos to an existing hold."
 }

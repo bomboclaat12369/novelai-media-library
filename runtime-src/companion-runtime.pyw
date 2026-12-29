@@ -215,6 +215,7 @@ class OutfitMatcher:
                 # A global Undo, a hold or a manual assignment may have changed the remaining queue.
                 with self.store.lock:
                     data = self.store.data
+                    snapshot['scan_revision'] = self.store.revision
                     assigned = {mid for table in ('sets', 'review_sets') for group in data.get(table, [])
                                 if group.get('kind', 'set') == 'set' and group['character_id'] == snapshot['character_id']
                                 for mid in group['media_ids']}
@@ -705,6 +706,7 @@ class OutfitMatcher:
                 if example not in target.get('media_ids', []):
                     raise ValueError('The suggested Set changed. Search again before assigning.')
             self.store._check_review_members(context['owner'], [mid])
+            previous = self.store.revision
             media = self.store.media_item(mid)
             prior = self.store.review_set_item(sid) if under_review else target
             entry = dict(kind='scan_addition', scan_job=ident, media_id=mid, set_id=sid, held=under_review,
@@ -715,7 +717,8 @@ class OutfitMatcher:
                 item = self.store.hold_set_additions(sid, [mid], scan_undo=entry)
             else:
                 item = self.store.update_set(sid, add_media_ids=[mid], preserve_placement=True, scan_undo=entry)
-            return dict(copy.deepcopy(item), last_addition=self._addition(entry))
+            return dict(copy.deepcopy(item), last_addition=self._addition(entry),
+                        patch=self.store._scan_patch(previous, entry))
 
     def create_from_matches(self, body, under_review=False):
         ident = str(body.get('job_id', ''))
@@ -5263,6 +5266,12 @@ class LibraryStore:
         identity = {k: media.get(k) for k in ('id', 'character_id', 'media_type', 'sha256', 'stored_rel', 'categories', 'main_explicit')}
         return hashlib.sha256(TrackingJournal.encode([group, identity, self._scan_placement(media)]).encode()).hexdigest()
 
+    def _scan_patch(self, previous, entry):
+        # A hold advances the revision but never adds a public Set or changes placement.
+        if entry['held']:
+            return self._library_patch(previous, [])
+        return self._library_patch(previous, [self.set_item(entry['set_id'])], [entry['media_id']])
+
     def _save_set_change(self, group, scan_undo):
         if scan_undo is None:
             self.save()
@@ -5303,8 +5312,12 @@ class LibraryStore:
                 raise ValueError("History changed. Reopen Undo before trying again.")
             entry = history[-1]
             if entry['kind'] == 'scan_addition':
+                previous = self.revision
                 self._undo_scan_addition(entry, history)
-                return dict(ok=True, media_id=entry['media_id'], label=entry['label'], kind=entry['kind'])
+                prior = history[-2] if len(history) > 1 else {}
+                return dict(ok=True, media_id=entry['media_id'], label=entry['label'], kind=entry['kind'],
+                            patch=self._scan_patch(previous, entry),
+                            last_addition=OutfitMatcher._addition(prior) if prior.get('scan_job') == entry['scan_job'] else None)
             if entry['kind'] == 'wardrobe':
                 self._undo_outfit(entry, history)
                 return dict(ok=True, media_id=entry['media_id'], label=entry['label'], kind=entry['kind'])
@@ -6722,10 +6735,12 @@ class LibraryStore:
             target = self.set_item(sid) if sid else None
             if sid is not None and (not target or target['character_id'] != owner):
                 raise ValueError('Choose an existing Set for this character.')
+            additions = set(ids) - set(target['media_ids'] if target else [])
             if held:
-                self._check_review_members(owner, ids)
+                # As in hold_set_additions, a repeat selection may include this same hold.
+                self._check_review_members(owner, additions, sid, sid)
             else:
-                self._check_regular_additions(owner, set(ids) - set(target['media_ids'] if target else []))
+                self._check_regular_additions(owner, additions)
             for row in rows:
                 media = self.media_item(row['id'])
                 if not row.get('sha256') or row['sha256'] != media.get('sha256'):
@@ -6757,12 +6772,16 @@ class LibraryStore:
                         self.clear_holding(mid)
                         self.set_categories(mid, row['categories'], explicit, explicit)
                 history = self.data.get('undo_history', []) + self._review_fields
-                self.data['undo_history'] = history[-20:]
+                if self._review_fields:
+                    self.data['undo_history'] = history[-20:]
                 if not target:
                     group = self.create_set(owner, body.get('name',''), ids, colors=body.get('colors'),
                                             under_review=held, review_id=body.get('review_id'))
                 elif held:
                     group = self.hold_set_additions(sid, ids)
+                    # An unchanged hold skips its save. Commit any explicit field edits once.
+                    if self._review_fields and self.revision == body['revision']:
+                        self.save()
                 else:
                     group = self.update_set(sid, add_media_ids=ids)
             except Exception:

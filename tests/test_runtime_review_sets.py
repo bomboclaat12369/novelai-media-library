@@ -203,6 +203,40 @@ class ReviewSetTests(unittest.TestCase):
         self.assertEqual(self.store.review_set_item(req['review_id'])['media_ids'],[m['id']])
         self.assertFalse(self.store.data['sets'])
 
+    def test_saved_review_can_extend_same_hold_and_save_edits_without_new_members(self):
+        self.store._queue_image_thumbnail = lambda *args: None
+        owner = self.character['id']
+        a,b,c = [self.import_image(i) for i in range(3)]
+        sid = self.store.create_set(owner, 'Target', [a['id']])['id']
+        other = self.store.create_set(owner, 'Other', [])['id']
+        for m in (b,c):
+            self.store.set_review(m['id'],True)
+        self.store.hold_set_additions(sid,[c['id']])
+        files = [dict(id=m['id'],sha256=m['sha256'],categories=[],favorite=False,featured=False,
+                      rapid_edited=False,rapid_main=False,in_review=True,needs_replacement=False) for m in (b,c)]
+        def submit(target):
+            return self.post('/api/sets/assign-review',dict(character_id=owner,set_id=target,
+                             files=files,under_review=True,revision=self.store.revision))
+        files[0].update(rapid_edited=True,favorite=True)
+        before = self.store.db_path.read_bytes()
+        self.assertEqual(submit(other)[0],400)
+        self.assertEqual(self.store.db_path.read_bytes(),before)
+        self.assertFalse(self.store.media_item(b['id']).get('favorite'))
+        with patch.object(self.store,'_write_atomic',wraps=self.store._write_atomic) as write:
+            self.assertEqual(submit(sid)[0],200)
+            self.assertEqual(write.call_count,1)
+            self.assertEqual(submit(sid)[0],200)
+            self.assertEqual(write.call_count,1)
+            files[1].update(rapid_edited=True,featured=True)
+            self.assertEqual(submit(sid)[0],200)
+            self.assertEqual(write.call_count,2)
+        reopened = fixtures.RUNTIME['LibraryStore'](self.store.root)
+        self.assertEqual(reopened.set_item(sid)['media_ids'],[a['id']])
+        self.assertEqual(reopened.review_set_item(sid)['media_ids'],[c['id'],b['id']])
+        self.assertTrue(reopened.media_item(b['id'])['favorite'])
+        self.assertTrue(reopened.media_item(c['id'])['featured'])
+        self.assertTrue(all(reopened.media_item(m['id'])['in_review'] for m in (b,c)))
+
     def test_rapid_approval_or_failed_promotion_is_atomic(self):
         owner = self.character['id']
         path = self.store.root / 'pending.png'

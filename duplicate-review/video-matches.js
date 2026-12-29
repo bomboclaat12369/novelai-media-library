@@ -16,6 +16,7 @@ async function openVideoQueue(){
  .video-match .vm-side button{display:block;text-align:left;width:100%;white-space:normal;overflow-wrap:anywhere;margin:4px 0;background:transparent;padding:10px;border-color:transparent}
  .video-match .vm-side small{display:block;color:#aabaca;margin-top:6px}
  .video-match .vm-side .matched small{color:#81dabc}
+ .video-match .vm-side .check small,.video-match .vm-check{color:#f4ca85}
  .video-match .vm-side .failed small,.video-match .vm-error{color:#ffba94}
  .video-match [aria-pressed=true],.video-match .vm-side [aria-pressed=true]{border-color:#e8c58a;background:#302a22;color:#ffdc9e}
  .video-match .vm-pane{display:flex;flex-direction:column;gap:12px;min-width:0}
@@ -98,8 +99,10 @@ async function openVideoQueue(){
    const r=found.get(item.id),best=r?.choices[0];
    const b=button('',()=>{if(!working)select(item)});
    b.setAttribute('aria-pressed',String(item.id===chosen?.id));
-   b.classList.toggle('matched',!!best);b.classList.toggle('failed',!!r?.error);
-   b.append(el('strong',item.name),el('small',item.assigned?'Already assigned':best?best.name+' · '+fmt(best.evidence[0].seconds):r?.error?'Could not scan':r?'No close match':item.library?'Media Library':'Workbench'));
+   const cue=reviewCue(best,r?.choices);
+   b.classList.toggle('matched',!!best&&!cue);b.classList.toggle('check',!!cue);b.classList.toggle('failed',!!r?.error);
+   const label=best?[cue,best.name,fmt(best.evidence[0].seconds)].filter(Boolean).join(' · '):'';
+   b.append(el('strong',item.name),el('small',item.assigned?'Already assigned':label||(r?.error?'Could not scan':r?'No close match':item.library?'Media Library':'Workbench')));
    list.append(b);
   }
   if(!rows.length)list.append(el('p',only.checked?'No matches in this view.':'No unassigned videos in this collection.','vm-muted'));
@@ -179,13 +182,30 @@ async function openVideoQueue(){
   select(item);
   if(cursor.matches&&p)only.checked=true;
  }
+ function reviewCue(row,options){
+  if(!row||row.photo)return '';
+  if(!row.visual)return 'Weak visual evidence';
+  if(options.some(other=>!other.photo&&other.target!==row.target&&!!other.manual===!!row.manual&&other.score===row.score))
+   return 'Tied score';
+  return '';
+ }
  function moreSets(result,manualMode){
   return perform(async()=>{
    const key=manualMode?'moreManual':'more';
    if(!result[key])result[key]=(await api('video-more',{...itemBody(),token:scan.token,manual:manualMode})).choices;
-   browseAll=true;
-   renderMatches(result[key][0]||result.choices.find(g=>!g.photo&&!!g.manual===manualMode));
+   // Expanding the list must not select a different approval target.
+   if(choice&&!choice.photo&&!!choice.manual===manualMode){
+    showGallery(true);
+   }else{
+    browseAll=true;
+    renderMatches(result.choices.find(g=>!g.photo&&!!g.manual===manualMode)||result[key][0]);
+   }
   });
+ }
+ function showGallery(expanded){
+  rememberComparison();
+  positions.get(chosen.id).all=expanded;
+  renderMatches();
  }
  function showPhotos(preferred){
   const tabs=el('div',undefined,'vm-row'),main=el('div',undefined,'vm-visual'),photo=el('img'),strip=el('div',undefined,'vm-thumbs');
@@ -204,7 +224,14 @@ async function openVideoQueue(){
   const sets=base.filter(g=>!g.photo),photos=base.filter(g=>g.photo);
   const modes=el('div',undefined,'vm-row');
   for(const [label,group,active] of [['Suggested Sets',sets,!single&&!browseAll],['Individual photos',photos,single]]){
-   const b=button(label+' ('+group.length+')',()=>{if(!working){browseAll=false;renderMatches(group[0])}});
+   const b=button(label+' ('+group.length+')',()=>{
+    if(working||active)return;
+    if(group.includes(choice))showGallery(false);
+    else{
+     browseAll=false;
+     renderMatches(group[0]);
+    }
+   });
    b.setAttribute('aria-pressed',String(active));b.disabled=!group.length;modes.append(b);
   }
   if(result.checked>sets.length){
@@ -221,7 +248,8 @@ async function openVideoQueue(){
   const pages=el('div',undefined,'vm-row');
   pages.append(back,el('small',(start+1)+'–'+Math.min(start+6,rows.length)+' of '+rows.length),forward);
   const select=el('select');select.setAttribute('aria-label',single?'Choose individual photo':'Choose Set');
-  rows.forEach((g,i)=>select.append(new Option((i+1)+' · '+(g.photo?'Individual photo':g.name),String(i),false,g===choice)));
+  if(!single)select.title='Type the beginning of a Set name to jump to it';
+  rows.forEach((g,i)=>select.append(new Option(g.photo?'Individual photo '+(i+1):g.name+' · #'+(i+1),String(i),false,g===choice)));
   select.onchange=()=>{if(!working)renderMatches(rows[Number(select.value)])};
   select.className='vm-fill';pages.append(select);
   const rail=el('div',undefined,'vm-results');
@@ -257,8 +285,12 @@ async function openVideoQueue(){
    tabs.append(label,nameBox);
    if(choice.color_clue)tabs.append(el('small',choice.color_clue,'vm-muted'));
   }else{
-   tabs.append(el('div',[choice.name,choice.under_review?'Under review':choice.library_id?'Library Set':'Workbench draft',
-    choice.reason,choice.color_clue,!choice.visual?'Weak visual evidence':''].filter(Boolean).join(' · '),'vm-muted'));
+   const cue=reviewCue(choice,rows);
+   const hint=cue==='Weak visual evidence'?'Check the outfit before adding':cue?'Compare the details before adding':'';
+   // Similarity repeated across samples can also come from a recurring backdrop.
+   const reason=choice.reason==='Outfit across the clip'?'Similar across sampled frames':choice.reason;
+   tabs.append(el('div',[cue,hint,choice.name,choice.under_review?'Under review':choice.library_id?'Library Set':'Workbench draft',
+    choice.visual||choice.source_photos?.length?reason:'',choice.color_clue].filter(Boolean).join(' · '),cue?'vm-muted vm-check':'vm-muted'));
   }
   right.replaceChildren(modes,switcher,coverage,pages,rail,main,strip,tabs);
   approve.textContent=single?'Create Set with video':choice.under_review?'Add to Set under review':'Add video to Set';

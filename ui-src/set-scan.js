@@ -86,6 +86,19 @@
         saving=false;controls.forEach(el=>el.disabled=false);
       };
     }
+    async function applyScanChange(patch){
+      if(!patch?.revision||!root.naiApplyLibraryPatch||patch.previous_revision!==job.scan_revision||
+         root.naiGetLibrary()?.revision!==patch.previous_revision){
+        await root.naiOutfitRefreshLibrary();
+        return false;
+      }
+      const grid=root.getElementById('grid'),scroll=grid?.scrollTop;
+      await root.naiApplyLibraryPatch(patch);
+      if(root.naiGetLibrary()?.revision!==patch.revision)return false;
+      if(grid)grid.scrollTop=scroll;
+      job.scan_revision=patch.revision;
+      return true;
+    }
     function paint(){
       undo.hidden=!job.last_addition;
       undo.title=job.last_addition?'Undo the last addition · '+job.last_addition.filename:'';
@@ -105,14 +118,24 @@
         accept.onclick=async()=>{
           if(saving||running)return;
           const done=pending(held?'Holding addition…':'Adding photo…');
+          let reconcile=false;
           try{
             const saved=await request(held?'/api/review-sets/scan-assign':'/api/sets/scan-assign',{job_id:job.id,media_id:row.media_id,set_id:result.set_id});
             job.last_addition=saved.last_addition;
-            session.beforeAdd=session.cursor;
-            job.assigned_ids.push(row.media_id);expanded=false;await root.naiOutfitRefreshLibrary();
+            if(saved.last_addition){
+              const cursors=session.additions??=new Map();
+              cursors.set(saved.last_addition.id,session.cursor);
+              // Only the most recent 20 actions can be undone.
+              if(cursors.size>20)cursors.delete(cursors.keys().next().value);
+            }
+            job.assigned_ids.push(row.media_id);expanded=false;
+            const applied=await applyScanChange(saved.patch);
+            reconcile=!!saved.patch&&!applied;
           }catch(e){error.textContent=e.message;}finally{
             done();
-            if(job.assigned_ids.includes(row.media_id))rebuild(false);else paint();
+            if(reconcile)await follow();
+            else if(job.assigned_ids.includes(row.media_id))rebuild(false);
+            else paint();
           }
         };
       }
@@ -124,17 +147,22 @@
       const addition=job?.last_addition;
       if(saving||running||!addition)return;
       const done=pending('Undoing addition…');
-      let restored=false,warning='';
+      let restored=false,local=false,warning='';
       try{
-        await request('/api/undo',{entry_id:addition.id});
+        const saved=await request('/api/undo',{entry_id:addition.id});
         restored=true;
-        session.cursor=session.beforeAdd?.mediaId===addition.media_id?session.beforeAdd:
-          {filter:'all',mediaId:addition.media_id,index:0};
-        await root.naiOutfitRefreshLibrary();
+        session.cursor=session.additions?.get(addition.id)||{filter:'all',mediaId:addition.media_id,index:0};
+        session.additions?.delete(addition.id);
+        local=await applyScanChange(saved.patch);
+        if(local){
+          job.last_addition=saved.last_addition;
+          job.assigned_ids=job.assigned_ids.filter(mid=>mid!==addition.media_id);
+        }
       }catch(e){warning=e.message;}
       finally{done();}
-      // Reconcile the server's current membership and Undo head without another scan.
-      if(restored)await follow();
+      // Only replay the local cursor when the Library and scan snapshots both matched.
+      if(local)rebuild(true);
+      else if(restored)await follow();
       else paint();
       if(warning)error.textContent=warning;
     };
@@ -156,7 +184,7 @@
         // A close during startup must not orphan the request or start it twice.
         if(fresh){
           session.starting=request('/api/sets/scan',{character_id:owner,matching_mode:mode.value,...(targetSetId?{target_set_id:targetSetId}:{})})
-            .then(result=>{session.id=result.id;session.cursor=session.beforeAdd=null;return result;})
+            .then(result=>{session.id=result.id;session.cursor=session.additions=null;return result;})
             .finally(()=>{delete session.starting;});
         }
         job=await (session.starting||poll());

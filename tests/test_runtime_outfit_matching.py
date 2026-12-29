@@ -213,6 +213,39 @@ class OutfitTests(unittest.TestCase):
         self.assertEqual(self.second['media_ids'], [self.b['id']])
         self.assertEqual(self.m.status(scan['id'])['assigned_ids'], [])
 
+    def test_correction_replies_match_full_library_and_keep_holds_private(self):
+        self.add_ungrouped()
+        self.store.save()
+        scan = self.scan()
+        snapshot = self.store.public_library()
+        self.assertEqual(scan['scan_revision'], snapshot['revision'])
+        def apply(result):
+            delta = result['patch']
+            self.assertEqual(delta['previous_revision'], snapshot['revision'])
+            snapshot['revision'] = delta['revision']
+            for key in ('media', 'sets'):
+                updates = {m['id']:m for m in delta[key]}
+                self.assertLessEqual(len(updates), 1)
+                snapshot[key] = [updates.get(m['id'],m) for m in snapshot[key]]
+            current = self.store.public_library()
+            for key in ('media','sets','revision'):
+                self.assertEqual(snapshot[key],current[key])
+        def add(media,sid,held=False):
+            result = self.m.assign_scan(dict(job_id=scan['id'],media_id=media['id'],set_id=sid),held)
+            apply(result)
+            if held:
+                self.assertEqual(result['patch']['sets'], [])
+                self.assertEqual(result['patch']['media'], [])
+            return result['last_addition']
+        first = add(self.review, self.group['id'])
+        second = add(self.purgatory, self.second['id'], True)
+        undone = self.store.undo_last(second['id'])
+        apply(undone)
+        self.assertEqual(undone['last_addition'], first)
+        apply(self.store.undo_last(first['id']))
+        add(self.review, self.second['id'])
+        self.assertEqual(self.m.status(scan['id'])['assigned_ids'], [self.review['id']])
+
     def test_scan_undo_blocks_later_changes_and_atomic_failure(self):
         self.add_ungrouped()
         self.store.save()
