@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "id": "review-before-moving-2.0.186",
+  "id": "retry-set-suggestions-2.0.187",
   "components": [
     "workbench"
   ],
   "publish": true,
-  "workbench_notes": "Workbench blocks a Set move before copying files if the saved video frame differs from the Library frame. Use Review video to match the frame, or skip conflicting members to keep their existing Sets and transfer the rest."
+  "workbench_notes": "Switching between Photoshoot and Outfit clears the previous suggestions. If a search fails, use Retry suggestions. Your selection and destination Set stay in place."
 }

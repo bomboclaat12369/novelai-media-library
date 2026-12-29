@@ -86,7 +86,13 @@ function setSuggestionMode(mode){
  localStorage.setItem(suggestionModeKey(),mode);
  $('postSuggestionMode').value=mode;relatedOffset=0;
 }
-$('postSuggestionMode').onchange=()=>task(async()=>{setSuggestionMode($('postSuggestionMode').value);await related()});
+$('postSuggestionMode').onchange=()=>task(async()=>{
+ setSuggestionMode($('postSuggestionMode').value);
+ clearTimeout(relatedTimer);
+ const pending=el('p','Finding suggestions…','muted');
+ $('suggestions').replaceChildren(pending);
+ try{await refreshDraftSuggestions()}finally{pending.remove()}
+});
 function renderReference(){$('referencePanel').classList.toggle('hidden',!suggestionReference);$('clearReference').disabled=busy;if(suggestionReference){const url=imageURL(suggestionReference,240);if($('referenceImage').getAttribute('src')!==url)$('referenceImage').src=url;$('referenceStatus').textContent=referenceImage?.analyzed?'Only this image guides suggestions.':(suggestionMode()==='outfit'?'Analyze this photo to find similar outfits.':'No saved visual analysis. Using its post connections.')}else $('referenceImage').removeAttribute('src');document.querySelectorAll('[data-reference]').forEach(b=>{b.classList.toggle('primary',b.dataset.reference===suggestionReference);b.disabled=busy;b.setAttribute('aria-pressed',String(b.dataset.reference===suggestionReference));b.title=b.dataset.reference===suggestionReference?'Clear suggestion reference':'Use this image for suggestions';b.setAttribute('aria-label',b.title)});const current=images.get(viewerIds[viewerAt]);$('viewerReference').disabled=busy||!current||current.quarantined||current.discarded;$('viewerReference').textContent=current?.id===suggestionReference?'Clear reference':'Use for suggestions'}
 async function pinSuggestion(id){if(id&&id===suggestionReference)id='';suggestionReference=id;referenceImage=id?(images.get(id)||referenceImage):null;if(data)data.state.suggestion_reference=id;relatedOffset=0;sidebarSet=null;sidebarSerial++;renderReference();await saveDraft();await related()}
 $('clearReference').onclick=()=>task(()=>pinSuggestion(''));$('referenceImage').onclick=()=>showViewer(suggestionReference);$('viewerReference').onclick=()=>task(()=>pinSuggestion(viewerIds[viewerAt]));
