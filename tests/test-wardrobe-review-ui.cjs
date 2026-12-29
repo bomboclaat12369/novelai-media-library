@@ -158,10 +158,10 @@ async function queueChecks(browser){
  await q('#kind').selectOption('set');
  await q('#attempt').selectOption('prior');
  await q('#photos [data-mid=left]').click();
- page.once('dialog',d=>d.dismiss());
  await q('#refresh').click();
+ await q('#progress').waitFor({state:'hidden'});
  assert.equal(await q('#photos [aria-pressed=true]').count(),1);
- assert.equal(await page.evaluate(()=>remote.reads),1);
+ assert.equal(await page.evaluate(()=>remote.reads),2);
  await q('#photos [data-mid=left]').click();
  await page.evaluate(()=>{
    const job=remote.items[0];
@@ -212,8 +212,89 @@ async function queueChecks(browser){
  assert.match(await q('#summary').textContent(),/1 unsaved/);
  page.once('dialog',d=>d.accept());await q('#exit').click();
  await instructionChecks(page,q);
+ await largerSelectionCheck(page,q);
+ await concurrentSaveChecks(page,q);
  assert.deepEqual(errors,[]);
  console.log('Outfit queue preserves independent outcomes, excludes stale selections and never retries a failed request.');
+}
+
+async function largerSelectionCheck(page,q){
+ await page.evaluate(()=>{
+  const lib=document.getElementById('nai-media-host').shadowRoot.naiGetLibrary();
+  lib.sets[0].media_ids.push('done','busy','old');
+  saved.status='queued';
+ });
+ await page.locator('#naiOutfitQueue').click();
+ await q('#all').click();assert.ok(await q('#photoLimit').isVisible());
+ await q('#photos [data-mid=old]').click();assert.ok(await q('#photoLimit').isHidden());
+ await q('#all').click();await q('#next').click();
+ assert.equal(await q('#photos .chosen').count(),5);
+ assert.ok(await q('#photoLimit').isVisible()&&await q('#next').isEnabled());
+ page.once('dialog',d=>d.accept());await q('#exit').click();
+ await page.evaluate(()=>document.getElementById('nai-media-host').shadowRoot.naiGetLibrary().sets[0].media_ids.splice(2));
+}
+
+async function concurrentSaveChecks(page,q){
+ for(const timing of ['before','during','plain','advance','continued','different','id','version','digest','held','owner']){
+  await page.evaluate(timing=>{
+   const root=document.getElementById('nai-media-host').shadowRoot;
+   let lib=root.naiGetLibrary(),revision=lib.revision,items=[];
+   root.getElementById('characterSelect').value='test';
+   window.stats={writes:0,lists:0,reloads:0};
+   root.naiGetLibrary=()=>lib;
+   root.naiReloadLibrary=async()=>{stats.reloads++;lib={...lib,revision}};
+   root.naiApplyLibraryPatch=async p=>{lib.revision=p.revision};
+   root.naiOutfitRequest=async()=>({sets:stats.writes&&timing==='held'?[{media_ids:['left']}]:[]});
+   window.fetch=async(path,{body})=>{
+    const req=JSON.parse(body);
+    if(req.action==='list'){
+     stats.lists++;
+     if(stats.writes&&timing==='continued'&&stats.lists===2)revision+='x';
+     return Response.json({items,instructions_limit:1000,previous_revision:revision,revision});
+    }
+    stats.writes++;
+    const previous_revision=timing==='plain'||timing==='during'?revision:revision+'x';
+    const row={...req,id:'saved',status:'queued',version:1,history:[{version:1,status:'queued',media_ids:req.media_ids}]};
+    items=[row];revision=previous_revision+'s';
+    const res=Response.json({items,instructions_limit:1000,previous_revision,revision});
+    if(timing==='during')lib={...lib,revision:revision+'other'};
+    if(timing==='owner')root.getElementById('characterSelect').value='other';
+    if(timing==='different')row.instructions='Other edit';
+    if(timing==='id')row.id='other';
+    if(timing==='version')row.version++;
+    if(timing==='digest')row.hashes[row.media_ids[0]]='a'.repeat(64);
+    if(timing==='advance'){
+     row.version++;row.status='working';revision+='w';
+     row.history.push({version:2,status:'working',media_ids:row.media_ids});
+    }
+    return res;
+   };
+  },timing);
+  await page.locator('#naiOutfitQueue').click();
+  await q('#instructions').waitFor();
+  await q('#photos [data-mid=right]').click();await q('#photos [data-mid=left]').click();
+  await q('#instructions').fill('Other draft');
+  await q('.source').nth(1).click();await q('#instructions').fill('No hat');
+  await q('#next').click();await q('#next').click();
+  await q('#progress').waitFor({state:'hidden'});
+  const stop=['continued','different','id','version','digest','owner','held'].includes(timing);
+  assert.equal(await q('#work').evaluate(e=>e.inert),stop,timing+' '+await q('#notice').textContent());
+  const reloads=['plain','owner'].includes(timing)?0:1;
+  assert.deepEqual(await page.evaluate(()=>stats),{writes:1,lists:1+reloads,reloads});
+  if(!stop||timing==='continued'){
+   if(!stop){
+    assert.equal(await q('#instructions').inputValue(),'No hat');
+    assert.equal(await q('#status').textContent(),timing==='advance'?'In progress':'Queued');
+   }
+   await q('#refresh').click();await q('#progress').waitFor({state:'hidden'});
+   await q('.source').first().click();assert.equal(await q('#instructions').inputValue(),'Other draft');
+   await q('#next').click();
+   assert.deepEqual(await q('#photos .tile').evaluateAll(ns=>ns.map(n=>n.dataset.mid)),['right','left']);
+   assert.equal(await page.evaluate(()=>stats.writes),1);
+  }
+  page.once('dialog',d=>d.accept());await q('#exit').click();
+ }
+ console.log('Concurrent saves reconcile once, preserve unrelated drafts and never replay writes.');
 }
 
 async function instructionChecks(page,q){
@@ -249,10 +330,9 @@ async function instructionChecks(page,q){
  assert.equal(await field.inputValue(),'');
  await q('.source').first().click();
  assert.equal(await field.inputValue(),note);
- for(const id of ['exit','refresh']){
-  page.once('dialog',d=>d.dismiss());await q('#'+id).click();
-  assert.equal(await field.inputValue(),note);
- }
+ page.once('dialog',d=>d.dismiss());await q('#exit').click();
+ await q('#refresh').click();await q('#progress').waitFor({state:'hidden'});
+ assert.equal(await field.inputValue(),note);
  await q('#next').click();
  assert.equal(await q('#next').textContent(),'Update queue');
  assert.equal(await page.evaluate(()=>writes.length),0);
@@ -271,7 +351,7 @@ async function instructionChecks(page,q){
  await q('#next').click();await q('#cancel').waitFor();
  assert.deepEqual(await page.evaluate(()=>writes.map(w=>w.instructions)),[note,'']);
  await page.evaluate(()=>{saved.status='working';saved.instructions='Keep this'});
- await q('#refresh').click();
+ await q('#refresh').click();await q('#progress').waitFor({state:'hidden'});
  assert.equal(await field.inputValue(),'Keep this');
  assert.ok(!await field.isEditable());
  await q('#exit').click();

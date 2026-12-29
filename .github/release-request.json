@@ -1,11 +1,8 @@
 {
   "schema": 1,
-  "id": "outfit-instructions-2.9.96",
+  "id": "outfit-queue-refresh-2.9.97",
   "components": [
-    "standalone",
-    "runtime",
-    "workbench"
+    "standalone"
   ],
-  "publish": true,
-  "workbench_notes": "The bundled Companion supports outfit instructions. In Library, add notes to your photo selection in Outfit queue, such as \"Leave out the hat.\""
+  "publish": true
 }

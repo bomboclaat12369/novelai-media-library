@@ -798,6 +798,7 @@ function wardrobe(doc,api) {
           <div class="bar" id="variants" hidden></div>
           <details id="history"><summary></summary><div id="past"></div></details>
           <p id="problem" class="warn"></p>
+          <p id="photoLimit" hidden>The editor fits four photos plus the model. Choose four to avoid a separate review.</p>
           <div id="notes" hidden>
             <div class="bar"><label class="grow" for="instructions">Outfit instructions (optional)</label><span id="noteCount"></span></div>
             <textarea id="instructions" rows="2" dir="auto" placeholder="Don’t include the hat" aria-describedby="noteCount" autocomplete="off"></textarea>
@@ -1185,9 +1186,29 @@ function wardrobe(doc,api) {
     const selected=()=>drafts.get(current.key)?.ids??baseline(current);
     const instructions=()=>drafts.get(current.key)?.instructions??savedNote(current);
     const unchanged=()=>current.status==='queued'&&!current.stale&&!drafts.has(current.key);
+    function remember(row,ids,instructions){
+      drafts.set(row.key,{ids,instructions,id:row.entry?.id,version:row.entry?.version,
+        hashes:ids.map(id=>photos.get(id).sha256)});
+    }
+    function checkDrafts(){
+      if(!drafts.size)return;
+      const byKey=new Map(sources.map(row=>[row.key,row]));
+      const conflicts=[];
+      for(const [key,draft] of drafts){
+        const row=byKey.get(key);
+        const eligible=new Set(row?.refs);
+        if(!row||row.locked||row.entry?.id!==draft.id||row.entry?.version!==draft.version||
+           (!instructionLimit&&draft.instructions)||draft.ids.some((id,i)=>
+             !eligible.has(id)||photos.get(id).sha256!==draft.hashes[i]))conflicts.push(key);
+      }
+      if(!conflicts.length)return;
+      if(!confirm('Changed or unavailable drafts · '+conflicts.length+'. Discard only those drafts and keep the others?'))
+        throw Error('Drafts kept. Refresh to resolve changed references before saving.');
+      for(const key of conflicts)drafts.delete(key);
+    }
     function choose(ids,note=instructions(),typing=false){
       if(same(ids,baseline(current))&&note===savedNote(current))drafts.delete(current.key);
-      else drafts.set(current.key,{ids,instructions:note});
+      else remember(current,ids,note);
       hint('');
       const flag=el('list').querySelector('[aria-current=true] .unsaved');
       if(flag)flag.hidden=!drafts.has(current.key);
@@ -1207,6 +1228,7 @@ function wardrobe(doc,api) {
       el('cancel').hidden=!active||!pick||current.entry?.status!=='queued';
       el('next').hidden=!enabled;
       el('edit').hidden=!enabled||pick;
+      el('photoLimit').hidden=!current||selected().length<=4;
       if(!enabled)return;
       const ids=selected(),count=ids.length;
       el('clear').disabled=!count;
@@ -1328,6 +1350,27 @@ function wardrobe(doc,api) {
         'Cancel this request and discard its unsaved changes? Its history will be kept.':'Cancel this queued request? Its history will be kept.'))
         submit({action:'cancel',id:entry.id,expected:entry.version});
     };
+    function verifiedSave(data,body,ack){
+      const cancel=body.action==='cancel',choice=cancel?current.entry:body;
+      const status=cancel?'cancelled':'queued';
+      const item=data.items.find(r=>r.character_id===owner&&r.set_id===choice.set_id&&
+        (r.set_id!==null||r.media_ids[0]===choice.media_ids[0]));
+      const id=ack?.id||current.entry?.id;
+      const version=body.expected+1;
+      if(!data.revision||!data.previous_revision||!item?.id||(id&&item.id!==id)||!same(item.media_ids,choice.media_ids)||
+         item.media_ids.some(mid=>item.hashes[mid]!==choice.hashes[mid])||
+         (item.instructions??'')!==(choice.instructions??current.entry?.instructions??'')||
+         (!cancel&&item.stale))return null;
+      if(item.version===version&&item.status===status)return item;
+      // A status writer may advance this exact job, but a later selection is a different decision.
+      if(ack&&!cancel&&item.version>version&&item.status!=='queued'){
+        const events=item.history?.filter(h=>h.version>=version);
+        if(events?.length===item.version-version+1&&events.every((h,i)=>h.version===version+i&&
+           same(h.media_ids,choice.media_ids)&&(i?['working','review','revision','blocked','completed'].includes(h.status):h.status===status)))
+          return item;
+      }
+      return null;
+    }
     async function submit(body){
       const writing=body.action!=='list';
       const focus=current?.key||sourceKey(start.sid,start.ids?.[0]);
@@ -1343,42 +1386,51 @@ function wardrobe(doc,api) {
       try{
         const sameOwner=()=>root.getElementById('characterSelect').value===owner;
         const changed='The Library changed. Refresh the queue.';
-        let data,held;
-        // One reconciliation for a read, including a stale dialog. Never replay a write.
-        const attempts=writing?[false]:stale?[true]:[false,true];
-        for(const reload of attempts){
+        let data,held,ack;
+        const unverified='Could not verify the saved request. Refresh to check its current selection.';
+        // The only write is outside the read loop. Acknowledged changes can race a local status update.
+        if(writing){
+          if(!sameOwner()||lib!==root.naiGetLibrary()||!shownRevision||lib.revision!==shownRevision)throw Error(changed);
+          data=await request('queue',{character_id:owner,...body});
+          if(!sameOwner())throw Error('This profile changed. Reopen the queue.');
+          ack=verifiedSave(data,body);
+          if(!ack)throw Error(unverified);
+          drafts.delete(focus);
+          if(lib===root.naiGetLibrary()&&lib.revision===shownRevision&&data.previous_revision===shownRevision){
+            if(data.revision!==shownRevision){
+              await root.naiApplyLibraryPatch({previous_revision:data.previous_revision,revision:data.revision,media:[],sets:[]});
+              if(sameOwner()&&lib===root.naiGetLibrary()&&lib.revision===data.revision)
+                root.naiAdvanceOutfitSelection?.(data.previous_revision,data.revision);
+            }
+          }
+        }
+        const synced=writing&&sameOwner()&&lib===root.naiGetLibrary()&&lib.revision===data.revision;
+        const reads=synced?[]:(writing||stale)?[true]:[false,true];
+        for(const reload of reads){
           if(!sameOwner())throw Error('This profile changed. Reopen the queue.');
           if(reload)await root.naiReloadLibrary();
           if(!modal.open)return;
           if(!sameOwner())throw Error('This profile changed. Reopen the queue.');
-          if(!writing)lib=root.naiGetLibrary();
+          lib=root.naiGetLibrary();
           const revision=lib?.revision;
-          if(!revision||lib!==root.naiGetLibrary()||(writing&&revision!==shownRevision))throw Error(changed);
+          if(!revision)throw Error(changed);
           [data,held]=await Promise.all([
-            request('queue',{character_id:owner,...body}),
-            writing?null:root.naiOutfitRequest('/api/review-sets?character_id='+encodeURIComponent(owner))
+            request('queue',{character_id:owner,action:'list'}),
+            root.naiOutfitRequest('/api/review-sets?character_id='+encodeURIComponent(owner))
           ]);
           if(!modal.open)return;
           if(sameOwner()&&lib===root.naiGetLibrary()&&lib.revision===revision&&data.previous_revision===revision&&
-             (writing||data.revision===revision))break;
-          if(writing||reload||!sameOwner())throw Error((writing?'The request was saved. ':'')+changed);
+             data.revision===revision)break;
+          if(reload||!sameOwner())throw Error((writing?'Saved. More updates arrived. ':'')+changed);
         }
-        if(writing){
-          if(data.revision!==lib.revision){
-            await root.naiApplyLibraryPatch({previous_revision:data.previous_revision,revision:data.revision,media:[],sets:[]});
-            if(!sameOwner()||lib!==root.naiGetLibrary()||lib.revision!==data.revision)
-              throw Error('The request was saved. '+changed);
-            root.naiAdvanceOutfitSelection?.(data.previous_revision,data.revision);
-          }
-          drafts.delete(focus);
-        }else{
-          heldSets=held.sets;
-          drafts.clear();
-        }
+        if(writing&&!synced&&!verifiedSave(data,body,ack))throw Error(unverified);
+        if(held)heldSets=held.sets;
         shownRevision=data.revision;
         instructionLimit=data.instructions_limit||0;
         stale=false;
         sourceRows(data.items,heldSets);
+        checkDrafts();
+        if(body.action==='queue'&&!sources.some(row=>row.key===focus&&!row.stale))throw Error(unverified);
         const past=gallery?.(lib,owner,data,heldSets);
         el('pastCount').textContent=past?('Past outfits and studies · '+past+' '+(past===1?'photo':'photos')+' marked automatically'):'';
         current=sources.find(row=>row.key===focus);
@@ -1386,7 +1438,7 @@ function wardrobe(doc,api) {
         if(!writing&&start.ids?.length){
           const row=current;
           if(row&&!row.locked&&start.ids.every(id=>row.refs.includes(id))){
-            if(!same(start.ids,baseline(row)))drafts.set(row.key,{ids:start.ids.slice(),instructions:savedNote(row)});
+            if(!same(start.ids,baseline(row)))remember(row,start.ids.slice(),savedNote(row));
           }else if(!row||!row.locked){
             current=null;
             message='The selection includes unavailable photos. Check the references again.';
@@ -1417,7 +1469,7 @@ function wardrobe(doc,api) {
       }
     }
     let heldSets=[];
-    el('refresh').onclick=()=>{if(!busy&&discard())submit({action:'list'})};
+    el('refresh').onclick=()=>{if(!busy)submit({action:'list'})};
     modal.showModal();submit({action:'list'});
   };
   const queueButton=document.createElement('button');
