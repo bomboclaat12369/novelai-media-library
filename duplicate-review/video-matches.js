@@ -86,10 +86,11 @@ async function openVideoQueue(){
   transfers.hidden=!libraryOnly();include.disabled=working||running;
   run.disabled=working||!items.some(i=>inScope(i)&&!i.assigned);run.hidden=running;pause.hidden=!running;pause.disabled=working;
   one.disabled=working||running||!chosen;next.disabled=working||visible().length<2;
-  approve.disabled=hold.disabled=working||running||!frame||!!chosen?.assigned||!!(choice?.photo&&!selection().size);
+  approve.disabled=hold.disabled=working||running||!!stepPreview||!frame||!!chosen?.assigned||!!(choice?.photo&&!selection().size);
   hold.hidden=!!choice?.under_review;undo.hidden=!data.state.undo?.video_match;undo.disabled=working||running;
   for(const b of manual.children)b.disabled=working||running||!chosen;
   all.disabled=only.disabled=working;
+  play.disabled=working||!chosen;
   close.disabled=working;
  }
  function renderList(){
@@ -101,7 +102,7 @@ async function openVideoQueue(){
    b.setAttribute('aria-pressed',String(item.id===chosen?.id));
    const cue=reviewCue(best,r?.choices);
    b.classList.toggle('matched',!!best&&!cue);b.classList.toggle('check',!!cue);b.classList.toggle('failed',!!r?.error);
-   const label=best?[cue,best.name,fmt(best.evidence[0].seconds)].filter(Boolean).join(' · '):'';
+   const label=best?[cue,best.name,fmt(playerTime(best,best.evidence[0],r)??best.evidence[0].seconds)].filter(Boolean).join(' · '):'';
    b.append(el('strong',item.name),el('small',item.assigned?'Already assigned':label||(r?.error?'Could not scan':r?'No close match':item.library?'Media Library':'Workbench')));
    list.append(b);
   }
@@ -111,25 +112,69 @@ async function openVideoQueue(){
  function selectNext(){
   const rows=visible();select(rows[(rows.indexOf(chosen)+1)%rows.length]);
  }
+ // A paused variable-rate seek can display a different frame from the scrubber time.
+ function playerTime(group,e,row=found.get(chosen?.id)){
+  if(!e)return null;
+  if(group?.manual)return e.seconds;
+  if(!Number.isFinite(row?.origin))return null;
+  const seconds=e.seconds+row.origin;
+  return seconds<0?null:Number(seconds.toFixed(6));
+ }
+ let displayed=null,watchId,stream=0,stepPreview=null;
+ function clearStep(){
+  if(!stepPreview)return;
+  URL.revokeObjectURL(stepPreview.url);
+  stepPreview=null;still.removeAttribute('src');still.alt='Matched video frame';
+ }
+ video.addEventListener('seeking',()=>{displayed=null});
+ function watch(source){
+  if(!video.requestVideoFrameCallback)return;
+  watchId=video.requestVideoFrameCallback((_,info)=>{
+   if(!dialog.open||source!==stream)return;
+   if(!video.seeking&&video.currentSrc===video.src){
+    displayed=info.mediaTime;
+    if(video.paused&&!video.hidden)marker.textContent=fmt(displayed);
+   }
+   watch(source);
+  });
+ }
+ function reviewTime(){
+  if(stepPreview)return stepPreview.seconds;
+  if(video.hidden&&frame){
+   const seconds=playerTime(choice,frame);
+   if(seconds==null)throw Error('Play the clip and pause on the intended frame before matching.');
+   return seconds;
+  }
+  if(!video.requestVideoFrameCallback)throw Error('This browser cannot identify the paused frame. Choose a matched frame.');
+  if(video.seeking||video.currentSrc!==video.src||!Number.isFinite(displayed))
+   throw Error('Wait for the video to show a frame, or select a matched frame.');
+  return displayed;
+ }
  function select(item){
   rememberComparison();
   browseAll=false;
+  if(watchId!=null)video.cancelVideoFrameCallback(watchId);
+  stream++;displayed=null;
   chosen=item||null;video.pause();video.removeAttribute('src');video.onloadedmetadata=null;
   if(item){
    video.src='/api/organizer/video-file?'+new URLSearchParams({id:item.id,token:TOKEN});
-   video.onloadedmetadata=()=>{video.currentTime=frame?.seconds??item.frame_seconds??0};
+   video.onloadedmetadata=()=>{video.currentTime=playerTime(choice,frame)??item.frame_seconds??0};
+   watch(stream);
   }else video.load();
   name.textContent=name.title=item?.name||'Video';source.textContent=item?.source||'';
   renderList();renderMatches();
   list.querySelector('[aria-pressed=true]')?.scrollIntoView({block:'nearest'});
  }
  function showPlayer(){
+  clearStep();
   still.hidden=true;video.hidden=false;play.textContent=frame?'Show matched frame':'Play video';
  }
  function chooseTime(e,preferred){
-  frame=e;video.pause();if(video.readyState)video.currentTime=e.seconds;
+  clearStep();
+  const at=playerTime(choice,e);
+  frame=e;video.pause();if(video.readyState&&at!=null)video.currentTime=at;
   still.src=sampleURL(e);still.hidden=false;video.hidden=true;play.textContent='Play from here';
-  marker.textContent=fmt(e.seconds);
+  marker.textContent=at==null?'Preview':fmt(at);
   for(const b of times.children)b.setAttribute('aria-pressed',String(Number(b.dataset.seconds)===e.seconds));
   showPhotos(preferred);controls();
  }
@@ -142,7 +187,9 @@ async function openVideoQueue(){
  const play=button('Play video',()=>{
   if(!chosen)return;
   if(!video.hidden&&frame){chooseTime(frame);return}
-  showPlayer();if(frame)video.currentTime=frame.seconds;
+  const at=stepPreview?.seconds??playerTime(choice,frame)??(frame?0:null);
+  showPlayer();if(at!=null)video.currentTime=at;
+  controls();
   video.play().catch(()=>say('This browser cannot play this format. You can still inspect its matched frames.',true));
  });
  const checked=new Map(),draftNames=new Map();
@@ -314,7 +361,7 @@ async function openVideoQueue(){
   }else{
    for(const e of choice.evidence){
     const img=el('img'),b=button('',()=>{if(!working)chooseTime(e)});
-    b.dataset.seconds=e.seconds;img.src=sampleURL(e);img.alt='';b.append(img,fmt(e.seconds));times.append(b);
+    b.dataset.seconds=e.seconds;img.src=sampleURL(e);img.alt='';b.append(img,fmt(playerTime(choice,e)??e.seconds));times.append(b);
    }
    const restored=saved&&selected&&choice.evidence.find(e=>e.seconds===saved.seconds);
    chooseTime(restored||choice.evidence[0],restored?saved.photo:undefined);
@@ -372,7 +419,7 @@ async function openVideoQueue(){
  }
  async function start(rows,at=null){
   if(!rows.length)return;
-  const result=await api('video-scan',{...context,ids:rows.map(r=>r.id),at,library_only:libraryOnly(),include_transferred:wider()});
+  const result=await api('video-scan',{...context,ids:rows.map(r=>r.id),at,step_key:at==null?undefined:stepPreview?.key,library_only:libraryOnly(),include_transferred:wider()});
   browseAll=false;checked.clear();positions.clear();
   epoch++;clearTimeout(timer);found.clear();only.checked=false;
   if(!rows.includes(chosen))select(rows[0]);else{renderList();renderMatches()}
@@ -380,19 +427,29 @@ async function openVideoQueue(){
   receive(result);
  }
  const step=d=>perform(async()=>{
-  if(frame&&video.hidden)video.currentTime=frame.seconds;
-  video.pause();showPlayer();
-  const r=await api('video-step',{...itemBody(),seconds:video.currentTime,direction:d});
-  video.currentTime=r.seconds;marker.textContent=fmt(r.seconds);
+  video.pause();
+  const seconds=reviewTime();
+  const r=await api('video-step',{...itemBody(),seconds,direction:d,preview:true});
+  if(!r.preview_jpeg||!r.step_key)throw Error('Could not show this frame. Reopen Workbench and try again.');
+  const bytes=Uint8Array.from(atob(r.preview_jpeg),c=>c.charCodeAt(0));
+  const url=URL.createObjectURL(new Blob([bytes],{type:'image/jpeg'}));
+  const check=new Image();check.src=url;
+  try{await check.decode()}catch(e){URL.revokeObjectURL(url);throw Error('Could not display this frame. Try another moment.')}
+  if(!dialog.open){URL.revokeObjectURL(url);return}
+  clearStep();stepPreview={seconds:r.seconds,key:r.step_key,url};
+  still.src=url;still.alt='Paused video frame';still.hidden=false;video.hidden=true;
+  play.textContent='Play from here';marker.textContent=fmt(r.seconds);
+  for(const b of times.children)b.setAttribute('aria-pressed','false');
+  say(r.seconds===seconds?'No closer frame found here. Try a different position.':'Choose Match this frame to update the suggestions before adding.');
  });
  const compare=button('Match this frame',()=>perform(async()=>{
   video.pause();
-  await start([chosen],video.hidden&&frame?frame.seconds:video.currentTime);
+  await start([chosen],reviewTime());
  }));
  compare.title='Pause or step to any moment and compare it with the Set photos. This does not save a reference.';
  const use=button('Save as reference frame',()=>perform(async()=>{
   video.pause();
-  const r=await api('video-frame',{...itemBody(),seconds:video.hidden&&frame?frame.seconds:video.currentTime});
+  const r=await api('video-frame',{...itemBody(),seconds:reviewTime(),step_key:stepPreview?.key});
   dialog.close();await refresh(true);referenceImage=data.reference_image;
   if(referenceImage)images.set(referenceImage.id,referenceImage);
   const src=referenceImage?.sources.find(id=>data.posts.some(p=>p.id===id));
@@ -420,7 +477,8 @@ async function openVideoQueue(){
  dialog.addEventListener('close',()=>{
   window.removeEventListener('pagehide',savePosition);
   savePosition();
-  epoch++;clearTimeout(timer);video.pause();video.removeAttribute('src');video.load();dialog.remove();
+  if(watchId!=null)video.cancelVideoFrameCallback(watchId);
+  clearStep();epoch++;clearTimeout(timer);video.pause();video.removeAttribute('src');video.load();dialog.remove();
   if(scan?.running){data.progress=scan;progress(scan);schedulePoll()}
  },{once:true});
  dialog.showModal();

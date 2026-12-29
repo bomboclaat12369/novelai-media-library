@@ -35,7 +35,8 @@
   let mode='edit',busy=false,range=media.video_loop?{...media.video_loop}:{start:original.currentTime||0,end:Math.min((original.currentTime||0)+1,original.duration||Infinity)};
   const row=make('div');row.className='nwRow';const endpoints=make('div');endpoints.className='nwEndpoints';const fields={},pictures={},buttons=[];
   function paint(){for(const key of ['start','end'])fields[key].value=Number(range[key]||0).toFixed(6);for(const b of buttons)b.disabled=busy||(mode==='play'&&b.dataset.edit==='1');status.textContent=busy?'Preparing local frame controls…':mode==='play'?'Playing locked loop':'Editing · use frame steps to choose exact source timestamps';}
-  async function run(fn){if(busy)return;busy=true;paint();try{await fn()}catch(e){status.textContent=e.message}finally{busy=false;for(const b of buttons)b.disabled=mode==='play'&&b.dataset.edit==='1'}}
+  const progress=make('progress');progress.hidden=true;progress.setAttribute('aria-label','Video action in progress');
+  async function run(fn){if(busy)return;busy=true;progress.hidden=false;paint();try{await fn()}catch(e){status.textContent=e.message}finally{busy=false;progress.hidden=true;for(const b of buttons)b.disabled=mode==='play'&&b.dataset.edit==='1'}}
   function seek(seconds){return new Promise((resolve,reject)=>{video.pause();if(Math.abs(video.currentTime-seconds)<1e-7){resolve();return}const done=()=>{clearTimeout(timer);video.removeEventListener('seeked',done);resolve()};const timer=setTimeout(()=>{video.removeEventListener('seeked',done);reject(Error('Video seek timed out.'))},15000);video.addEventListener('seeked',done);video.currentTime=seconds})}
   function picture(key){try{const c=make('canvas');c.width=240;c.height=Math.max(1,Math.round(240*video.videoHeight/video.videoWidth));c.getContext('2d').drawImage(video,0,0,c.width,c.height);pictures[key].src=c.toDataURL('image/jpeg',.85)}catch{}}
   for(const key of ['start','end']){
@@ -51,8 +52,69 @@
   const edit=btn('Edit loop',()=>{mode='edit';stop(video);video.pause();for(const f of Object.values(fields))f.disabled=false;paint()});
   const off=btn('Loop off',()=>{stop(video);stop(original);mode='edit';for(const f of Object.values(fields))f.disabled=false;paint();status.textContent='Loop off. Saved boundaries retained.'});
   const clear=btn('Clear saved loop',()=>run(async()=>{stop(video);stop(original);media=await request('/api/media/'+id+'/video-loop',{loop:null});root.naiApplyMediaUpdate?.(media);status.textContent='Saved loop cleared.'}));clear.dataset.edit='1';
+  const refs=make('section'),cards=make('div'),tools=make('div');
+  const bound={character_id:media.character_id,video_sha256:media.sha256};
+  const key=f=>f?{seconds:f.seconds,sha256:f.sha256}:null;
+  let saved,previous,preview;
+  function reference(action,choice,seconds){
+   if(!overlay.isConnected||!original.isConnected||identity(original)!==id)throw Error('The viewer changed. Reopen the editor.');
+   return request('/api/media/'+id+'/video-reference',{...bound,action,expected:key(saved),choice:key(choice),seconds,confirmed:action==='release'});
+  }
+  function picturesForMatch(){
+   cards.replaceChildren();
+   for(const [label,f] of [['Saved',saved],['Previous',previous],['Preview',preview]]){
+    if(!f)continue;
+    const box=make('div'),caption=label+' · '+f.seconds.toFixed(6)+' s',img=make('img');
+    img.alt=caption;img.src='data:image/jpeg;base64,'+f.jpeg;
+    box.append(img,make('span',caption));cards.append(box);
+   }
+   if(!saved)cards.prepend(make('span','No matching frame selected.'));
+   release.hidden=!saved;
+   jump.hidden=!saved;restore.hidden=!previous;saveFrame.hidden=!preview;match.hidden=!saved||typeof root.naiFindMatchingSets!=='function';
+  }
+  async function inspect(){
+   const state=await reference('inspect');
+   saved=state.current;previous=state.previous;preview=null;
+   picturesForMatch();tools.hidden=false;status.textContent='';
+   if(steps[0].parentElement===row)jump.after(...steps);
+  }
+  const jump=btn('Go to saved frame',()=>run(async()=>{
+   if(!saved)return;
+   await seek(saved.seconds);
+   status.textContent='Saved matching frame at '+saved.seconds.toFixed(6)+' s';
+  }));
+  const show=btn('Preview current frame',()=>run(async()=>{
+   video.pause();
+   preview=null;picturesForMatch();
+   if(video.seeking||video.readyState<2)throw Error('Wait for the video to finish seeking.');
+   preview=await reference('preview',null,video.currentTime);picturesForMatch();
+   status.textContent='Preview only. Save to change the matching frame.';
+  }));
+  const change=action=>run(async()=>{
+   const choice=action==='save'?preview:previous;
+   if(!choice)return;
+   media=await reference(action,choice,choice.seconds);root.naiApplyMediaUpdate?.(media);
+   await inspect();
+   status.textContent=action==='save'?'Matching frame saved.':'Previous matching frame restored.';
+  });
+  const saveFrame=btn('Save preview as matching frame',()=>change('save'));
+  const restore=btn('Restore previous frame',()=>change('restore'));
+  const release=btn('Release matching frame',()=>{
+   if(!saved||!confirm('Release the saved matching frame at '+saved.seconds.toFixed(6)+' s? A new verified Workbench transfer can then set a different frame. The video, thumbnail and loop stay unchanged. To restore this choice, do so before transferring.'))return;
+   run(async()=>{
+    media=await reference('release');root.naiApplyMediaUpdate?.(media);
+    await inspect();
+    status.textContent='Matching frame released. Preview the transfer again in Workbench.';
+   });
+  });
   const match=btn('Use frame to find sets',()=>run(async()=>{
-   mode='edit';stop(video);video.pause();media=await request('/api/media/'+id+'/video-frame',{seconds:video.currentTime});root.naiApplyMediaUpdate?.(media);
+   mode='edit';stop(video);video.pause();
+   if(bound.video_sha256){
+    const latest=await reference('inspect');
+    if(!saved||latest.current?.sha256!==saved.sha256||latest.current.seconds!==saved.seconds)throw Error('The saved frame changed. Reopen the editor.');
+   }else{
+    media=await request('/api/media/'+id+'/video-frame',{seconds:video.currentTime});root.naiApplyMediaUpdate?.(media);
+   }
    const blob=await new Promise((resolve,reject)=>GM_xmlhttpRequest({method:'GET',url:API+'/api/media/'+id+'/matching-frame',responseType:'blob',onload:r=>r.status===200?resolve(r.response):reject(Error('Frame unavailable')),onerror:()=>reject(Error('Frame unavailable'))}));
    const url=URL.createObjectURL(blob);close(false);
    await root.naiFindMatchingSets({queries:[{...media,url,video_frame_id:id}],chooseLabel:'Add video to this set',onChoose:async(sid,query,choice)=>{
@@ -69,14 +131,30 @@
   buttons.push(saveButton,play,edit,off,clear,match);row.append(saveButton,play,edit,off,clear);
   function close(resume=true){stop(video);video.pause();if(resume&&mode==='play')playLoop(original,range).catch(()=>{});else original.currentTime=video.currentTime;video.removeAttribute('src');video.load();overlay.remove();document.removeEventListener('keydown',escape,true)}
   const escape=e=>{if(e.key==='Escape'){e.preventDefault();e.stopImmediatePropagation();close()}};
-  panel.append(title,note,video,endpoints,row,match,status,btn('Close',()=>close()));
+  const steps=[...row.children].slice(0,2);
+  if(bound.video_sha256){
+   refs.className='nwReferences';tools.hidden=true;
+   match.textContent='Find Sets with saved frame';
+   for(const b of [jump,show,saveFrame,restore,release]){b.dataset.edit='1';buttons.push(b)}
+   tools.append(jump,show,saveFrame,restore,match,release);
+   refs.append(make('strong','Matching frame'),make('span',' · Set searches and Workbench transfers. Thumb changes only the cover.'),cards,tools);
+  }else refs.append(match);
+  panel.append(title,note,video,refs,progress,status,endpoints,row,btn('Close',()=>close()));
   (root.fullscreenElement||root).append(overlay);document.addEventListener('keydown',escape,true);
   video.addEventListener('loadedmetadata',()=>{video.currentTime=original.currentTime||0},{once:true});paint();
+  if(bound.video_sha256)run(inspect);
  }
+ style.textContent+=`
+  .nwReferences{margin:10px 0}.nwReferences>div:first-of-type{display:flex;gap:10px;margin:6px 0;flex-wrap:wrap;font-size:12px}
+  .nwReferences img{display:block;width:170px;height:98px;object-fit:contain;background:#070a15;margin-bottom:4px}
+  .naiWorkflowPanel:has(.nwReferences) video{max-height:35vh}
+  .naiWorkflowPanel .nwEndpoints img:not([src]){display:none}
+  #videoTools button.naiLoopRail[data-nai-loop],.naiFullscreenMarkerRail button.naiLoopRail[data-nai-loop]{white-space:normal!important;line-height:11px!important;min-height:28px!important;height:auto!important;width:50px!important;padding:2px 4px!important}
+ `;
  let queued=false;
  function mount(){queued=false;for(const rail of root.querySelectorAll('#videoTools,.naiFullscreenMarkerRail')){
   if(rail.querySelector('[data-nai-loop]'))continue;
-  const button=btn('Loop',()=>{const video=rail.closest('.stage,.naiTriplePane,.naiThirdMedia')?.querySelector('video');if(video)editor(video).catch(e=>alert(e.message))});button.className='naiLoopRail';button.dataset.naiLoop='1';button.title='Edit loop or select a matching frame';rail.append(button);
+  const button=btn('Loop & frame',()=>{const video=rail.closest('.stage,.naiTriplePane,.naiThirdMedia')?.querySelector('video');if(video)editor(video).catch(e=>alert(e.message))});button.className='naiLoopRail';button.dataset.naiLoop='1';button.title='Edit loop or select a matching frame';rail.append(button);
  }}
  const observer=new MutationObserver(()=>{if(!queued){queued=true;queueMicrotask(mount)}});observer.observe(root,{childList:true,subtree:true});mount();
  root.naiVideoWorkflow={editor,playLoop,stop,identity};

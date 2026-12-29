@@ -35,11 +35,30 @@ def decode(tool, path, *args):
     return proc.stdout, proc.stderr.decode(errors='replace')
 
 
-def duration(tool, path):
+def stepped_frame_key(stamp, frame):
+    # A path can be replaced while a decoded still is on screen.
+    key = hashlib.sha256(f"{stamp}:{frame['seconds']}:".encode())
+    key.update(frame['image'])
+    return key.hexdigest()
+
+
+def check_stepped_frame(body, stamp, frame):
+    if 'step_key' in body and body['step_key'] != stepped_frame_key(stamp,frame):
+        raise ValueError('The paused picture changed. Reopen the video and select the frame again.')
+
+
+def duration(tool, path, *, timeline=None):
     _, log = decode(tool, path, '-i', str(path))
     m = re.search(r'Duration:\s*(\d+):(\d+):([\d.]+)', log)
     if not m:
         raise ValueError('Could not read the video duration.')
+    if timeline is not None:
+        # Automatic JPEG timestamps were normalized by -start_at_zero. The
+        # manual decoder and MP4 player keep the original presentation clock.
+        start = re.search(r'\bstart:\s*([-+0-9.eE]+)',log[m.end():].partition('\n')[0])
+        timeline['origin'] = float(start[1]) if start and math.isfinite(float(start[1])) else None
+        from organizer import runtime_helpers
+        timeline['track'] = runtime_helpers()['video_stream_override'](log)
     seconds = int(m[1])*3600 + int(m[2])*60 + float(m[3])
     if not 0 < seconds <= 7*86400:
         raise ValueError('Unsupported duration.')
@@ -55,10 +74,10 @@ def timestamps(seconds):
     return np.linspace(trim, seconds-trim, count).tolist()
 
 
-def sample(tool, path, at):
+def sample(tool, path, at, track='0:V:0'):
     # showinfo records the actual decoded PTS, including variable-rate sources.
     data, log = decode(tool, path, '-copyts', '-start_at_zero', '-ss', str(at), '-i', str(path),
-                       '-map', '0:V:0', '-an', '-sn', '-frames:v', '1', '-vf',
+                       '-map', track, '-an', '-sn', '-frames:v', '1', '-vf',
                        "scale='min(640,iw)':'min(640,ih)':force_original_aspect_ratio=decrease,showinfo",
                        '-q:v', '3', '-f', 'image2pipe', '-c:v', 'mjpeg', 'pipe:1')
     m = re.search(r'\bpts_time:\s*([0-9.eE+-]+)', log)
@@ -295,22 +314,37 @@ def visible_samples(candidates, limit):
     return sorted(chosen, key=lambda row:row[1])
 
 
-def scan_clip(org, db, tool, path, stamp, encode, detector, crop_feature):
+def scan_clip(org, db, tool, path, stamp, encode, detector, crop_feature, *, timeline=None):
     mode = '-pose' if detector.worker else '-center'
-    key = cache_key(path, stamp, org.recipe+mode)
+    base = cache_key(path, stamp, org.recipe+mode)
+    if timeline is None:
+        timeline = {}
+    # Existing single-track samples need only a one-time metadata probe.
+    # Keep first-track rows intact when a different track is the default.
+    row = db.execute('SELECT origin,track FROM time_origins WHERE clip=?',(base,)).fetchone()
+    if row:
+        timeline.update(origin=row[0],track=row[1])
+    else:
+        timeline['duration'] = duration(tool,path,timeline=timeline)
+        if stat_key(path)!=stamp:
+            raise ValueError('Video changed during analysis.')
+        with db:
+            db.execute('INSERT INTO time_origins VALUES (?,?,?)',(base,timeline.get('origin',0.),timeline.get('track')))
+    track = timeline.get('track')
+    key = base if track is None else f'{base}-track-{track}'
     frames = []
     saved = db.execute('SELECT seconds, vector FROM samples WHERE clip=? ORDER BY seconds', (key,)).fetchall()
     if saved:
         return key, [(t, np.frombuffer(v, dtype=np.float32)) for t,v in saved], True
     seen = set()
     samples = []
-    anchors = timestamps(duration(tool, path))
+    anchors = timestamps(timeline.get('duration') or duration(tool, path))
     # Screen intermediate moments before spending full model inference on them.
     candidates = []
     for at in np.linspace(anchors[0], anchors[-1], 2*len(anchors)-1):
         check(org)
         try:
-            seconds, image = sample(tool, path, at)
+            seconds, image = sample(tool, path, at) if track is None else sample(tool, path, at, f'0:{track}')
         except ValueError:
             continue
         if seconds in seen:
@@ -681,6 +715,8 @@ def start(org, body, helpers):
                     photos=len(items), missing=outside, samples=0, library_only=library_only)
         scan.update(paused=False, resumed=0, sources=sources)
         scan['at'] = at
+        if at is not None and 'step_key' in body:
+            scan['step_key'] = body['step_key']
         org.video_scan = scan
         org.cancel.clear()
         org.job = dict(phase=scan['phase'], running=True, done=0, total=len(clips), issues=[], eta_seconds=None)
@@ -783,6 +819,7 @@ def run(org, scan, helpers, model_root, groups, items, known, sources, singles, 
         with closing(sqlite3.connect(org.engine.state_dir/'video-samples.sqlite3')) as db:
             db.execute('CREATE TABLE IF NOT EXISTS clothing(clip TEXT,seconds REAL,colors TEXT,vector BLOB,PRIMARY KEY(clip,seconds))')
             db.execute('CREATE TABLE IF NOT EXISTS samples(clip TEXT,seconds REAL,vector BLOB,image BLOB,PRIMARY KEY(clip,seconds))')
+            db.execute('CREATE TABLE IF NOT EXISTS time_origins(clip TEXT PRIMARY KEY,origin REAL,track INTEGER)')
             details = None
             if singles and scan['library_only'] and len(scan['results'])<scan['total']:
                 crops,hues=[],[]
@@ -809,27 +846,33 @@ def run(org, scan, helpers, model_root, groups, items, known, sources, singles, 
                     if linked(path) or not path.is_file():
                         raise ValueError('Missing or linked video.')
                     stamp = stat_key(path)
-                    key, frames, reused = scan_clip(org,db,tool,path,stamp,encode,detector,crop_feature)
+                    timeline = {}
+                    key, frames, reused = scan_clip(org,db,tool,path,stamp,encode,detector,crop_feature,timeline=timeline)
+                    origin = timeline.get('origin',0.)
                     post_ids = {i for post in sources[ident] for i in by_post.get(post,()) if len(by_post.get(post,()))<=40}
                     focused,colors = outfit_details(db,key,frames,crop_feature,detector,org)
                     check(org)
                     choices, more = compare(groups,ids,matrix,frames,index_data,post_ids,focused=focused,colors=colors) if ids else ([],None)
                     choices.extend(individual_choices(singles,single_index,frames,focused,post_ids,False,details,colors))
-                    result = dict(id=ident, stamp=stamp, key=key, choices=choices, sampled=len(frames),
+                    result = dict(id=ident, stamp=stamp, key=key, choices=choices, sampled=len(frames), origin=origin,
                                   singles=len(singles),colors=colors,
                                   checked=checked, skipped=len(groups)-checked, missing=scan['missing'], more=more)
                     if scan['at'] is not None:
                         check(org)
                         try:
                             picked = helpers()['video_frame_data'](path,scan['at'],org.engine.state_dir/'video-tools',capture=True)
+                            check_stepped_frame(scan,stamp,picked)
                             t = picked['seconds']
-                            vector = next((v for s,v in frames if s==t),None)
+                            vector = next((v for s,v in frames if origin is not None and abs(s+origin-t)<=1e-6),None)
                             if vector is None:
                                 _,vector = encode(io.BytesIO(picked['image']))
                             if stat_key(path)!=stamp:
                                 raise ValueError('The video changed. Scan again.')
                             one=[(t,vector)]
-                            detail,palette = outfit_details(db,key+'-manual',one,crop_feature,detector,org,picked['image'])
+                            # Older decoders could return another JPEG at this timestamp.
+                            # Only reuse a manual crop when the actual captured bytes match.
+                            crop_key=key+'-manual-'+hashlib.sha256(picked['image']).hexdigest()
+                            detail,palette = outfit_details(db,crop_key,one,crop_feature,detector,org,picked['image'])
                             extra,result['manual_more'] = compare(groups,ids,matrix,one,index_data,manual=True,focused=detail,colors=palette) if ids else ([],None)
                             extra.extend(individual_choices(singles,single_index,one,detail,(),True,details,palette))
                             result['manual_colors']=palette
@@ -954,7 +997,8 @@ def library_videos(org):
         out['library:'+item['id']] = dict(path=path, digest=item['sha256'],
             origins=(item.get('source') or {}).get('origins',[]),
             name=item.get('original_name') or path.name, assigned=item['id'] in assigned,
-            seconds=(item.get('video_match_frame') or {}).get('seconds'))
+            seconds=(item.get('video_match_frame') or {}).get('seconds'),
+            reference=item.get('video_match_frame'))
     return out
 
 
@@ -1000,8 +1044,19 @@ def prepare_approval(org, body, helpers):
     if saved and saved['sha']==digest:
         record = saved
     else:
-        seconds = next((v['seconds'] for v in copies if v['seconds'] is not None),frame['seconds'])
+        prior = next((v for v in copies if v['seconds'] is not None),None)
+        origin = 0. if choice.get('manual') else result.get('origin')
+        if not prior and (origin is None or origin+frame['seconds']<0):
+            raise ValueError('Play the clip, pause on a frame and choose Match this frame.')
+        seconds = prior['seconds'] if prior else round(origin+frame['seconds'],6)
         capture = helpers()['video_frame_data'](path,seconds,org.engine.state_dir/'video-tools',capture=True)
+        if prior:
+            existing = prior.get('reference')
+            if seconds!=capture['seconds'] or (existing and (existing.get('video_sha256')!=digest
+                    or hashlib.sha256(capture['image']).hexdigest()!=existing.get('sha256'))):
+                raise ValueError('This saved Library frame could not be verified. Review the reference before adding this video.')
+        elif abs(capture['seconds']-seconds)>.00001:
+            raise ValueError('Could not verify the comparison time. Pause the video and choose Match this frame.')
         record = org.video_record(path,stamp,digest,capture,library_key=body['id'] if library else None)
     with org.lock, org.bulk.lock:
         org.check_collection_idle(body)

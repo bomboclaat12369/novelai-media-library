@@ -1,11 +1,11 @@
 {
   "schema": 1,
-  "id": "finish-queued-previews-2.9.93",
+  "id": "compare-and-resume-2.9.94",
   "components": [
     "standalone",
     "runtime",
     "workbench"
   ],
   "publish": true,
-  "workbench_notes": "New Keep all decisions protect the selected copies across folder changes and restarts. Duplicate intake respects pairs you marked Different. Companion resumes interrupted previews for new photo imports and shows more varied Set examples."
+  "workbench_notes": "Video Set matching follows the selected frame through stepping, saving and transfer. Workbench waits for the active collection before editing. In Library, Loop & frame lets you check or change a saved choice. Resume Set review in the same tab and compare a competing Outfit suggestion."
 }

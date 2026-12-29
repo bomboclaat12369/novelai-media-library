@@ -203,8 +203,89 @@ class OutfitMatcher:
         self.vector_cache = {}
         self.scene_vector_cache = {}
         self.query_cache = {}
+        self.scan_instance = uuid.uuid4().hex
+        self.scan_returns = {}
         self.cache_hits = 0
         self.encoded_images = 0
+
+    @staticmethod
+    def _return_key(body):
+        number = body.get('scan_number')
+        if type(number) is not int or not 0 < number < 2**53:
+            raise ValueError('Invalid scan number.')
+        return (str(body.get('character_id','')), str(body.get('target_set_id','')),
+                str(body.get('matching_mode','')), number)
+
+    def _check_photoshoot(self, body, outfit_id=None):
+        # Called under both locks. Only a live, full Photoshoot disagreement may
+        # request this preview. Neither the hint nor this check grants assignment.
+        if 'photoshoot_number' not in body:
+            return
+        owner, target, mode, _ = self._return_key(body)
+        number = body['photoshoot_number']
+        mid = str(body.get('compare_photo', ''))
+        parent = self.scan_returns.get((owner, '', 'photoshoot', number)) if type(number) is int else None
+        source = self.contexts.get(parent, {})
+        if (target or mode != 'outfit' or not parent or source.get('hint_revision') != self.store.revision
+                or source.get('scan_hints', {}).get(mid, {}).get('outfit_choice') != 'outside'):
+            raise ValueError('This photo comparison is no longer current. Return to Photoshoot.')
+        if self._validate_match_media(source, mid).get('in_purgatory'):
+            raise ValueError('This photo is in Purgatory.')
+        if not outfit_id:
+            if len(self.jobs) >= 8 and next(iter(self.jobs)) == parent:
+                raise ValueError('Starting Outfit would close this Photoshoot scan. Return to Photoshoot to keep your place.')
+            return
+        job = self.jobs[outfit_id]
+        if not job['running'] and not job.get('cancelled') and not job.get('error'):
+            row = next((r for r in job['scan_results'] if r['media_id'] == mid), None)
+            if row and row['results']:
+                self._validate_match_media(self.contexts[outfit_id], mid)
+                for example in row['results'][0]['matches']:
+                    self._validate_match_media(source, example)
+                    self._validate_match_media(self.contexts[outfit_id], example)
+
+    def _validate_recheck(self, body, fresh_id=None):
+        # The prior scan identifies a photo only. Its rankings never transfer.
+        if 'recheck_number' not in body:
+            return
+        owner, target, mode, number = self._return_key(body)
+        old = body['recheck_number']
+        mid = str(body.get('recheck_photo', ''))
+        prior = self.scan_returns.get((owner, '', 'photoshoot', old)) if type(old) is int else None
+        context = self.contexts.get(prior, {})
+        if (target or mode != 'photoshoot' or old == number or not prior
+                or context.get('return_revision') != self.store.revision
+                or context.get('scan_hints', {}).get(mid, {}).get('outfit_choice') != 'outside'):
+            raise ValueError('This photo recheck is no longer available. Start a new scan.')
+        if not fresh_id and len(self.jobs) >= 8 and next(iter(self.jobs)) == prior:
+            raise ValueError('This recheck would lose the original scan. Start a new scan instead.')
+        if fresh_id and (self.jobs[fresh_id]['running'] or self.jobs[fresh_id].get('cancelled')):
+            return
+        try:
+            photo = self._validate_match_media(context, mid)
+            if fresh_id:
+                self._validate_match_media(self.contexts[fresh_id], mid)
+                path, _ = self._checked_image(photo, self.store.root.resolve())
+                if self.store._hash_file(path) != photo.get('sha256'):
+                    raise ValueError('The photo changed. Start a new scan.')
+        except OSError:
+            raise ValueError('This photo is unavailable. Start a new scan.') from None
+        if photo.get('in_purgatory') or any(mid in s.get('media_ids', []) for table in ('sets','review_sets')
+                                            for s in self.store.data.get(table, []) if s.get('character_id') == owner):
+            raise ValueError('This photo is no longer available to recheck.')
+
+    def resume_scan(self, body):
+        # Exact lookup only, never discover jobs by person or return an expired result.
+        key = self._return_key(body)
+        with self.lock, self.store.lock:
+            ident = self.scan_returns.get(key)
+            context = self.contexts.get(ident)
+            if (body.get('scan_instance') != self.scan_instance or not context or
+                    context.get('return_revision') != self.store.revision):
+                raise ValueError('This scan expired or the Library changed. Start a new scan.')
+            self._check_photoshoot(body, ident)
+            self._validate_recheck(body, ident)
+            return self.status(ident)
 
     def status(self, ident):
         with self.lock:
@@ -216,6 +297,10 @@ class OutfitMatcher:
                 with self.store.lock:
                     data = self.store.data
                     snapshot['scan_revision'] = self.store.revision
+                    context = self.contexts[ident]
+                    if context.get('hint_revision') == self.store.revision:
+                        for row in snapshot['scan_results']:
+                            row.update(context['scan_hints'].get(row['media_id'], {}))
                     assigned = {mid for table in ('sets', 'review_sets') for group in data.get(table, [])
                                 if group.get('kind', 'set') == 'set' and group['character_id'] == snapshot['character_id']
                                 for mid in group['media_ids']}
@@ -280,15 +365,26 @@ class OutfitMatcher:
             candidates = copy.deepcopy(media)
             query = copy.deepcopy(media.get(media_id))
             revision = self.store.revision
+            receipt = self._return_key(body) if scan and 'scan_number' in body else None
+            if receipt and (body.get('scan_instance') != self.scan_instance or receipt in self.scan_returns
+                            or receipt[:3] != (owner,target_set_id,mode)):
+                raise ValueError('Scan changed. Reopen Scan for Sets.')
+            if receipt:
+                self._check_photoshoot(body)
+                self._validate_recheck(body)
             if len(self.jobs) >= 8:
                 expired = next(iter(self.jobs))
                 self.jobs.pop(expired)
-                self.contexts.pop(expired, None)
+                old = self.contexts.pop(expired, {})
+                self.scan_returns.pop(old.get('return_key'), None)
             ident = uuid.uuid4().hex
             self.jobs[ident] = {'id': ident, 'character_id': owner, 'matching_mode': mode, 'scan': scan, 'running': True, 'phase': 'Preparing Set scan' if scan else 'Preparing ' + mode + ' search', 'done': 0, 'total': len(candidates), 'results': [], 'individual_results': [], 'scan_results': [], 'assigned_ids': [], 'issues': []}
             self.contexts[ident] = {'owner': owner, 'media': copy.deepcopy(candidates), 'stamps': {}, 'query_id': (media_id or source_id) if not scan else '', 'target_set_id': target_set_id, 'example_ids': list(dict.fromkeys(example_ids)), 'example_bytes': example_bytes,
                                     'held_ids': {mid for group in self.store.data.get('review_sets', [])
                                                  if group['character_id'] == owner for mid in group['media_ids']}}
+            if receipt:
+                self.scan_returns[receipt] = ident
+                self.contexts[ident].update(return_key=receipt, return_revision=revision)
             if video_source:
                 self.contexts[ident]['media'][video_source['id']]=video_source
                 self.contexts[ident]['stamps'][video_source['id']]=self._stamp(video_source)
@@ -606,17 +702,24 @@ class OutfitMatcher:
                 target_ids = [mid for mid in vectors if not scan or mid in grouped]
                 matrix = self.np.stack([vectors[mid] for mid in target_ids]) if target_ids else None
                 scene_matrix = self.np.stack([scenes[mid] for mid in target_ids]) if photoshoot and target_ids else None
-                def compare(views, scene_views=None):
+                target = self.contexts[ident].get('target_set_id') if scan else None
+                def compare(views, scene_views=None, outfit_top=None):
                     if matrix is None:
                         return {}
                     values = views @ matrix.T
                     if photoshoot:
+                        if outfit_top is not None:
+                            # Keep Outfit's own best orientation before scene weighting.
+                            best = self.np.clip(values.max(axis=0), -1, 1)
+                            outfit_top.extend(target_ids[i] for i in self.np.flatnonzero(best >= best.max() - 1e-6))
                         # Score each orientation coherently before taking the best one.
                         # Setting and surrounding detail outweigh clothing; no skin/face classifier.
                         values = .10 * values + .55 * (scene_views[:, 0] @ scene_matrix[:, 0].T) + .35 * (scene_views[:, 1] @ scene_matrix[:, 1].T)
                     values = self.np.clip(values.max(axis=0), -1, 1)
+                    if target:
+                        return values
                     return {mid: float(values[i]) for i, mid in enumerate(target_ids)}
-                def query_scores(item, data=None):
+                def query_scores(item, data=None, outfit_top=None):
                     self._check_cancel(ident)
                     if item and item['id'] not in vectors:
                         raise ValueError('A query or selected example could not be checked. Check its original file or remove the example.')
@@ -627,16 +730,50 @@ class OutfitMatcher:
                         self._check_cancel(ident)
                         scene = scenes[item['id']] if item else self._uploaded_vector(data, scene=True)
                         scene_views = self._orientations(db, item, data, scene, scene=True)
-                    return compare(views, scene_views)
+                    return compare(views, scene_views, outfit_top)
                 results = [];individuals = [];scan_results = []
                 if scan:
                     self.update(ident, phase='Checking non-set images against existing Sets', done=0, total=len(ungrouped))
+                    targets = [s for s in sets if s['id'] == target] if target else sets
+                    # Context only. Never add a competing Set to the authorized results.
+                    peers = set()
+                    hints = {}
+                    memberships = {}
+                    if photoshoot and not target:
+                        for group in sets:
+                            for k in group['media_ids']:
+                                if k in vectors:
+                                    eligible = not (group.get('in_purgatory') or k in held or candidates[k].get('in_purgatory'))
+                                    memberships[k] = group['id'] if eligible and k not in memberships else None
+                    if target and not targets[0].get('in_purgatory'):
+                        peers = {k for s in sets if s['id'] != target and not s.get('in_purgatory')
+                                 for k in s['media_ids'] if k in vectors and k not in held
+                                 and not candidates[k].get('in_purgatory')}
+                    if target:
+                        # Keep the same matrix and angles. Only the requested Set needs Python scores.
+                        members = set(targets[0]['media_ids'])
+                        peers.difference_update(members)
+                        columns = [(i,k) for i,k in enumerate(target_ids) if k in members]
+                        outside = self.np.array([i for i,k in enumerate(target_ids) if k in peers], dtype=self.np.intp)
                     for index, mid in enumerate(ungrouped):
                         self._check_cancel(ident)
                         if mid in vectors:
                             try:
-                                targets = [s for s in sets if s["id"] == self.contexts[ident]["target_set_id"]] if self.contexts[ident].get("target_set_id") else sets
-                                ranked = self._rank_sets(targets, query_scores(candidates[mid]), vectors)
+                                top = [] if memberships else None
+                                scores = query_scores(candidates[mid], outfit_top=top)
+                                if target:
+                                    values = scores
+                                    scores = {k: float(values[i]) for i,k in columns}
+                                ranked = self._rank_sets(targets, scores, vectors)
+                                if peers and ranked and float(values[outside].max()) - ranked[0]['score'] >= .025:
+                                    hints[mid] = {'higher_elsewhere': True}
+                                if top and len(ranked) > 1 and ranked[0]['score'] - ranked[1]['score'] > 1e-6:
+                                    # Abstain on a tie, shared winner or unavailable evidence.
+                                    leaders = {memberships[k] for k in top}
+                                    leader = next(iter(leaders)) if len(leaders) == 1 else None
+                                    if leader and leader != ranked[0]['set_id'] and memberships.get(ranked[0]['matches'][0]) == ranked[0]['set_id']:
+                                        choice = next((i for i,r in enumerate(ranked,1) if r['set_id'] == leader), 'outside')
+                                        hints[mid] = {'outfit_choice': choice}
                                 row = self._description(candidates[mid])
                                 row.update(results=ranked, stronger=self._stronger_lead(ranked))
                                 scan_results.append(row)
@@ -673,6 +810,8 @@ class OutfitMatcher:
                     if self._catalog_signature(sets, candidates) != self._catalog_signature(live_sets, live_media):
                         raise ValueError('Set images changed during search. Run the search again to refresh results.')
             searchable_sets = sum(any(mid in vectors for mid in group.get('media_ids', [])) for group in sets)
+            if scan and hints and not issues and searchable_sets == len(sets):
+                self.contexts[ident].update(hint_revision=revision, scan_hints=hints)
             self.update(ident, results=results, individual_results=individuals, scan_results=scan_results,
                         query_sets=[{'set_id': group['id'], 'name': group['name']} for group in sets if self.contexts[ident]['query_id'] in group.get('media_ids', [])],
                         issues=issues, unsearchable_sets=len(sets)-searchable_sets, indexed_images=len(vectors),
@@ -706,6 +845,14 @@ class OutfitMatcher:
         ident, mid, sid = str(body.get('job_id', '')), str(body.get('media_id', '')), str(body.get('set_id', ''))
         with self.lock, self.store.lock:
             job, context = self._completed(ident)
+            if 'photoshoot_number' in body:
+                # A guided review may only narrow an ordinary scan confirmation.
+                key = self._return_key(body)
+                if (body.get('scan_instance') != self.scan_instance or self.scan_returns.get(key) != ident
+                        or body.get('compare_photo') != mid or context.get('return_revision') != self.store.revision
+                        or job.get('issues') or job.get('unsearchable_sets')):
+                    raise ValueError('This Outfit review changed. Return to Photoshoot.')
+                self._check_photoshoot(body, ident)
             row = next((r for r in job['scan_results'] if r['media_id'] == mid), None)
             result = next((r for r in row['results'] if r['set_id'] == sid), None) if row else None
             target = self.store.set_item(sid)
@@ -2017,16 +2164,41 @@ def local_video_tool(cache):
             sys.path.insert(0,str(deps));import importlib;importlib.invalidate_caches();import imageio_ffmpeg
         return imageio_ffmpeg.get_ffmpeg_exe()
 
+def video_stream_override(log):
+    # Chromium uses the first default picture track, or the first playable
+    # one if none is marked. FFmpeg alone can prefer a larger alternate.
+    # 0:V:0 already excludes embedded covers and thumbnails.
+    inputs=log.partition('Stream mapping:')[0]
+    tracks=re.findall(r'(?m)^ *Stream #0:(\d+)[^:\r\n]*: Video: ([^\r\n]+)',inputs)
+    pictures=[(int(index),details) for index,details in tracks
+              if not any(flag in details for flag in ('(attached pic)','(timed thumbnails)','(still image)'))]
+    for position,(index,details) in enumerate(pictures):
+        if '(default)' in details:
+            return index if position else None
+    return None
+
+
 def video_frame_data(path,at,cache,direction=0,capture=False):
     at=float(at)
     if not math.isfinite(at) or at<0 or at>7*86400:raise ValueError('Choose a valid video timestamp.')
     if direction not in (-1,0,1):raise ValueError('Choose previous or next frame.')
     tool=local_video_tool(cache);start=max(0,at-2)
-    command=[tool,'-hide_banner','-nostdin','-copyts','-ss',str(start),'-i',str(path),'-t','4.2',
-        '-vf','showinfo','-an','-sn','-f','null','-']
-    result=subprocess.run(command,capture_output=True,timeout=120,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
-    if result.returncode:raise ValueError('The local video decoder could not read this clip.')
-    times=sorted(set(float(t) for t in re.findall(r'\bpts_time:([0-9.eE+-]+)',result.stderr.decode(errors='replace'))))
+    # Player time includes MP4 start offsets. Seek in that clock on both passes.
+    # Trim explicitly so accurate seeking cannot add the start offset a second time.
+    source=[tool,'-hide_banner','-nostdin','-copyts','-seek_timestamp','1','-noaccurate_seek',
+            '-ss',str(start),'-i',str(path),'-map']
+    def probe(track):
+        command=source+[track,'-vf',f'trim=start={start}:end={start+4.2},showinfo','-an','-sn','-f','null','-']
+        result=subprocess.run(command,capture_output=True,timeout=120,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+        if result.returncode:raise ValueError('The local video decoder could not read this clip.')
+        return result.stderr.decode(errors='replace')
+    track='0:V:0'
+    log=probe(track)
+    alternate=video_stream_override(log)
+    if alternate is not None:
+        track=f'0:{alternate}'
+        log=probe(track)
+    times=sorted(set(float(t) for t in re.findall(r'\bpts_time:([0-9.eE+-]+)',log)))
     times=[t for t in times if math.isfinite(t) and t>=0]
     if not times:raise ValueError('No video frames found near this position.')
     current=max((t for t in times if t<=at+1e-6),default=times[0])
@@ -2035,9 +2207,12 @@ def video_frame_data(path,at,cache,direction=0,capture=False):
     else:chosen=current
     data={'seconds':chosen,'times':times,'exact':True}
     if capture:
-        # Select the same presentation timestamp, then encode an uncropped frame.
-        command=[tool,'-hide_banner','-loglevel','error','-nostdin','-ss',str(chosen),'-i',str(path),
-            '-frames:v','1','-vf','scale=min(1920\\,iw):-2','-f','image2pipe','-vcodec','mjpeg','-q:v','2','-']
+        # Repeat the same bounded seek. A separate precise input seek can skip
+        # over the chosen frame on variable-rate streams.
+        index=times.index(chosen)
+        command=source+[track,'-loglevel','error','-frames:v','1','-an','-sn',
+            '-vf',f'trim=start={start}:end={start+4.2},select=eq(n\\,{index}),scale=min(1920\\,iw):-2',
+            '-fps_mode','passthrough','-f','image2pipe','-vcodec','mjpeg','-q:v','2','-']
         result=subprocess.run(command,capture_output=True,timeout=120,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
         if result.returncode or not result.stdout:raise ValueError('Could not capture the selected frame.')
         data['image']=result.stdout
@@ -5287,6 +5462,10 @@ class LibraryStore:
         return hashlib.sha256(TrackingJournal.encode([group, identity, self._scan_placement(media)]).encode()).hexdigest()
 
     def _scan_patch(self, previous, entry):
+        # Follow just this scan's own assignments and Undo, never a concurrent edit.
+        context = self.outfit_matcher.contexts.get(entry['scan_job'])
+        if context and context.get('return_revision') == previous:
+            context['return_revision'] = self.revision
         # A hold advances the revision but never adds a public Set or changes placement.
         if entry['held']:
             return self._library_patch(previous, [])
@@ -5953,6 +6132,36 @@ class LibraryStore:
         if session['issues']:raise ValueError('Resolve the preview issues first.')
         return session
 
+    def _checked_organizer_frame(self,path,record,current=None):
+        # Workbench hashes the JPEG used for analysis. Seconds alone are
+        # ambiguous across decoder versions, especially with MP4 offsets.
+        seconds=record.get('frame_seconds')
+        if seconds is None:return
+        expected=record.get('analysis_sha')
+        if (record.get('media_type')!='video' or not isinstance(expected,str)
+                or not re.fullmatch('[0-9a-f]{64}',expected)):
+            raise ValueError('Verify the video reference in Workbench and preview again.')
+        if isinstance(seconds,bool) or not isinstance(seconds,(int,float)) or not 0<=seconds<=7*86400:
+            raise ValueError('Check the saved video reference time in Workbench.')
+        if current is not None:
+            if (not isinstance(current,dict) or current.get('sha256')!=expected
+                    or current.get('video_sha256')!=record['sha'] or current.get('seconds')!=seconds):
+                raise ValueError('A different video reference is saved in the Library. Review it before transferring.')
+            name=current.get('stored_rel')
+            if not isinstance(name,str) or not name.startswith('thumbnails/'):
+                raise ValueError('Check the saved Library frame before transferring.')
+            try:
+                existing=self._checkpoint_target(name)
+                if not existing.is_file() or self._hash_file(existing)!=expected:
+                    raise ValueError('Saved matching frame changed. Check it in the Library.')
+            except OSError as exc:
+                raise ValueError('Could not verify the saved Library frame.') from exc
+            return
+        frame=video_frame_data(path,seconds,self.root/'.video-tools',capture=True)
+        if frame['seconds']!=seconds or hashlib.sha256(frame['image']).hexdigest()!=expected:
+            raise ValueError('Video reference differs from the saved frame. Review the original in Workbench and preview again.')
+        return frame
+
     def organizer_import(self,body):
         with self.lock:
             session=self._organizer_session(body.get('token'));ident=body.get('id')
@@ -5960,13 +6169,12 @@ class LibraryStore:
             if not row:raise ValueError('Image is not in this preview.')
             existing=next((m for m in self.data['media']+self.data.get('rapid_queue',[]) if m['character_id']==session['owner'] and m['sha256']==row['sha']),None)
             if existing:
+                if existing.get('media_type')=='video':
+                    self._checked_organizer_frame(self.root/existing['stored_rel'],session['catalog'][ident],existing.get('video_match_frame'))
                 self._source_observation(existing, {'kind':'organizer'}, row['name'], session['catalog'][ident])
                 self.save()
                 if self.rapid_item(existing['id']):session['reused_pending'].add(ident)
                 session['mapping'][ident]=existing['id']
-                seconds=session['catalog'][ident].get('frame_seconds')
-                if existing.get('media_type')=='video' and seconds is not None:
-                    self.video_workflow(existing['id'],'frame',{'seconds':seconds})
                 return {'id':existing['id'],'reused':True}
         path=Path(row['path']);temp=self.root/'.incoming'/('organizer-'+uuid.uuid4().hex+'.part');temp.parent.mkdir(exist_ok=True)
         try:
@@ -5984,14 +6192,13 @@ class LibraryStore:
                     session['mapping'][ident]=result['item']['id'];resolution['expected_sha']=row['sha']
                     session['fingerprint']=self._organizer_fingerprint(session['owner'])
                     return {'id':result['item']['id'],'reused':True,'replaced':True}
+            # Preflight against the verified source. Only Apply can publish a
+            # reference, after membership, conflicts and current media are checked.
+            if content_type.startswith('video/'):
+                self._checked_organizer_frame(temp,session['catalog'][ident])
             item,reused=self._register_file(temp,row['name'],session['owner'],[],
                 {'kind':'organizer','organizer_pending':True,'original_path':str(path),'origins':session['catalog'][ident].get('origins',[])},content_type)
             with self.lock:session['mapping'][ident]=item['id']
-            # Recreate the attached reference from the verified video bytes;
-            # never trust an arbitrary sidecar path supplied by the organizer.
-            seconds=session['catalog'][ident].get('frame_seconds')
-            if item.get('media_type')=='video' and seconds is not None:
-                self.video_workflow(item['id'],'frame',{'seconds':seconds})
             return {'id':item['id'],'reused':reused}
         finally:temp.unlink(missing_ok=True)
 
@@ -6085,8 +6292,40 @@ class LibraryStore:
             if not any(isinstance(old, dict) and {'receipt_sha256': digest, **old} == origin for old in origins):
                 origins.append(copy.deepcopy(origin))
 
+    def _organizer_frame_sources(self,session,mode):
+        # A stored frame can survive removal or replacement of its original.
+        skipped={c['id'] for c in session['conflicts']} if mode=='skip' else set()
+        catalog=session['catalog']
+        selected={i for g in session['groups'] if not g['already_applied']
+                  for i in g['source_members'] if i not in skipped and catalog[i].get('frame_seconds') is not None}
+        sources={}
+        for ident in selected:
+            media=self.media_item(session['mapping'].get(ident,''))
+            if (not media or media['character_id']!=session['owner'] or media.get('media_type')!='video'
+                    or media['sha256']!=catalog[ident]['sha']):
+                raise ValueError('Video reference source changed. Preview again.')
+            path=self._checkpoint_target(media['stored_rel'])
+            try:
+                if not path.is_file():raise ValueError('The original video for a reference is missing. Recover it and preview again.')
+                stat=path.stat()
+            except OSError as exc:
+                raise ValueError('Could not check the original video for a reference.') from exc
+            sources[ident]=(path,media['sha256'],media['id'],stat.st_dev,stat.st_ino,stat.st_size,stat.st_mtime_ns,stat.st_ctime_ns)
+        return sources
+
     @TrackingJournal.action("manual")
     def organizer_apply(self,body):
+        # Hash only selected originals, outside the Library lock. A completed
+        # transfer already has a receipt and needs no files to retrieve it.
+        with self.lock:
+            preview=self._organizer_session(body.get('token'))
+            sources={} if preview.get('receipt_key') else self._organizer_frame_sources(preview,body.get('conflicts','move'))
+        for path,digest,*_ in sources.values():
+            try:
+                if self._hash_file(path)!=digest:
+                    raise ValueError('The original video for a reference changed. Check the Library copy and preview again.')
+            except OSError as exc:
+                raise ValueError('Could not read the original video for a reference.') from exc
         with self.lock:
             session=self._organizer_session(body.get('token'))
             key = self._organizer_request_key(body,session['namespace'],session['instance'])
@@ -6110,6 +6349,8 @@ class LibraryStore:
                 media=self.media_item(mapping.get(ident,'')) or pending_by_id.get(mapping.get(ident,''))
                 if not media or media['character_id']!=owner or media['sha256']!=session.get('resolutions',{}).get(ident,{}).get('expected_sha',catalog[ident]['sha']):raise ValueError('Imports are incomplete or changed. Preview again to resume.')
                 if media['id'] in pending_by_id and (ident in set_members or ident not in session.get('reused_pending',set())):raise ValueError('Review queue changed. Preview again.')
+            if session is not preview or sources!=self._organizer_frame_sources(session,mode):
+                raise ValueError('Video reference source changed during verification. Preview again.')
             self.tracking.ingest(TrackingJournal.decode('\n'.join(TrackingJournal.encode(e) for e in session.get('tracking',{}).get('events',[])).encode()))
             checkpoint=self.create_checkpoint({'label':'Before organizer transfer'})
             before=copy.deepcopy(self.data)
@@ -6127,9 +6368,10 @@ class LibraryStore:
                     if item.get('media_type')!='video':continue
                     self._attach_video_receipts(item,catalog[ident])
                     if seconds is None:continue
-                    current=item.get('video_match_frame') or {}
-                    if current.get('seconds')==seconds and current.get('video_sha256')==item['sha256']:continue
-                    frame=video_frame_data(self.root/item['stored_rel'],seconds,self.root/'.video-tools',capture=True)
+                    if catalog[ident]['sha']!=item['sha256']:
+                        raise ValueError('The selected reference belongs to another video. Preview again.')
+                    frame=self._checked_organizer_frame(self.root/item['stored_rel'],catalog[ident],item.get('video_match_frame'))
+                    if frame is None:continue
                     digest=hashlib.sha256(frame['image']).hexdigest();target=self.thumb_dir/(item['id']+'-match-'+digest[:16]+'.jpg')
                     target.parent.mkdir(exist_ok=True);target.write_bytes(frame['image'])
                     item['video_match_frame']={'seconds':frame['seconds'],'sha256':digest,'video_sha256':item['sha256'],'stored_rel':target.relative_to(self.root).as_posix()}
@@ -6137,6 +6379,8 @@ class LibraryStore:
                     if ident in session.get('resolutions',{}):self._tracking_queue.append(self._tracking_event('decision.import_duplicate',mid,{'source':catalog[ident],'choice':session['resolutions'][ident],'actor':'manual'}))
                     if ident in catalog:
                         self._source_observation(self.media_item(mid) or pending_by_id.get(mid), {'kind':'organizer'}, record=catalog[ident])
+                if sources and sources!=self._organizer_frame_sources(session,mode):
+                    raise ValueError('Video reference source changed while applying. Preview again.')
                 links=self.data.setdefault('organizer_links',{}).setdefault(session['namespace'],{})
                 review_mappings={};review_dispositions={};review_count=0;reconciled=0;regular_count=0
                 receipts = (self.data.setdefault('organizer_review_links', {}).setdefault(session['namespace'], {})
@@ -8095,7 +8339,9 @@ class LibraryStore:
                         raise
             saved = character.get('matching_mode')
             default = 'photoshoot' if re.match(r'^mikayla\b', character.get('name', '').strip(), re.I) else 'outfit'
-            return {'character_id': character_id, 'mode': saved if saved in ('outfit', 'photoshoot') else default}
+            return {'character_id': character_id, 'mode': saved if saved in ('outfit', 'photoshoot') else default,
+                    'scan_return_v1': self.outfit_matcher.scan_instance, 'outfit_check_v1': True, 'outfit_review_v1': True,
+                    'scan_recheck_v1': True}
 
     @staticmethod
     def _frame_source(item):
@@ -10688,12 +10934,59 @@ class LibraryStore:
                 self.save()
             return m
 
+    def _video_references(self, media):
+        """Only the immediate prior choice recorded for this clip can be restored."""
+        current=media.get('video_match_frame')
+        previous=None
+        for entry in reversed(self.data.get('undo_history', [])):
+            if (entry.get('media_id')==media['id'] and entry.get('kind')=='fields'
+                    and 'video_match_frame' in entry.get('after',{})):
+                if entry['after']['video_match_frame']==current:
+                    previous=entry['before'].get('video_match_frame')
+                break
+        return current,previous
+
+    def _reference_picture(self, media, ref):
+        if ref is None:return None
+        if not isinstance(ref,dict):raise ValueError('Invalid matching frame.')
+        name=ref.get('stored_rel','')
+        if (ref.get('video_sha256')!=media['sha256'] or not isinstance(name,str) or not name.startswith('thumbnails/')
+                or not isinstance(ref.get('seconds'),(int,float)) or not 0<=ref['seconds']<=7*86400):
+            raise ValueError('The matching frame does not belong to this clip.')
+        path=self._checkpoint_target(name)
+        if not path.is_file() or path.stat().st_size>12*1024*1024:
+            raise ValueError('The saved frame is unavailable.')
+        data=path.read_bytes()
+        if hashlib.sha256(data).hexdigest()!=ref.get('sha256'):
+            raise ValueError('The saved frame has changed.')
+        return dict(seconds=ref['seconds'],sha256=ref['sha256'],jpeg=base64.b64encode(data).decode('ascii'))
+
     @TrackingJournal.action("manual")
     def video_workflow(self,media_id,action,body):
+        reference=action=='reference'
+        op=body.get('action') if reference else None
+        def key(ref):
+            return {'seconds':ref['seconds'],'sha256':ref['sha256']} if ref else None
         with self.lock:
             media=self.media_item(media_id)
             if not media or media.get('media_type')!='video':raise ValueError('Choose a video.')
             original=copy.deepcopy(media);path=self.root/media['stored_rel']
+            if reference:
+                if not media.get('sha256') or body.get('video_sha256')!=media['sha256'] or body.get('character_id')!=media['character_id']:
+                    raise ValueError('The video changed. Reopen the editor.')
+                current,prior=self._video_references(media)
+                if op=='inspect':
+                    saved=self._reference_picture(media,current)
+                    try:previous=self._reference_picture(media,prior)
+                    except (OSError,ValueError):previous=None
+                    return dict(current=saved,previous=previous)
+                if op not in ('preview','save','restore','release') or 'expected' not in body or body['expected']!=key(current):
+                    raise ValueError('The matching frame changed. Reopen the editor.')
+                if op=='release' and (not current or body.get('confirmed') is not True):
+                    raise ValueError('Confirm release of the current matching frame.')
+                path=self._checkpoint_target(media['stored_rel'])
+                stamp=path.stat()
+                action='frame'
             if action=='loop':
                 loop=body.get('loop')
                 if loop is not None:
@@ -10703,14 +10996,45 @@ class LibraryStore:
                     loop={'start':start,'end':end}
                 return self._change_media(media,{'video_loop':loop},'Change video loop')
         if action not in ('step','frame'):raise ValueError('Unknown video action.')
-        frame=video_frame_data(path,body.get('seconds',0),self.root/'.video-tools',int(body.get('direction',0)),capture=action=='frame')
+        if reference and op!='preview' and self._hash_file(path)!=original['sha256']:
+            raise ValueError('The original video changed. No frame was saved.')
+        if op not in ('restore','release'):
+            frame=video_frame_data(path,body.get('seconds',0),self.root/'.video-tools',int(body.get('direction',0)),capture=action=='frame')
         with self.lock:
             media=self.media_item(media_id)
             if not media or media['sha256']!=original['sha256'] or media['stored_rel']!=original['stored_rel']:raise ValueError('Video changed. Select a frame again.')
+            if reference:
+                now=path.stat()
+                if (media['character_id']!=original['character_id'] or media.get('video_match_frame')!=current
+                        or (stamp.st_size,stamp.st_mtime_ns,stamp.st_ino)!=(now.st_size,now.st_mtime_ns,now.st_ino)):
+                    raise ValueError('The video or frame changed. Reopen the editor.')
+                if op=='release':
+                    self._reference_picture(media,current)
+                    return self._change_media(media,{'video_match_frame':None},'Release video matching frame')
+                if op=='restore':
+                    if not prior or key(prior)!=body.get('choice') or self._video_references(media)[1]!=prior:
+                        raise ValueError('The previous frame is no longer available.')
+                    self._reference_picture(media,prior)
+                    self._reference_picture(media,current)
+                    return self._change_media(media,{'video_match_frame':copy.deepcopy(prior)},'Restore video matching frame')
+                chosen=dict(seconds=frame['seconds'],sha256=hashlib.sha256(frame['image']).hexdigest())
+                if len(frame['image'])>12*1024*1024:
+                    raise ValueError('This frame is too large to preview.')
+                if op=='preview':
+                    return dict(**chosen,jpeg=base64.b64encode(frame['image']).decode('ascii'))
+                if chosen!=body.get('choice'):
+                    raise ValueError('The decoded frame changed. Preview again before saving.')
+                self._reference_picture(media,current)
             if action=='step':return frame
             directory=self.root/'thumbnails';directory.mkdir(exist_ok=True)
             digest=hashlib.sha256(frame['image']).hexdigest();target=directory/(media_id+'-match-'+digest[:16]+'.jpg')
-            target.write_bytes(frame['image'])
+            if reference:
+                target=self._checkpoint_target(target.relative_to(self.root).as_posix())
+                if target.exists():
+                    if self._hash_file(target)!=digest:raise ValueError('An existing frame has changed.')
+                else:
+                    with target.open('xb') as f:f.write(frame['image'])
+            else:target.write_bytes(frame['image'])
             return self._change_media(media,{'video_match_frame':{'seconds':frame['seconds'],'sha256':digest,'video_sha256':media['sha256'],
                 'stored_rel':target.relative_to(self.root).as_posix()}},'Select video matching frame')
 
@@ -11645,7 +11969,7 @@ class MediaHandler(BaseHTTPRequestHandler):
                 body = json.loads(self._read_raw(4096).decode('utf-8'))
                 self._send_json(200, self.store.change_video_post(match[1],body))
                 return
-            video_match=re.fullmatch(r'/api/media/([0-9a-f]+)/video-(loop|step|frame)',path)
+            video_match=re.fullmatch(r'/api/media/([0-9a-f]+)/video-(loop|step|frame|reference)',path)
             if video_match:
                 self._send_json(200,self.store.video_workflow(video_match[1],video_match[2],self._read_json()));return
             if path == "/api/duplicate-review/replace":
@@ -11795,6 +12119,9 @@ class MediaHandler(BaseHTTPRequestHandler):
             if match:
                 body = self._read_json()
                 self._send_json(200, self.store.rename_category(match.group(1), str(body.get("name", ""))))
+                return
+            if path == "/api/sets/scan-resume":
+                self._send_json(200, self.store.outfit_matcher.resume_scan(self._read_json()))
                 return
             if path == "/api/sets/scan":
                 self._send_json(200, self.store.outfit_matcher.start(self._read_json(), scan=True))

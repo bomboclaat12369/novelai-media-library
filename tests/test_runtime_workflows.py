@@ -201,6 +201,60 @@ class WorkflowTests(unittest.TestCase):
         self.store.set_favorite(item['id'],True)
         reopened=type(self.store)(self.store.root);self.assertFalse(reopened.media_item(item['id'])['favorite']);self.assertFalse(journal.exists())
 
+    @unittest.skipUnless(shutil.which('ffmpeg'),'FFmpeg fixture unavailable')
+    def test_video_reference_preview_restore_and_conflicts(self):
+        path=self.store.root/'fixture.mp4'
+        subprocess.run(['ffmpeg','-hide_banner','-loglevel','error','-f','lavfi','-i','testsrc2=size=128x96:rate=10:duration=1','-c:v','libx264',str(path)],check=True)
+        clip,_=self.store.import_bytes(path.read_bytes(),'clip.mp4',self.character['id'],[],{},'video/mp4')
+        mid=clip['id']
+        def ref(action,**params):
+            args=dict(video_sha256=clip['sha256'],character_id=clip['character_id'],action=action)
+            return self.store.video_workflow(mid,'reference',{**args,**params})
+        def key(frame):
+            return {k:frame[k] for k in ('seconds','sha256')}
+        self.assertEqual(ref('inspect'),dict(current=None,previous=None))
+        with self.assertRaises(ValueError):ref('inspect',character_id='wrong')
+        first=self.store.video_workflow(mid,'frame',{'seconds':.2})['video_match_frame']
+        history=copy.deepcopy(self.store.data['undo_history'])
+        preview=ref('preview',expected=key(first),seconds=.6)
+        save=dict(expected=key(first),choice=key(preview),seconds=.6)
+        with self.assertRaises(ValueError):ref('save',**{**save,'seconds':.4})
+        self.assertEqual(self.store.data['undo_history'],history)
+        second=ref('save',**save)['video_match_frame']
+        with self.assertRaises(ValueError):ref('save',**save)
+        loop={'start':.1,'end':.8}
+        self.store.video_workflow(mid,'loop',dict(loop=loop))
+        self.store.set_favorite(mid,True)
+        restore=dict(expected=key(second),choice=key(first))
+        self.assertEqual(key(ref('inspect')['previous']),key(first))
+        picture=self.store.root/first['stored_rel']
+        jpeg=picture.read_bytes()
+        picture.write_bytes(b'wrong')
+        self.assertIsNone(ref('inspect')['previous'])
+        with self.assertRaises(ValueError):ref('restore',**restore)
+        picture.write_bytes(jpeg)
+        source=self.store.root/clip['stored_rel']
+        source.write_bytes(bytes(path.stat().st_size))
+        with self.assertRaises(ValueError):ref('restore',**restore)
+        source.write_bytes(path.read_bytes())
+        restored=ref('restore',**restore)
+        self.assertTrue(restored['favorite'])
+        self.assertEqual(restored['video_loop'],loop)
+        self.assertEqual(restored['video_match_frame'],first)
+        self.store.undo_last(self.store.data['undo_history'][-1]['id'])
+        self.assertEqual(key(ref('inspect')['current']),key(second))
+        self.store.clear_undo_history(self.store.data['undo_history'][-1]['id'])
+        self.assertIsNone(ref('inspect')['previous'])
+        with self.assertRaises(ValueError):ref('restore',**restore)
+        with self.assertRaises(ValueError):ref('release',expected=key(second))
+        with self.assertRaises(ValueError):ref('release',expected=key(first),confirmed=True)
+        self.assertEqual(key(ref('inspect')['current']),key(second))
+        self.assertIsNone(ref('release',expected=key(second),confirmed=True)['video_match_frame'])
+        self.assertEqual(key(ref('inspect')['previous']),key(second))
+        self.assertEqual(ref('restore',expected=None,choice=key(second))['video_match_frame'],second)
+        self.assertEqual(source.read_bytes(),path.read_bytes())
+        self.assertEqual(picture.read_bytes(),jpeg)
+
     def test_loop_validation_persistence_and_undo(self):
         video,_=self.store.import_bytes(b'video','clip.mp4',self.character['id'],[],{},'video/mp4')
         for loop in ({'start':4,'end':3},{'start':-1,'end':4},{'start':1,'end':float('nan')}):
@@ -209,6 +263,55 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(saved['video_loop'],{'start':3,'end':4})
         self.assertEqual(type(self.store)(self.store.root).media_item(video['id'])['video_loop'],saved['video_loop'])
         self.assertEqual(self.store.undo_history()['entries'][0]['label'],'Change video loop')
+
+    @unittest.skipUnless(shutil.which('ffmpeg'),'FFmpeg fixture unavailable')
+    def test_video_tracks_follow_the_first_default_and_ignore_covers(self):
+        import io
+        from PIL import Image
+
+        choose=fixtures.RUNTIME['video_stream_override']
+        tracks='  Stream #0:1: Video: h264\n  Stream #0:3(eng): Video: h264'
+        self.assertIsNone(choose(tracks))
+        self.assertIsNone(choose(tracks+' (default) (attached pic)'))
+        self.assertEqual(choose(tracks+' (default)'),3)
+        for default,color,seconds in [(0,'red',.4),(1,'blue',.5)]:
+            with self.subTest(default=default):
+                path=self.store.root/f'tracks-{default}.mp4'
+                subprocess.run(['ffmpeg','-hide_banner','-loglevel','error',
+                    '-f','lavfi','-i','color=red:size=64x48:rate=5:duration=2',
+                    '-f','lavfi','-i','color=blue:size=128x96:rate=10:duration=2',
+                    '-map','0:v','-map','1:v','-c:v','libx264',
+                    '-disposition:v:0','default' if default==0 else '0',
+                    '-disposition:v:1','default' if default==1 else '0',str(path)],check=True)
+                frame=fixtures.RUNTIME['video_frame_data'](path,.59,self.store.root/'.video-tools',capture=True)
+                self.assertAlmostEqual(frame['seconds'],seconds)
+                with Image.open(io.BytesIO(frame['image'])) as image:
+                    red,_,blue=image.convert('RGB').getpixel((10,10))
+                    self.assertEqual('red' if red>blue else 'blue',color)
+
+    @unittest.skipUnless(shutil.which('ffmpeg'),'FFmpeg fixture unavailable')
+    def test_late_frame_on_offset_timeline_matches_saved_pixels(self):
+        import io
+        from PIL import Image
+
+        # One white frame at player time 11.35, far from the only keyframe.
+        path=self.store.root/'offset.mp4'
+        subprocess.run(['ffmpeg','-hide_banner','-loglevel','error','-f','lavfi','-i',
+                        'color=black:size=64x48:rate=10:duration=14','-vf',
+                        "drawbox=color=white:t=fill:enable='eq(n,101)'",
+                        '-c:v','libx264','-g','300','-sc_threshold','0','-output_ts_offset','1.25',str(path)],
+                       check=True)
+        capture=fixtures.RUNTIME['video_frame_data']
+        for direction in (0,-1,1):
+            with self.subTest(direction=direction):
+                frame=capture(path,11.39,self.store.root/'.video-tools',direction,capture=True)
+                self.assertAlmostEqual(frame['seconds'],11.35+direction/10,places=4)
+                with Image.open(io.BytesIO(frame['image'])) as image:
+                    lo,hi=image.convert('L').getextrema()
+                    if direction==0:
+                        self.assertGreater(lo,220)
+                    else:
+                        self.assertLess(hi,35)
 
     @unittest.skipUnless(shutil.which('ffmpeg'),'FFmpeg fixture unavailable')
     def test_real_video_frame_timestamps_and_source_attachment(self):
@@ -222,12 +325,56 @@ class WorkflowTests(unittest.TestCase):
         self.assertTrue((self.store.root/frame['stored_rel']).is_file())
         draft={'format':'folder-organizer-2','scope':'video-test','source_catalog':{'v':{'id':'v','sha':video['sha256'],'path':str(path),'frame_seconds':.2}},
                'sets':[{'id':'clip-set','name':'Clip set','members':['v'],'saved':True}]}
-        plan=self.store.organizer_preview({'character_id':self.character['id'],'draft':draft})
+        def preview():
+            return self.store.organizer_preview({'character_id':self.character['id'],'draft':draft})
+        def refused():
+            plan=preview()
+            with self.assertRaisesRegex(ValueError,'(?i)reference|frame'):
+                self.store.organizer_apply({'token':plan['token']})
+            self.assertFalse(self.store.data.get('sets'))
+        # Neither a bare timestamp nor a verified but different reference may replace the selection.
+        selected=copy.deepcopy(frame)
+        undo_id=self.store.data['undo_history'][-1]['id']
+        refused()
+        self.assertEqual(self.store.media_item(video['id'])['video_match_frame'],selected)
+        evidence=fixtures.RUNTIME['video_frame_data'](path,.2,self.store.root/'.video-tools',capture=True)
+        expected=hashlib.sha256(evidence['image']).hexdigest()
+        record=draft['source_catalog']['v']
+        record.update(media_type='video',analysis_sha=expected)
+        refused()
+        # Identical saved reference bytes cannot stand in for a damaged original.
+        original=self.store.root/video['stored_rel']
+        content=original.read_bytes()
+        record.update(frame_seconds=selected['seconds'],analysis_sha=selected['sha256'])
+        original.unlink()
+        refused()
+        original.write_bytes(bytes(len(content)))
+        refused()
+        original.write_bytes(content)
+        # A change between verification and commit must also be caught.
+        hash_file=self.store._hash_file
+        def change_after_hash(file):
+            value=hash_file(file)
+            if file==original:original.write_bytes(content+b'x')
+            return value
+        with patch.object(self.store,'_hash_file',side_effect=change_after_hash):
+            refused()
+        original.write_bytes(content)
+        record.update(frame_seconds=.2,analysis_sha=expected)
+        self.assertEqual(self.store.media_item(video['id'])['video_match_frame'],selected)
+        self.store.undo_last(undo_id)
+        record['analysis_sha']='0'*64
+        refused()
+        self.assertFalse(self.store.media_item(video['id']).get('video_match_frame'))
+        record['analysis_sha']=expected
+        plan=preview()
         self.assertEqual(plan['imports'],[])
         self.store.organizer_apply({'token':plan['token']})
         frame=self.store.media_item(video['id'])['video_match_frame'];self.assertAlmostEqual(frame['seconds'],.2)
+        self.assertEqual(frame['sha256'],expected)
         cp=self.store.create_checkpoint({})
         target=self.store.root/frame['stored_rel'];data=target.read_bytes();target.unlink()
+        self.assertEqual(data,evidence['image'])
         plan=self.store.checkpoint_preview({'id':cp['id']})
         self.store.checkpoint_restore({'id':cp['id'],'token':plan['token']})
         self.assertEqual(target.read_bytes(),data)

@@ -51,6 +51,100 @@ class OutfitTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'five examples'):
             self.m.start({'character_id':self.owner['id'],'media_id':self.a['id'],'example_media_ids':[self.b['id']]*5})
 
+    def test_target_scan_higher_score_is_context_only(self):
+        self.add_ungrouped()
+        def encode(source,angle=0):
+            raw=Path(source).read_bytes()
+            score={b'first':1., b'second':.95, b'ungrouped review':.982, b'ungrouped purgatory':.95}.get(raw,.95)
+            v=self.np.zeros(768,self.np.float32)
+            v[0],v[1]=score,(1-score**2)**.5
+            return v
+        self.m._encode=encode
+        def run():
+            job=self.m.start(dict(character_id=self.owner['id'],target_set_id=self.group['id']),scan=True)
+            self.m.thread.join(10)
+            result=self.m.status(job['id'])
+            self.assertFalse(result['running'])
+            self.assertNotIn('error',result)
+            for row in result['scan_results']:
+                self.assertTrue(row['stronger'])
+                self.assertEqual([r['set_id'] for r in row['results']],[self.group['id']])
+                self.assertNotIn(self.second['id'],str(row))
+            return result
+        def hints(result):
+            return {r['media_id'] for r in result['scan_results'] if r.get('higher_elsewhere')}
+        with patch.object(self.m, '_rank_sets', wraps=self.m._rank_sets) as rank:
+            first=run()
+        self.assertEqual(rank.call_count,3)
+        for call in rank.call_args_list:
+            self.assertEqual(set(call.args[1]),{self.a['id']})
+        self.assertEqual(hints(first),{self.main['id'],self.purgatory['id']})
+        self.assertEqual(run()['new_images'],0)
+        with self.assertRaisesRegex(ValueError,'no longer available'):
+            self.m.assign_scan(dict(job_id=first['id'],media_id=self.main['id'],set_id=self.second['id']))
+        self.second['in_purgatory']=True
+        self.store.save()
+        self.assertFalse(hints(self.m.status(first['id'])))
+        self.assertFalse(hints(run()))
+        self.second['in_purgatory']=False
+        self.group['media_ids'].append(self.b['id'])
+        self.assertFalse(hints(run()))
+        self.group['media_ids'].remove(self.b['id'])
+        (self.store.root/self.review['stored_rel']).unlink()
+        partial=run()
+        self.assertTrue(partial['issues'])
+        self.assertFalse(hints(partial))
+
+    def test_scan_return_exact_scope_revision_and_eviction(self):
+        self.add_ungrouped()
+        prefs=self.store.matching_preferences(self.owner['id'])
+        body=dict(character_id=self.owner['id'], matching_mode=prefs['mode'],
+                  target_set_id=self.group['id'], scan_instance=prefs['scan_return_v1'], scan_number=7)
+        start=self.m.start(body, scan=True)
+        self.m.thread.join(10)
+        calls=self.calls
+        self.assertEqual(self.m.resume_scan(body),self.m.status(start['id']))
+        self.assertEqual(calls,self.calls)
+        for edit in [dict(character_id=self.other['id']),dict(target_set_id=''),
+                     dict(target_set_id=self.second['id']),dict(matching_mode='photoshoot'),
+                     dict(scan_number=8),dict(scan_instance='stale')]:
+            with self.assertRaises(ValueError):
+                self.m.resume_scan(dict(body,**edit))
+        with self.assertRaises(ValueError):
+            self.m.start(body,scan=True)
+        with self.assertRaises(ValueError):
+            type(self.store)(self.store.root).outfit_matcher.resume_scan(body)
+        for n in range(8):
+            self.m.start(dict(body,scan_number=n+10),scan=True)
+            self.m.thread.join(10)
+        self.assertEqual((len(self.m.jobs),len(self.m.scan_returns)),(8,8))
+        with self.assertRaises(ValueError):
+            self.m.resume_scan(body)
+        newest=dict(body,scan_number=17)
+        self.assertTrue(self.m.resume_scan(newest)['scan_results'])
+        self.store.update_set(self.group['id'],name='New title')
+        with self.assertRaises(ValueError):
+            self.m.resume_scan(newest)
+
+    def test_scan_return_after_own_addition_and_undo_only(self):
+        self.add_ungrouped()
+        body=dict(character_id=self.owner['id'],matching_mode='outfit',
+                  scan_instance=self.m.scan_instance,scan_number=8)
+        job=self.m.start(body,scan=True)
+        self.m.thread.join(10)
+        assignment=dict(job_id=job['id'],media_id=self.main['id'],set_id=self.group['id'])
+        for held in (False,True):
+            saved=self.m.assign_scan(assignment,under_review=held)
+            current=self.m.resume_scan(body)
+            self.assertEqual(current['assigned_ids'],[self.main['id']])
+            self.assertEqual(current['last_addition'],saved['last_addition'])
+            self.store.undo_last(current['last_addition']['id'])
+            self.assertFalse(self.m.resume_scan(body)['assigned_ids'])
+        self.store.set_favorite(self.review['id'],True)
+        self.m.assign_scan(assignment)
+        with self.assertRaises(ValueError):
+            self.m.resume_scan(body)
+
     def test_saved_and_draft_cache_no_library_changes(self):
         before=self.store.db_path.read_bytes()
         result=self.run_search(media_id=self.a['id']);self.assertEqual(result['results'][0]['set_id'],self.group['id'])

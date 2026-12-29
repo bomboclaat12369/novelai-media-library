@@ -1,6 +1,6 @@
 """Folder-first review over a saved inventory. No automatic scans or file moves."""
 from __future__ import annotations
-import copy, hashlib, io, json, re, runpy, sqlite3, threading, time, uuid
+import base64, copy, hashlib, io, json, re, runpy, sqlite3, threading, time, uuid
 from contextlib import contextmanager
 from functools import lru_cache
 from pathlib import Path
@@ -2416,9 +2416,21 @@ class Organizer:
             if not path or not path.is_file() or linked(path):raise ValueError('Video unavailable. Refresh the video queue.')
             library=getattr(self,'library_videos',{}).get(body['id'])
             scope=self.scope;stamp=stat_key(path)
-        result=runtime_helpers()['video_frame_data'](path,body.get('seconds',0),self.engine.state_dir/'video-tools',int(body.get('direction',0)),capture=action=='frame')
-        if action=='step':return result
+        preview=action=='step' and body.get('preview') is True
+        result=runtime_helpers()['video_frame_data'](path,body.get('seconds',0),self.engine.state_dir/'video-tools',int(body.get('direction',0)),capture=preview or action=='frame')
+        if action=='step':
+            if preview:
+                # Return the exact decoded frame. A browser seek can skip this
+                # timestamp on variable-rate video. This does not save a reference.
+                with self.lock,self.bulk.lock:
+                    if (self.scope!=scope or self.video_files.get(body['id'])!=path or linked(path)
+                            or not path.is_file() or stat_key(path)!=stamp):
+                        raise ValueError('Video or collection changed. Select the frame again.')
+                result['step_key']=video_matches.stepped_frame_key(stamp,result)
+                result['preview_jpeg']=base64.b64encode(result.pop('image')).decode('ascii')
+            return result
         if action!='frame':raise ValueError('Unknown video action.')
+        video_matches.check_stepped_frame(body,stamp,result)
         digest=sha256(path)
         with self.lock,self.bulk.lock:
             if self.scope!=scope or stat_key(path)!=stamp:raise ValueError('Video or collection changed. Select the frame again.')

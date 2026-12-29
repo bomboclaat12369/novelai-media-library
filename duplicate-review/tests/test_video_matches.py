@@ -63,9 +63,12 @@ class VideoMatches(unittest.TestCase):
         self.helpers=lambda:dict(local_video_tool=lambda root:'ffmpeg',
             video_frame_data=lambda path,t,root,direction=0,capture=False:dict(seconds=t,image=self.frame))
 
-    def scan(self, cached=False):
+    def scan(self, cached=False, origin=0.):
         org=self.org
-        with patch.object(vm,'duration',return_value=12) as duration, \
+        def measure(tool,path,*,timeline):
+            timeline['origin']=origin
+            return 12
+        with patch.object(vm,'duration',side_effect=measure) as duration, \
                 patch.object(vm,'sample',side_effect=lambda tool,p,t:(t,self.frame)), \
                 patch.object(vm,'new_encoder') as encoder, \
                 patch.object(vm,'embedding',return_value=(None,org.vector_by_id[self.ids[0]])):
@@ -239,6 +242,148 @@ class VideoMatches(unittest.TestCase):
         self.assertNotIn('video:'+sha256(self.path),self.org.catalog)
         vm.prepare_approval(self.org,dict(request,manual=True),self.helpers)
         self.assertEqual(self.org.catalog['video:'+sha256(self.path)]['frame_seconds'],4.1)
+
+    def test_rechecking_same_clock_rebuilds_features_if_the_decoder_changed(self):
+        from contextlib import closing
+        import sqlite3
+        self.scan()
+        key=self.org.video_scan['results'][self.key]['key']
+        old=np.zeros(768,np.float32)
+        previous=key+'-manual-center-v1'
+        with closing(sqlite3.connect(self.org.engine.state_dir/'video-samples.sqlite3')) as db,db:
+            db.execute('INSERT INTO clothing VALUES (?,?,?,?)',(previous,2.,'{}',old.tobytes()))
+        def at_time():
+            with patch.object(vm,'new_encoder') as net, \
+                    patch.object(vm,'embedding',return_value=(None,self.org.vector_by_id[self.ids[0]])):
+                net.return_value._encode.return_value=self.org.vector_by_id[self.ids[0]][:768]
+                vm.start(self.org,dict(self.body,at=2.),self.helpers)
+                self.org.thread.join(8)
+                row=vm.status(self.org,self.body)['rows'][0]
+                self.assertEqual(row['picked'],2.)
+                return net.return_value._encode.call_count
+        self.assertEqual(at_time(),1)
+        self.assertEqual(at_time(),0)
+        with closing(sqlite3.connect(self.org.engine.state_dir/'video-samples.sqlite3')) as db:
+            self.assertEqual(db.execute('SELECT vector FROM clothing WHERE clip=?',(previous,)).fetchone()[0],old.tobytes())
+
+    def test_relative_sample_time_does_not_shift_manual_or_saved_references(self):
+        import sqlite3
+        from contextlib import closing
+        from hashlib import sha256
+        header='Duration: 00:00:12.00, start: 1.250000, bitrate: 100 kb/s'
+        org=self.org
+        calls=[]
+        def grab(path,at,tools,capture=False):
+            calls.append(at)
+            return dict(seconds=at,image=self.frame)
+        def compare(**extra):
+            with patch.object(vm,'decode',return_value=(b'',header)) as probe, \
+                    patch.object(vm,'sample',side_effect=lambda tool,p,t:(t,self.frame)) as sampled, \
+                    patch.object(vm,'new_encoder') as net, \
+                    patch.object(vm,'embedding',return_value=(None,org.vector_by_id[self.ids[0]])):
+                net.return_value._encode.return_value=org.vector_by_id[self.ids[0]][:768]
+                vm.start(org,dict(self.body,**extra),self.helpers)
+                org.thread.join(8)
+                result=vm.status(org,self.body)
+                self.assertEqual(result['phase'],'Video scan complete')
+                row=result['rows'][0]
+                self.assertEqual(row['origin'],1.25)
+                return row,result['token'],probe.call_count,sampled.call_count
+        row,_,cold,n=compare()
+        self.assertTrue(n)
+        self.assertEqual(cold,1)
+        older=org.engine.state_dir/'video-samples.sqlite3'
+        with closing(sqlite3.connect(older)) as db, db:
+            db.execute('DROP TABLE time_origins')
+        migrated,_,count,probes=compare()
+        self.assertEqual((count,probes),(1,0))
+        manual,token,count,probes=compare(at=4.)
+        self.assertEqual((count,probes),(0,0))
+        self.assertEqual(migrated['choices'],row['choices'])
+        self.assertEqual(manual['picked'],4.)
+        pick=next(g for g in manual['choices'] if not g.get('manual'))
+        key=pick['evidence'][0]['seconds']
+        request=dict(self.body,token=token,id=self.key,seconds=key,target=pick['target'],revision=org.state()['revision'])
+        helpers=lambda:dict(self.helpers(),video_frame_data=grab)
+        self.assertTrue(vm.preview(org,request))
+        copy=dict(digest=sha256(self.path.read_bytes()).hexdigest(),assigned=False,seconds=2.,
+                  reference={'sha256':'e'*64,'video_sha256':sha256(self.path.read_bytes()).hexdigest()})
+        with patch.object(vm,'library_videos',return_value={'library:other':copy}):
+            with self.assertRaisesRegex(ValueError,'could not be verified'):
+                vm.prepare_approval(org,request,helpers)
+        self.assertFalse(org.video_queue()['videos'][0]['assigned'])
+        result=org.video_scan['results'][self.key]
+        result['origin']=None
+        with self.assertRaisesRegex(ValueError,'Match this frame'):
+            vm.prepare_approval(org,request,helpers)
+        result['origin']=1.25
+        vm.prepare_approval(org,request,helpers)
+        self.assertEqual(calls,[2.,key+1.25])
+        self.assertEqual(org.catalog['video:'+copy['digest']]['frame_seconds'],key+1.25)
+
+    def test_old_first_track_cache_is_preserved_but_not_used_for_another_default(self):
+        from contextlib import closing
+        import sqlite3
+        first=self.scan()
+        old=self.org.video_scan['results'][self.key]['key']
+        cache=self.org.engine.state_dir/'video-samples.sqlite3'
+        with closing(sqlite3.connect(cache)) as db,db:
+            db.execute('DROP TABLE time_origins')
+        header=('Duration: 00:00:12.00, start: 0.000000\n'
+                '  Stream #0:0: Video: h264\n  Stream #0:4: Video: h264 (default)\n')
+        alt=io.BytesIO()
+        Image.new('RGB',(160,240),'blue').save(alt,'JPEG')
+        with patch.object(vm,'decode',return_value=(b'',header)), \
+                patch.object(vm,'sample',side_effect=lambda tool,p,t,track:(t,alt.getvalue())) as sample, \
+                patch.object(vm,'new_encoder') as net, \
+                patch.object(vm,'embedding',return_value=(None,self.org.vector_by_id[self.ids[0]])):
+            net.return_value._encode.return_value=self.org.vector_by_id[self.ids[0]][:768]
+            vm.start(self.org,self.body,self.helpers)
+            self.org.thread.join(8)
+            self.assertEqual(vm.status(self.org,self.body)['phase'],'Video scan complete')
+            self.assertEqual({c.args[3] for c in sample.call_args_list},{'0:4'})
+        warm=self.scan(cached=True)
+        self.assertEqual(vm.preview(self.org,warm),alt.getvalue())
+        with closing(sqlite3.connect(cache)) as db:
+            self.assertEqual(db.execute('SELECT image FROM samples WHERE clip=? AND seconds=?',
+                                        (old,first['seconds'])).fetchone()[0],self.frame)
+
+    def test_unknown_origin_requires_explicit_frame(self):
+        request=self.scan(origin=None)
+        with self.assertRaisesRegex(ValueError,'Match this frame'):
+            vm.prepare_approval(self.org,request,self.helpers)
+        self.assertFalse(self.org.video_queue()['videos'][0]['assigned'])
+        self.body['at']=4.1
+        request=self.scan(cached=True)
+        vm.prepare_approval(self.org,dict(request,manual=True),self.helpers)
+        self.assertEqual(self.org.catalog['video:'+sha256(self.path)]['frame_seconds'],4.1)
+
+    def test_step_preview_is_transient_and_refuses_changed_video(self):
+        import base64
+        from organizer import runtime_helpers
+        request=dict(self.body,id=self.key,seconds=3.1,direction=-1,preview=True)
+        def decode(path,t,root,direction=0,capture=False):
+            self.assertEqual(direction,-1)
+            self.assertTrue(capture)
+            return dict(seconds=3.,image=self.frame)
+        with patch.dict(runtime_helpers(),video_frame_data=decode):
+            result=self.org.video_action('step',request)
+        self.assertEqual(result['seconds'],3.)
+        self.assertEqual(base64.b64decode(result['preview_jpeg'],validate=True),self.frame)
+        self.assertNotIn('image',result)
+        # Another file under the same name must not acquire the previous still.
+        self.path.write_bytes(b'replacement under the same path')
+        with patch.dict(runtime_helpers(),self.helpers()):
+            with self.assertRaisesRegex(ValueError,'paused picture changed'):
+                self.org.video_action('frame',dict(request,seconds=result['seconds'],step_key=result['step_key']))
+        def changed(*args,**kwargs):
+            self.path.write_bytes(b'changed while decoding')
+            return decode(*args,**kwargs)
+        with patch.dict(runtime_helpers(),video_frame_data=changed):
+            with self.assertRaisesRegex(ValueError,'changed'):
+                self.org.video_action('step',request)
+        with self.org.db() as db:
+            self.assertFalse(db.execute('SELECT 1 FROM video_references').fetchone())
 
     def test_manual_frame_preserved_and_hold(self):
         from organizer import runtime_helpers
