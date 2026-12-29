@@ -41,6 +41,38 @@ test('organizer transfer preview blocks Apply when source issues are present',as
  }finally{f.dom.window.close()}
 });
 
+test('blocked video move copies nothing and leaves Skip and Review available',async()=>{
+ const id='video:'+'a'.repeat(64),message='The saved video frame differs.';
+ const draft={id:'draft',name:'Saved',members:[id,'photo'],saved:true,count:2};
+ const f=await fixture({state:{sets:[draft]},route(route){
+  if(route==='transfer-preview')return {token:'plan',sets:[{id:draft.id,name:draft.name,action:'create',count:2}],
+   imports:[{id:'photo',name:'Photo.png'}],existing_count:1,conflicts:[{id,name:'clip.mp4',from:['Original'],to:draft.name}],
+   issues:[],frame_issues:[{id,set_id:draft.id,message,can_skip:true}],review_warnings:[message]};
+  if(route==='transfer-apply')return {sets:1,skipped:[id]};
+ }});try{
+  f.d.getElementById('applyDrafts').click();
+  const dialog=f.d.getElementById('transferDialog');
+  await ready(()=>dialog.open);
+  const find=rx=>[...dialog.querySelectorAll('button')].find(b=>rx.test(b.textContent));
+  const move=find(/^Apply and move/),skip=find(/^Skip conflicting/);
+  assert.ok(move.disabled);
+  assert.equal(skip.disabled,false);
+  assert.equal(find(/^Review video/).disabled,false);
+  // Dispatch directly to exercise the handler independently of the disabled button.
+  move.dispatchEvent(new f.dom.window.MouseEvent('click',{bubbles:true}));
+  await ready(()=>!f.dom.window.eval('busy'));
+  const transfers=()=>f.calls.filter(c=>['transfer-import','transfer-apply'].includes(c.route));
+  assert.deepEqual(transfers(),[]);
+  skip.click();
+  await ready(()=>transfers().some(c=>c.route==='transfer-apply'));
+  assert.deepEqual(transfers().map(c=>c.route),['transfer-import','transfer-apply']);
+  assert.equal(transfers()[1].body.conflicts,'skip');
+  await ready(()=>dialog.textContent.includes('Import complete'));
+  assert.match(dialog.textContent,/1 conflicting item skipped/);
+  assert.deepEqual(f.errors,[]);
+ }finally{f.dom.window.close()}
+});
+
 test('recently updated orders Sets and the destination chooser without changing the selected destination',async()=>{
  const sets=[
   {id:'older',name:'Alpha draft',recent_updated:1760000000.000150},

@@ -1,11 +1,9 @@
 {
   "schema": 1,
-  "id": "repair-verify-sync-2.9.95",
+  "id": "review-before-moving-2.0.186",
   "components": [
-    "standalone",
-    "runtime",
     "workbench"
   ],
   "publish": true,
-  "workbench_notes": "Preview points to the exact video when a saved frame blocks a transfer. Reopen an older video queue after edits in another window. Checkpoints flag missing Library files. In Library, use Loop & frame to rebuild a missing saved picture from its verified video."
+  "workbench_notes": "Workbench blocks a Set move before copying files if the saved video frame differs from the Library frame. Use Review video to match the frame, or skip conflicting members to keep their existing Sets and transfer the rest."
 }

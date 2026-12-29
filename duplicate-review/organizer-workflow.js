@@ -243,7 +243,10 @@ async function showTransfer(plan){
  const check=button('Check receipt',()=>task(()=>checkReceipt()),'primary');
  stop.hidden=true;retry.hidden=true;check.hidden=true;
  transferDialog.oncancel=event=>{if(applying){event.preventDefault();stopping=true;stop.disabled=true;}};let applying=false;
+ const skipVideo=Array.isArray(plan.frame_issues)&&plan.frame_issues.some(f=>f?.can_skip===true);
+ const moveBlocked=!!plan.protected_auto_conflicts||skipVideo;
  async function apply(mode){
+  if(applying||plan.issues.length||(mode==='move'&&moveBlocked))return;
   let result,failed;
   applying=true;stopping=false;for(const control of transferDialog.querySelectorAll('button,input'))control.disabled=true;
   stop.hidden=false;stop.disabled=false;copyMeter.hidden=false;copyMeter.removeAttribute('value');
@@ -291,7 +294,10 @@ async function showTransfer(plan){
    if(moved)messages.push(setCount(moved)+' moved to Sets under review.');
    if(outcomes.length)messages.push(imageCount(outcomes.length)+' processed.');
    if(result.unchanged_sets)messages.push(setCount(result.unchanged_sets)+' already up to date.');
-   if(result.skipped?.length)messages.push(result.skipped.length+' conflicting '+(result.skipped.length===1?'photo':'photos')+' skipped.');
+   if(result.skipped?.length){
+    const noun=result.skipped.some(id=>String(id).startsWith('video:'))?'item':'photo';
+    messages.push(result.skipped.length+' conflicting '+noun+(result.skipped.length===1?'':'s')+' skipped.');
+   }
    if(!messages.length)messages.push('No import changes were needed.');
    transferDialog.replaceChildren(el('h2','Import complete'),...messages.map(message=>el('p',message)));
    if(recovered)transferDialog.append(el('p','Confirmed from the saved receipt. No files were sent again.'));
@@ -322,9 +328,10 @@ async function showTransfer(plan){
     }finally{clearInterval(timer);copyMeter.hidden=true;}
    }
  }
- if(plan.protected_auto_conflicts)transferDialog.append(el('p','Some automatically matched photos already belong to another Library Set. Skip conflicting images to keep their existing memberships.'));
+ if(skipVideo)transferDialog.append(el('p','To move memberships, review the video and preview again. Skipping conflicts includes videos and keeps their existing Set memberships.'));
+ else if(plan.protected_auto_conflicts)transferDialog.append(el('p','Some automatically matched photos already belong to another Library Set. Skip conflicting images to keep their existing memberships.'));
  const confirm=button(transferReconcileOnly?'Apply review status changes':plan.conflicts.length?'Apply and move memberships':'Apply changes',()=>task(()=>apply('move')),'primary');
- confirm.disabled=!!plan.protected_auto_conflicts||!!plan.issues.length||(!readySets&&!individuals.length);
+ confirm.disabled=moveBlocked||!!plan.issues.length||(!readySets&&!individuals.length);
  transferDialog.append(status,copyMeter,confirm,stop,check,retry);
  if(plan.conflicts.length){const skip=button('Skip conflicting set images',()=>task(()=>apply('skip')));skip.disabled=!!plan.issues.length;transferDialog.append(skip)}
  transferDialog.append(cancel);if(!transferDialog.open)transferDialog.showModal();
