@@ -103,6 +103,7 @@ async function queueChecks(browser){
  await page.locator('#naiOutfitQueue').click();
  const q=s=>page.locator('#naiOutfitDialog').locator(s);
  await q('#variants').waitFor();
+ assert.ok(await q('#notes').isHidden(),'Older Companions cannot save instructions');
  assert.deepEqual(await q('#variants span').allTextContents(),
    ['Original · Blocked','Option A · Awaiting review','Option B · Blocked']);
  for(const status of ['working','completed','review']){
@@ -210,8 +211,70 @@ async function queueChecks(browser){
  assert.ok(await q('#work').evaluate(el=>el.inert));
  assert.match(await q('#summary').textContent(),/1 unsaved/);
  page.once('dialog',d=>d.accept());await q('#exit').click();
+ await instructionChecks(page,q);
  assert.deepEqual(errors,[]);
  console.log('Outfit queue preserves independent outcomes, excludes stale selections and never retries a failed request.');
+}
+
+async function instructionChecks(page,q){
+ await page.evaluate(()=>{
+  const root=document.getElementById('nai-media-host').shadowRoot;
+  const lib=root.naiGetLibrary();
+  root.naiApplyLibraryPatch=async patch=>{lib.revision=patch.revision};
+  window.saved={id:'s',version:1,status:'queued',character_id:'test',set_id:'set',
+    media_ids:['right','left'],hashes:{left:lib.media[0].sha256,right:lib.media[1].sha256},history:[]};
+  window.writes=[];
+  window.fetch=async(path,{body})=>{
+   const request=JSON.parse(body);
+   if(request.action!=='list'){
+    writes.push(request);
+    saved.instructions=request.instructions;saved.version++;
+   }
+   return Response.json({items:[saved],instructions_limit:1000,
+    previous_revision:lib.revision,revision:request.action==='list'?lib.revision:lib.revision+'n'});
+  };
+ });
+ const open=async()=>{await page.locator('#naiOutfitQueue').click();await q('#instructions').waitFor()};
+ await open();
+ const note="Don't include the hat\n🧥 金色 <b>plain text</b>";
+ const field=q('#instructions');
+ assert.equal(await field.inputValue(),'');
+ await field.fill('🧥'.repeat(1000));
+ assert.ok(await q('#next').isEnabled());
+ await field.fill('🧥'.repeat(1001));
+ assert.ok(await q('#next').isDisabled());
+ assert.equal(await field.getAttribute('aria-invalid'),'true');
+ await field.fill(note);
+ await q('.source').nth(1).click();
+ assert.equal(await field.inputValue(),'');
+ await q('.source').first().click();
+ assert.equal(await field.inputValue(),note);
+ for(const id of ['exit','refresh']){
+  page.once('dialog',d=>d.dismiss());await q('#'+id).click();
+  assert.equal(await field.inputValue(),note);
+ }
+ await q('#next').click();
+ assert.equal(await q('#next').textContent(),'Update queue');
+ assert.equal(await page.evaluate(()=>writes.length),0);
+ await q('#next').click();
+ await q('#cancel').waitFor();
+ const [request]=await page.evaluate(()=>writes);
+ assert.deepEqual(request.media_ids,['right','left']);
+ assert.equal(request.instructions,note);
+ assert.equal(request.expected,1);
+ await q('#exit').click();await open();
+ assert.equal(await field.inputValue(),note);
+ await q('#next').click();
+ assert.equal(await q('#next').textContent(),'Done');
+ await field.fill('');
+ assert.equal(await q('#next').textContent(),'Update queue');
+ await q('#next').click();await q('#cancel').waitFor();
+ assert.deepEqual(await page.evaluate(()=>writes.map(w=>w.instructions)),[note,'']);
+ await page.evaluate(()=>{saved.status='working';saved.instructions='Keep this'});
+ await q('#refresh').click();
+ assert.equal(await field.inputValue(),'Keep this');
+ assert.ok(!await field.isEditable());
+ await q('#exit').click();
 }
 
 // A late reply must never label a different profile or an already recycled tile.

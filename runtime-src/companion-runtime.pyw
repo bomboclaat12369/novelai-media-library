@@ -7634,6 +7634,20 @@ class LibraryStore:
             for rows in versions.values():
                 rows.sort(key=lambda r: r['version'])
 
+            instruction_limit = 1000
+
+            def current_status(rows):
+                # A paired request may still have an active sibling. Use the displayed state for edits too.
+                if rows[-1].get('variant') not in ('A', 'B'):
+                    return rows[-1]['status']
+                pair = {}
+                for r in reversed(rows):
+                    if r['status'] == 'queued':
+                        break
+                    if r.get('variant') in ('A', 'B'):
+                        pair.setdefault(r['variant'], r['status'])
+                return next(s for s in ('review','working','revision','completed','blocked') if s in pair.values())
+
             def result():
                 items = []
                 for rows in versions.values():
@@ -7647,18 +7661,9 @@ class LibraryStore:
                                     version=r['version'], variant=r.get('variant')) for r in rows]
                     item = {k:latest[k] for k in ('id','version','status','updated_at','character_id',
                                                   'set_id','media_ids','hashes')}
-                    # One paired design can still be ready when its sibling was blocked.
-                    if latest.get('variant') in ('A', 'B'):
-                        pair = {}
-                        for r in reversed(rows):
-                            if r['status'] == 'queued':
-                                break
-                            if r.get('variant') in ('A', 'B'):
-                                pair.setdefault(r['variant'], r['status'])
-                        item['status'] = next(s for s in ('review','working','revision','completed','blocked')
-                                              if s in pair.values())
-                    items.append(dict(item, history=history, stale=stale))
-                return dict(items=items, previous_revision=previous, revision=self.revision,
+                    item['status'] = current_status(rows)
+                    items.append(dict(item, history=history, stale=stale, instructions=latest.get('instructions','')))
+                return dict(items=items, instructions_limit=instruction_limit, previous_revision=previous, revision=self.revision,
                             past_outfits=self._past_outfits(owner, members, held))
 
             if action == 'list':
@@ -7685,6 +7690,15 @@ class LibraryStore:
                 raise ValueError('Unknown outfit request.')
             if expected != (old['version'] if old else 0):
                 raise ValueError('The outfit queue changed. Reopen it before saving.')
+            prior = old.get('instructions', '') if old else ''
+            instructions = prior
+            if action == 'queue' and 'instructions' in body:
+                instructions = body['instructions']
+                if not isinstance(instructions, str):
+                    raise ValueError('Outfit instructions must be plain text.')
+                instructions = instructions.replace('\r\n', '\n').replace('\r', '\n')
+                if len(instructions) > instruction_limit or re.search(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ud800-\udfff]', instructions):
+                    raise ValueError(f'Use plain text up to {instruction_limit:,} characters for outfit instructions.')
             evidence = {}
             if action == 'record':
                 self._check_outfit_result(versions[old['id']] if old else [], body, choice)
@@ -7692,12 +7706,14 @@ class LibraryStore:
                 evidence = {k:body.get(k) for k in ('variant','attempt','evidence','output','approval','completion')}
             elif old:
                 allowed = ('queued',) if action == 'cancel' else ('queued', 'revision', 'cancelled')
-                if old['status'] not in allowed:
+                if current_status(versions[old['id']]) not in allowed:
                     raise ValueError('This request is no longer editable. Check its status.')
-                if status == old['status'] and all(old[k] == v for k, v in choice.items()):
+                if status == old['status'] and instructions == prior and all(old[k] == v for k, v in choice.items()):
                     return result()
             ident = old['id'] if old else uuid.uuid4().hex
             event = dict(choice, id=ident, version=expected + 1, status=status, updated_at=now_iso(), **evidence)
+            if instructions:
+                event['instructions'] = instructions
             self.data.setdefault('_outfit_queue', {})[ident + ':' + str(event['version'])] = event
             self.save(media_ids=[])
             versions.setdefault(ident, []).append(event)

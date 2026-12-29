@@ -1,9 +1,11 @@
 {
   "schema": 1,
-  "id": "retry-set-suggestions-2.0.187",
+  "id": "outfit-instructions-2.9.96",
   "components": [
+    "standalone",
+    "runtime",
     "workbench"
   ],
   "publish": true,
-  "workbench_notes": "Switching between Photoshoot and Outfit clears the previous suggestions. If a search fails, use Retry suggestions. Your selection and destination Set stay in place."
+  "workbench_notes": "The bundled Companion supports outfit instructions. In Library, add notes to your photo selection in Outfit queue, such as \"Leave out the hat.\""
 }

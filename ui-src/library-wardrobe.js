@@ -732,6 +732,11 @@ function wardrobe(doc,api) {
     [data-state=blocked],.warn{color:#ffb5a7}[data-state=revision]{color:#ffbd85}
     .subject{display:grid;gap:10px;flex:none;padding-bottom:12px}
     .subject small{display:block;margin-top:3px}
+    #notes{font-size:13px;color:var(--muted)}
+    #instructions{display:block;width:100%;box-sizing:border-box;margin-top:4px;padding:6px 9px;font:inherit;
+      color:inherit;background:#161512;border:1px solid var(--line);border-radius:7px;resize:vertical;max-height:14vh}
+    #instructions:focus{outline:2px solid var(--gold)}
+    #instructions[aria-invalid=true]{border-color:#ffb5a7}
     #variants span{border:1px solid var(--line);border-radius:6px;padding:3px 8px;font-size:13px}
     #history{font-size:13px;color:var(--muted)}
     summary{cursor:pointer;color:var(--gold);width:fit-content}
@@ -793,6 +798,10 @@ function wardrobe(doc,api) {
           <div class="bar" id="variants" hidden></div>
           <details id="history"><summary></summary><div id="past"></div></details>
           <p id="problem" class="warn"></p>
+          <div id="notes" hidden>
+            <div class="bar"><label class="grow" for="instructions">Outfit instructions (optional)</label><span id="noteCount"></span></div>
+            <textarea id="instructions" rows="2" dir="auto" placeholder="Don’t include the hat" aria-describedby="noteCount" autocomplete="off"></textarea>
+          </div>
           <div class="bar" id="choose"><strong class="grow" id="picked"></strong><button id="all">Select all</button><button id="clear">Clear</button></div>
         </div>
         <div id="photos"></div>
@@ -1005,7 +1014,7 @@ function wardrobe(doc,api) {
     el('person').textContent=person.name;
     const drafts=new Map(),photos=new Map();
     let sources=[],current,mode='pick',filter='',busy=false,stale=false,saving=false,listLimit=60;
-    let shownRevision=lib.revision;
+    let shownRevision=lib.revision,instructionLimit=0;
     const compact=matchMedia('(max-width:720px)');
     const showing=()=>current&&(!compact.matches||el('work').dataset.detail==='true');
     function close(){
@@ -1015,7 +1024,7 @@ function wardrobe(doc,api) {
       modal.close();modal.remove();
     }
     function discard(){
-      return !drafts.size||window.confirm('Discard the unqueued selections? Saved requests will stay in the queue.');
+      return !drafts.size||window.confirm('Discard unsaved selections and instructions? Saved requests will stay in the queue.');
     }
     function warn(e){if(saving||drafts.size){e.preventDefault();e.returnValue=''}}
     el('exit').onclick=close;
@@ -1172,18 +1181,28 @@ function wardrobe(doc,api) {
       box.scrollTop=top;
     }
     const baseline=row=>(row.saved.length||row.stale||row.sid)?row.saved:row.refs;
-    const selected=()=>drafts.get(current.key)||baseline(current);
-    function choose(ids){
-      if(same(ids,baseline(current)))drafts.delete(current.key);
-      else drafts.set(current.key,ids);
+    const savedNote=row=>row.entry?.status==='cancelled'?'':row.entry?.instructions||'';
+    const selected=()=>drafts.get(current.key)?.ids??baseline(current);
+    const instructions=()=>drafts.get(current.key)?.instructions??savedNote(current);
+    const unchanged=()=>current.status==='queued'&&!current.stale&&!drafts.has(current.key);
+    function choose(ids,note=instructions(),typing=false){
+      if(same(ids,baseline(current))&&note===savedNote(current))drafts.delete(current.key);
+      else drafts.set(current.key,{ids,instructions:note});
       hint('');
       const flag=el('list').querySelector('[aria-current=true] .unsaved');
       if(flag)flag.hidden=!drafts.has(current.key);
-      summary(matching().length);paint();
+      summary(matching().length);
+      if(typing)actions();else paint();
     }
+    el('instructions').oninput=e=>choose(selected(),e.target.value,true);
     function actions(){
       const pick=mode==='pick',active=showing()&&!busy&&!stale;
       const enabled=active&&!current.locked;
+      const field=el('instructions'),length=Array.from(field.value).length,over=length>instructionLimit;
+      field.readOnly=!enabled;
+      field.setAttribute('aria-invalid',String(over));
+      el('noteCount').classList.toggle('warn',over);
+      el('noteCount').textContent=(over?'Shorten to save · ':'')+length+' / '+instructionLimit.toLocaleString();
       el('choose').hidden=!enabled||!pick||!current.sid;
       el('cancel').hidden=!active||!pick||current.entry?.status!=='queued';
       el('next').hidden=!enabled;
@@ -1193,10 +1212,9 @@ function wardrobe(doc,api) {
       el('clear').disabled=!count;
       el('all').disabled=count===current.refs.length;
       el('picked').textContent=count+' of '+current.refs.length+' selected';
-      const unchanged=current.status==='queued'&&same(ids,current.saved);
-      el('next').textContent=pick?'Review selection':unchanged?'Done':
+      el('next').textContent=pick?'Review selection':unchanged()?'Done':
         current.status==='queued'?'Update queue':current.status==='revision'?'Queue revision':'Add to queue';
-      el('next').disabled=!count;
+      el('next').disabled=!count||over;
     }
     function paint(){
       if(current){
@@ -1213,6 +1231,8 @@ function wardrobe(doc,api) {
       const box=el('photos');
       box.replaceChildren();box.scrollTop=0;
       el('detail').hidden=!current;
+      el('instructions').value=current?instructions():'';
+      el('notes').hidden=!instructionLimit||!current||(current.locked&&!instructions());
       if(!current){
         box.append(make('div','Choose a source to see its references.','empty'));actions();return;
       }
@@ -1289,21 +1309,23 @@ function wardrobe(doc,api) {
     }
     el('edit').onclick=edit;
     el('next').onclick=()=>{
-      if(!current||current.locked||busy||stale||!selected().length)return;
+      if(!current||current.locked||busy||stale||el('next').disabled||!selected().length)return;
       if(mode==='pick'){
         mode='check';detail();
-        hint('Only these photos will be saved. Click a photo to inspect it.');
-      }else if(current.status==='queued'&&same(selected(),current.saved)){
+        hint('Check the selection before saving. Click a photo to inspect it.');
+      }else if(unchanged()){
         edit();
       }else{
         const media_ids=selected().slice();
         submit({action:'queue',set_id:current.sid,media_ids,
+          ...(instructionLimit?{instructions:instructions()}:{}),
           hashes:Object.fromEntries(media_ids.map(id=>[id,photos.get(id).sha256])),expected:current.entry?.version||0});
       }
     };
     el('cancel').onclick=()=>{
       const entry=current?.entry;
-      if(!busy&&!stale&&entry?.status==='queued'&&confirm('Cancel this queued request? Its history will be kept.'))
+      if(!busy&&!stale&&entry?.status==='queued'&&confirm(drafts.has(current.key)?
+        'Cancel this request and discard its unsaved changes? Its history will be kept.':'Cancel this queued request? Its history will be kept.'))
         submit({action:'cancel',id:entry.id,expected:entry.version});
     };
     async function submit(body){
@@ -1354,6 +1376,7 @@ function wardrobe(doc,api) {
           drafts.clear();
         }
         shownRevision=data.revision;
+        instructionLimit=data.instructions_limit||0;
         stale=false;
         sourceRows(data.items,heldSets);
         const past=gallery?.(lib,owner,data,heldSets);
@@ -1363,7 +1386,7 @@ function wardrobe(doc,api) {
         if(!writing&&start.ids?.length){
           const row=current;
           if(row&&!row.locked&&start.ids.every(id=>row.refs.includes(id))){
-            if(!same(start.ids,baseline(row)))drafts.set(row.key,start.ids.slice());
+            if(!same(start.ids,baseline(row)))drafts.set(row.key,{ids:start.ids.slice(),instructions:savedNote(row)});
           }else if(!row||!row.locked){
             current=null;
             message='The selection includes unavailable photos. Check the references again.';

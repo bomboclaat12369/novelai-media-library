@@ -169,6 +169,53 @@ class OutfitQueueTests(unittest.TestCase):
         self.assertEqual(solo['media_ids'], [self.loose])
         self.assertNotEqual(solo['id'], item['id'])
 
+    def test_notes_are_versioned_private_and_follow_exact_request(self):
+        request = self.request(self.c, self.a, sid=self.sid)
+        first, = self.store.outfit_queue(request)['items']
+        self.assertEqual(first['instructions'], '')
+        old_receipt = self.stage_status(first, 'working')
+        note = "Don't include the hat\n金色 🧥"
+        changed = dict(request, expected=1, instructions=note.replace('\n', '\r\n'))
+        result = self.store.outfit_queue(changed)
+        self.assertEqual(result['instructions_limit'], 1000)
+        item, = result['items']
+        self.assertEqual((item['id'], item['version'], item['instructions']), (first['id'], 2, note))
+        self.assertEqual(item['media_ids'], [self.c, self.a])
+        self.assertNotIn('instructions', item['history'][-1])
+        self.rejected(changed)
+        self.rejected(old_receipt)
+        for repeat in (request, changed):
+            self.assertEqual(self.store.outfit_queue(dict(repeat, expected=2))['items'], [item])
+        self.store = runtime['LibraryStore'](self.store.root)
+        self.assertEqual(self.rows(), [item])
+        self.assertNotIn("Don't include", json.dumps(self.store.public_library()))
+        self.assertEqual(self.rows(self.store.add_character('Other')['id']), [])
+        for status in ('working', 'review', 'completed'):
+            item = self.record_status(item, status)
+            self.assertEqual(item['instructions'], note)
+            self.rejected(dict(request, expected=item['version'], instructions='oops'))
+
+    def test_solo_note_limits_and_explicit_clear(self):
+        request = self.request(self.loose)
+        for bad in (None, 3, [], '🧥'*1001, '\x00', '\ud800'):
+            self.rejected(dict(request, instructions=bad))
+        item, = self.store.outfit_queue(dict(request, instructions='🧥'*1000))['items']
+        self.assertEqual(item['instructions'], '🧥'*1000)
+        revision = self.record_status(item, 'revision')
+        self.store.outfit_queue(dict(request, expected=revision['version'], instructions=''))
+        self.store = runtime['LibraryStore'](self.store.root)
+        current, = self.rows()
+        self.assertEqual((current['instructions'], current['version'], current['status']), ('', 3, 'queued'))
+
+    def test_revision_cannot_edit_while_sibling_is_under_review(self):
+        request = dict(self.request(self.loose), instructions='No hat')
+        item, = self.store.outfit_queue(request)['items']
+        blocked = self.record_status(item, 'blocked')
+        review = self.record_status(blocked, 'review', 'A')
+        latest, = self.store.outfit_queue(self.stage_status(review, 'revision', 'B'))['items']
+        self.assertEqual(latest['status'], 'review')
+        self.rejected(dict(request, expected=latest['version'], instructions='Changed'))
+
     def test_repeat_edit_cancel_and_requeue_keep_one_history(self):
         request = self.request(self.a, sid=self.sid)
         first, = self.store.outfit_queue(request)['items']
