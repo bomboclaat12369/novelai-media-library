@@ -109,6 +109,7 @@ async function openVideoQueue(){
   const rows=visible();select(rows[(rows.indexOf(chosen)+1)%rows.length]);
  }
  function select(item){
+  rememberComparison();
   browseAll=false;
   chosen=item||null;video.pause();video.removeAttribute('src');video.onloadedmetadata=null;
   if(item){
@@ -122,12 +123,12 @@ async function openVideoQueue(){
  function showPlayer(){
   still.hidden=true;video.hidden=false;play.textContent=frame?'Show matched frame':'Play video';
  }
- function chooseTime(e){
+ function chooseTime(e,preferred){
   frame=e;video.pause();if(video.readyState)video.currentTime=e.seconds;
   still.src=sampleURL(e);still.hidden=false;video.hidden=true;play.textContent='Play from here';
   marker.textContent=fmt(e.seconds);
   for(const b of times.children)b.setAttribute('aria-pressed',String(Number(b.dataset.seconds)===e.seconds));
-  showPhotos();controls();
+  showPhotos(preferred);controls();
  }
  function sampleURL(e,group=choice,extra={}){
   return '/api/organizer/video-sample?'+new URLSearchParams({...itemBody(),scan:scan.token,target:group.target,seconds:e.seconds,manual:group.manual?1:0,token:TOKEN,...extra});
@@ -147,6 +148,37 @@ async function openVideoQueue(){
   return checked.get(chosen.id);
  };
  let browseAll=false;
+ // A viewing position is never a checked photo, a decision, or an approval.
+ const positions=new Map();
+ const cursorKey='workbench.videoReview';
+ function rememberComparison(){
+  if(!chosen||!choice||!frame)return;
+  const photo=right.querySelector('.vm-thumbs [aria-pressed=true]')?.dataset.photo;
+  positions.set(chosen.id,{target:choice.target,manual:!!choice.manual,all:browseAll,seconds:frame.seconds,photo});
+ }
+ function savePosition(){
+  if(!scan||!chosen||chosen.assigned)return;
+  rememberComparison();
+  try{
+   sessionStorage.setItem(cursorKey,JSON.stringify({token:scan.token,id:chosen.id,matches:only.checked,position:positions.get(chosen.id)}));
+  }catch{} // Storage may be disabled in a private browser.
+ }
+ async function restorePosition(last){
+  if(!last.token)return;
+  let cursor;
+  try{cursor=JSON.parse(sessionStorage.getItem(cursorKey))}catch{return}
+  if(cursor?.token!==last.token)return;
+  const item=items.find(v=>v.id===cursor.id&&!v.assigned&&inScope(v));
+  if(!item)return;
+  const p=cursor.position;
+  if(p?.all){
+   const response=await api('video-more',{...context,id:item.id,token:last.token,manual:p.manual});
+   p.remaining=response.choices;
+  }
+  if(p)positions.set(item.id,p);
+  select(item);
+  if(cursor.matches&&p)only.checked=true;
+ }
  function moreSets(result,manualMode){
   return perform(async()=>{
    const key=manualMode?'moreManual':'more';
@@ -155,7 +187,7 @@ async function openVideoQueue(){
    renderMatches(result[key][0]||result.choices.find(g=>!g.photo&&!!g.manual===manualMode));
   });
  }
- function showPhotos(){
+ function showPhotos(preferred){
   const tabs=el('div',undefined,'vm-row'),main=el('div',undefined,'vm-visual'),photo=el('img'),strip=el('div',undefined,'vm-thumbs');
   const result=found.get(chosen.id),switcher=el('div',undefined,'vm-row');
   if(result.picked!=null){
@@ -208,7 +240,7 @@ async function openVideoQueue(){
    const img=el('img'),b=button('',()=>viewPhoto(id));img.src=comparisonURL(choice,frame,id,360);img.alt='Compare Set photo';
    b.dataset.photo=id;b.append(img);strip.append(b);
   }
-  viewPhoto(frame.photos[0]);strip.hidden=frame.photos.length<2;
+  viewPhoto(frame.photos.includes(preferred)?preferred:frame.photos[0]);strip.hidden=frame.photos.length<2;
   const colors=(manualMode?result.manual_colors:result.colors)||[];
   const coverage=el('div',[result.sampled+' frames',result.checked+' Sets checked',result.singles+' individual photos',
     colors.length?'Possible colors: '+colors.map(x=>x[0]).join(', '):'',
@@ -233,7 +265,15 @@ async function openVideoQueue(){
   hold.textContent=single?'Create and hold for review':'Add and hold for review';
  }
  function renderMatches(selected){
-  const r=found.get(chosen?.id);choice=selected||r?.choices[0];frame=null;times.replaceChildren();marker.textContent='';
+  const r=found.get(chosen?.id),saved=!selected&&r&&positions.get(chosen.id);
+  if(saved){
+   const key=saved.manual?'moreManual':'more';
+   if(saved.remaining)r[key]=saved.remaining;
+   const rows=saved.all?[...r.choices,...(r[key]||[])]:r.choices;
+   selected=rows.find(g=>g.target===saved.target&&!!g.manual===saved.manual);
+   browseAll=!!(selected&&saved.all&&r[key]);
+  }
+  choice=selected||r?.choices[0];frame=null;times.replaceChildren();marker.textContent='';
   showPlayer();video.pause();
   approve.textContent='Add video to Set';hold.textContent='Add and hold for review';
   if(!choice){
@@ -244,7 +284,8 @@ async function openVideoQueue(){
     const img=el('img'),b=button('',()=>{if(!working)chooseTime(e)});
     b.dataset.seconds=e.seconds;img.src=sampleURL(e);img.alt='';b.append(img,fmt(e.seconds));times.append(b);
    }
-   chooseTime(choice.evidence[0]);
+   const restored=saved&&selected&&choice.evidence.find(e=>e.seconds===saved.seconds);
+   chooseTime(restored||choice.evidence[0],restored?saved.photo:undefined);
   }
   controls();
  }
@@ -300,7 +341,7 @@ async function openVideoQueue(){
  async function start(rows,at=null){
   if(!rows.length)return;
   const result=await api('video-scan',{...context,ids:rows.map(r=>r.id),at,library_only:libraryOnly(),include_transferred:wider()});
-  browseAll=false;checked.clear();
+  browseAll=false;checked.clear();positions.clear();
   epoch++;clearTimeout(timer);found.clear();only.checked=false;
   if(!rows.includes(chosen))select(rows[0]);else{renderList();renderMatches()}
   say(at==null?'Scan runs locally. You can close this window and return while it runs.':'Checking '+fmt(at)+'. Your automatic matches and saved reference frame are kept.');
@@ -343,7 +384,10 @@ async function openVideoQueue(){
  actions.append(notice,undo,next,hold,approve);say('Approving adds the video to a Workbench draft. Your original video stays intact.');
  dialog.append(style,bar,stats,layout,actions);document.body.append(dialog);
  dialog.addEventListener('cancel',e=>{if(working)e.preventDefault()});
+ window.addEventListener('pagehide',savePosition);
  dialog.addEventListener('close',()=>{
+  window.removeEventListener('pagehide',savePosition);
+  savePosition();
   epoch++;clearTimeout(timer);video.pause();video.removeAttribute('src');video.load();dialog.remove();
   if(scan?.running){data.progress=scan;progress(scan);schedulePoll()}
  },{once:true});
@@ -351,9 +395,10 @@ async function openVideoQueue(){
  await perform(async()=>{
   await loadList();
   const last=await api('video-results',context);
-  if((last.running||last.paused)&&!last.library_only){scope.value='both';select(visible()[0])}
+  if(last.token&&!last.library_only){scope.value='both';select(visible()[0])}
   if(last.library_only===libraryOnly()){
    include.checked=!!last.include_transferred;
+   await restorePosition(last);
    receive(last);
   }
  });

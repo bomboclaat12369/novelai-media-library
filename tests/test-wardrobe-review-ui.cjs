@@ -132,6 +132,84 @@ async function queueChecks(browser){
  await q('#back').click();await q('.source').click();
  assert.ok(await q('#work').evaluate(n=>n.scrollWidth<=n.clientWidth));
  await q('#exit').click();
+ // A different local client posts working and review while this dialog is open.
+ await page.setViewportSize({width:1360,height:900});
+ await page.evaluate(()=>{
+  const root=document.getElementById('nai-media-host').shadowRoot;
+  let lib=root.naiGetLibrary();
+  const items=[{id:'job',version:1,status:'queued',stale:false,character_id:'test',set_id:'set',
+    media_ids:['right','left'],hashes:{left:lib.media[0].sha256,right:lib.media[1].sha256},history:[]}];
+  window.remote={revision:lib.revision,items,reloads:0,reads:0,changes:0};
+  root.naiGetLibrary=()=>lib;
+  root.naiReloadLibrary=async()=>{remote.reloads++;lib={...lib,revision:remote.revision}};
+  window.fetch=async(path,{body})=>{
+    const {action}=JSON.parse(body);
+    if(action!=='list'){remote.changes++;throw Error('Unexpected write')}
+    remote.reads++;
+    if(remote.keepChanging)remote.revision+='x';
+    if(remote.pause)await new Promise(r=>window.continueList=r);
+    return Response.json({items,revision:remote.revision,previous_revision:remote.revision});
+  };
+ });
+ await page.locator('#naiOutfitQueue').click();
+ await q('#cancel').waitFor();
+ await q('#query').fill('Even');
+ await q('#kind').selectOption('set');
+ await q('#attempt').selectOption('prior');
+ await q('#photos [data-mid=left]').click();
+ page.once('dialog',d=>d.dismiss());
+ await q('#refresh').click();
+ assert.equal(await q('#photos [aria-pressed=true]').count(),1);
+ assert.equal(await page.evaluate(()=>remote.reads),1);
+ await q('#photos [data-mid=left]').click();
+ await page.evaluate(()=>{
+   const job=remote.items[0];
+   for(const status of ['working','review']){
+     job.history.push({status,media_ids:job.media_ids,at:'2026-01-02'});
+     job.version++;job.status=status;remote.revision='v'+job.version;
+   }
+ });
+ await q('#refresh').click();await q('#progress').waitFor({state:'hidden'});
+ assert.equal(await q('#status').textContent(),'Awaiting review',await q('#notice').textContent());
+ assert.equal(await q('#title').textContent(),'Evening');
+ assert.equal(await q('#query').inputValue(),'Even');
+ assert.equal(await q('#kind').inputValue(),'set');
+ assert.equal(await q('#attempt').inputValue(),'prior');
+ assert.deepEqual(await q('#photos .tile').evaluateAll(ns=>ns.map(n=>n.dataset.mid)),['right','left']);
+ assert.equal(await q('#past > div').count(),2);
+ assert.ok(await q('#next').isHidden()&&await q('#cancel').isHidden());
+ assert.equal(await q('#work').evaluate(el=>el.inert),false);
+ assert.equal(await page.evaluate(()=>remote.reloads),1);
+ await page.evaluate(()=>{remote.keepChanging=true});
+ await q('#refresh').click();await q('#progress').waitFor({state:'hidden'});
+ assert.ok(await q('#work').evaluate(el=>el.inert));
+ assert.match(await q('#notice').textContent(),/changed/);
+ assert.equal(await page.evaluate(()=>remote.reloads),2);
+ await page.evaluate(()=>{remote.keepChanging=false;remote.pause=true});
+ await q('#refresh').click();
+ await page.waitForFunction(()=>!!window.continueList);
+ await page.evaluate(()=>{
+   document.getElementById('nai-media-host').shadowRoot.getElementById('characterSelect').value='other';
+   remote.revision='later';window.continueList();
+ });
+ await q('#progress').waitFor({state:'hidden'});
+ assert.ok(await q('#work').evaluate(el=>el.inert));
+ assert.equal(await page.evaluate(()=>remote.changes),0);
+ assert.equal(await page.evaluate(()=>remote.reloads),3);
+ await q('#exit').click();
+ await page.evaluate(()=>{
+   const root=document.getElementById('nai-media-host').shadowRoot;
+   root.getElementById('characterSelect').value='test';
+   remote.items.length=0;remote.pause=false;remote.revision=root.naiGetLibrary().revision;
+ });
+ await page.locator('#naiOutfitQueue').click();
+ await q('#photos [data-mid=right]').click();await q('#next').click();
+ await page.evaluate(()=>{document.getElementById('nai-media-host').shadowRoot.naiGetLibrary().revision='changed'});
+ await q('#next').click();
+ assert.equal(await page.evaluate(()=>remote.changes),0);
+ assert.ok(await q('#work').evaluate(el=>el.inert));
+ assert.match(await q('#summary').textContent(),/1 unsaved/);
+ page.once('dialog',d=>d.accept());await q('#exit').click();
  assert.deepEqual(errors,[]);
  console.log('Outfit queue preserves independent outcomes, excludes stale selections and never retries a failed request.');
 }

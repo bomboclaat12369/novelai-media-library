@@ -57,13 +57,47 @@ class ReviewSetTests(unittest.TestCase):
             changes = [r for r in fixtures.RUNTIME['TrackingJournal'].rows(db) if r['entity'] == ident]
         self.assertTrue({'library.sets', 'library.review_sets'} <= {r['kind'] for r in changes})
 
+    def test_reopen_reviewed_set_with_held_addition_preserves_last_change_backup(self):
+        self.store._queue_image_thumbnail = lambda *args: None
+        ids = [self.import_image(i)['id'] for i in range(4)]
+        group = self.store.create_set(self.character['id'], 'Reviewed', ids[:2])
+        sid = group['id']
+        self.store.mark_reviewed(dict(id=sid, members=ids[:2], reviewed=True))
+        backup = self.store.backup_dir / 'library-before-last-change.json'
+        before = self.store.db_path.read_bytes()
+        held = self.store.hold_set_additions(sid, [ids[2]])
+        saved = self.store.db_path.read_bytes()
+        self.assertNotEqual(saved, before)
+        self.assertEqual(backup.read_bytes(), before)
+        for _ in range(2):
+            reopened = fixtures.RUNTIME['LibraryStore'](self.store.root)
+            self.assertEqual(backup.read_bytes(), before)
+            self.assertEqual(reopened.db_path.read_bytes(), saved)
+            self.assertTrue(reopened.set_item(sid)['reviewed'])
+            self.assertEqual(reopened.review_set_item(sid), held)
+        reopened.update_set(sid, add_media_ids=[ids[3]])
+        self.assertEqual(backup.read_bytes(), saved)
+        changed = reopened.db_path.read_bytes()
+        self.assertNotEqual(changed, saved)
+        reopened = fixtures.RUNTIME['LibraryStore'](self.store.root)
+        self.assertFalse(reopened.set_item(sid)['reviewed'])
+        self.assertEqual(reopened.set_item(sid)['review_new_ids'], [ids[3]])
+        self.assertEqual(reopened.review_set_item(sid)['media_ids'], [ids[2]])
+        self.assertEqual(reopened.db_path.read_bytes(), changed)
+        self.assertEqual(backup.read_bytes(), saved)
+
     def test_hold_additions_merge_with_current_members_and_refuse_a_changed_assignment(self):
         owner = self.character['id']
         ids = [self.import_image(i)['id'] for i in range(5)]
         group = self.store.create_set(owner, 'Original', ids[:2])
         held = self.store.hold_set_additions(group['id'], ids[2:4])
         self.store.update_set(group['id'], name='Edited manually', media_ids=[ids[1], ids[4]])
-        other = self.store.create_set(owner, 'Another Set', [ids[3]])
+        with self.assertRaisesRegex(ValueError, 'Sets under review'):
+            self.store.create_set(owner, 'Another Set', [ids[3]])
+        # Reproduce a saved pre-guard overlap. Promotion must still reject the conflict.
+        other = self.store.create_set(owner, 'Another Set', [])
+        other.update(media_ids=[ids[3]], cover_media_id=ids[3])
+        self.store.save()
         with self.assertRaisesRegex(ValueError, 'already belongs'):
             self.store.promote_review_set(held['id'], held['review_revision'])
         held = self.store.edit_review_set(held['id'], dict(review_revision=held['review_revision'], media_ids=[ids[2]]))
@@ -71,6 +105,103 @@ class ReviewSetTests(unittest.TestCase):
         self.assertEqual(promoted['name'], 'Edited Manually')
         self.assertEqual(promoted['media_ids'], [ids[1], ids[4], ids[2]])
         self.assertEqual(self.store.set_item(other['id'])['media_ids'], [ids[3]])
+
+    def test_new_regular_membership_cannot_bypass_a_hold_or_detach_other_files(self):
+        self.store._queue_image_thumbnail = lambda *args: None
+        owner = self.character['id']
+        a,b,c,d,e = [self.import_image(i)['id'] for i in range(5)]
+        first = self.store.create_set(owner, 'First', [a])
+        second = self.store.create_set(owner, 'Second', [b])
+        held = self.store.hold_set_additions(first['id'], [c])
+        standalone = self.store.create_set(owner, 'Pending', [d], under_review=True)
+        before = self.store.db_path.read_bytes()
+        with self.assertRaisesRegex(ValueError, 'Sets under review'):
+            self.store.update_set(second['id'], add_media_ids=[a,c])
+        for sid, body in [(second['id'],dict(add_media_ids=[a,c])),(second['id'],dict(media_ids=[d])),
+                          (first['id'],dict(add_media_ids=[c]))]:
+            status, response = self.post('/api/sets/'+sid,body)
+            self.assertEqual(status,400)
+            self.assertIn('Sets under review',response['error'])
+        self.assertEqual(self.post('/api/sets',dict(character_id=owner,name='New',media_ids=[a,d]))[0],400)
+        self.assertEqual(self.store.db_path.read_bytes(),before)
+        self.assertEqual(first['media_ids'],[a])
+        self.assertEqual(second['media_ids'],[b])
+        reopened = fixtures.RUNTIME['LibraryStore'](self.store.root)
+        self.assertEqual(reopened.review_set_item(held['id']),held)
+        self.assertEqual(reopened.review_set_item(standalone['id']),standalone)
+        self.assertEqual(reopened.set_item(second['id'])['media_ids'],[b])
+        reopened.promote_review_set(held['id'],held['review_revision'])
+        self.assertEqual(reopened.set_item(first['id'])['media_ids'],[a,c])
+        # A previously saved shared member stays shared through an unrelated edit.
+        reopened.set_item(second['id'])['media_ids'].append(a)
+        reopened.save()
+        reopened.update_set(second['id'],name='Edited',media_ids=[b,a,e])
+        self.assertEqual(reopened.set_item(first['id'])['media_ids'],[a,c])
+        self.assertEqual(reopened.set_item(second['id'])['media_ids'],[b,a,e])
+
+    def test_saved_review_assignment_is_one_commit_or_no_change(self):
+        self.store._queue_image_thumbnail = lambda *args: None
+        owner = self.character['id']
+        a,b,c = [self.import_image(i) for i in range(3)]
+        group = self.store.create_set(owner, 'Target', [a['id']])
+        category = self.store.add_category(owner, 'Example')['id']
+        for m in (b,c):
+            self.store.set_review(m['id'], True)
+        def choices(m):
+            return dict(id=m['id'],sha256=m['sha256'],categories=[],favorite=True,featured=True,
+                        rapid_edited=True,rapid_main=False,in_review=True,needs_replacement=True)
+        files = [choices(b),choices(c)]
+        files[0].update(categories=[category], rapid_main=True)
+        request = dict(character_id=owner, set_id=group['id'], files=files, under_review=False)
+        held = self.store.hold_set_additions(group['id'], [c['id']])
+        request.update(revision=self.store.revision)
+        before = self.store.db_path.read_bytes(), self.store.tracking.export()
+        for sid in (None,group['id']):
+            status, result = self.post('/api/sets/assign-review', dict(request,set_id=sid,name='New'))
+            self.assertEqual(status,400)
+            self.assertIn('Sets under review',result['error'])
+            self.assertEqual((self.store.db_path.read_bytes(),self.store.tracking.export()), before)
+        self.assertEqual(self.store.review_set_item(group['id']),held)
+        request.update(files=files[:1])
+        for sid in (None,group['id']):
+            with patch.object(self.store, '_write_atomic', side_effect=OSError('simulated write failure')):
+                with self.assertRaises(OSError):
+                    self.store.assign_review_files(dict(request,set_id=sid,name='New'))
+            self.assertEqual((self.store.db_path.read_bytes(),self.store.tracking.export()), before)
+            self.assertTrue(self.store.media_item(b['id'])['in_review'])
+            self.assertEqual(len(self.store.data['sets']),1)
+        with patch.object(self.store, '_write_atomic', wraps=self.store._write_atomic) as write:
+            self.assertEqual(self.post('/api/sets/assign-review',request)[0],200)
+            self.assertEqual(write.call_count,1)
+        self.assertEqual(self.post('/api/sets/assign-review',request)[0],400)
+        reopened = fixtures.RUNTIME['LibraryStore'](self.store.root)
+        item = reopened.media_item(b['id'])
+        self.assertEqual(reopened.set_item(group['id'])['media_ids'], [a['id'],b['id']])
+        self.assertFalse(item['in_review'])
+        self.assertTrue(item['in_all'] and item['favorite'] and item['featured'] and item['needs_replacement'])
+        self.assertEqual(item['categories'],[category])
+        self.assertTrue(reopened.media_item(c['id'])['in_review'])
+        self.assertEqual(reopened.review_set_item(group['id']), held)
+        reopened.undo_last(reopened.undo_history()['entries'][0]['id'])
+        self.assertFalse(item.get('needs_replacement'))
+
+    def test_saved_review_hold_keeps_original_placement_and_rejects_changed_input(self):
+        self.store._queue_image_thumbnail = lambda *args: None
+        owner = self.character['id']
+        m = self.import_image(9)
+        self.store.set_review(m['id'],True)
+        row = dict(id=m['id'],sha256=m['sha256'],categories=[],favorite=True,featured=False,
+                   rapid_edited=True,rapid_main=False,in_review=True,needs_replacement=False)
+        req = dict(character_id=owner, revision=self.store.revision, set_id=None, files=[row],
+                   name='Held', colors=['Blue'], under_review=True, review_id='a'*32)
+        before = self.store.db_path.read_bytes()
+        for files in ([row,row],[dict(row,sha256='f'*64)],[dict(row,categories=['unknown'])]):
+            self.assertEqual(self.post('/api/sets/assign-review',dict(req,files=files))[0],400)
+            self.assertEqual(self.store.db_path.read_bytes(),before)
+        self.assertEqual(self.post('/api/sets/assign-review',req)[0],200)
+        self.assertTrue(m['in_review'] and m['favorite'])
+        self.assertEqual(self.store.review_set_item(req['review_id'])['media_ids'],[m['id']])
+        self.assertFalse(self.store.data['sets'])
 
     def test_rapid_approval_or_failed_promotion_is_atomic(self):
         owner = self.character['id']

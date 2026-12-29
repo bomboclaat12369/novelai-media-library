@@ -1335,26 +1335,24 @@
     if (id) reviewSession.saved.add(m.id);
   }
 
-  async function assignReviewMediaToSet(selectedIds, setId, characterId, held=false, newGroup=null) {
+  async function assignReviewMediaToSet(selectedIds, setId, characterId, revision, held=false, newGroup=null) {
     if (!reviewSession || (!setId && !newGroup)) return;
     if(pendingMode()){await resolvePending(held?'review_set_add':'set',selectedIds,{set_id:setId});return;}
     const beforeIds = [...reviewSession.ids];
     const beforeIndex = reviewSession.index;
     const selected = new Set(selectedIds);
-    const savedIds = [];
-    for (const queueId of selectedIds) {
-      const m = mediaById(queueId);
-      if (!m) continue;
-      Object.assign(m, reviewSession.choices?.get(queueId) || {});
-      if(!held)m.in_review=false;
-      const persistedId = held&&!drafts.has(queueId)&&!m.rapid_edited?m.id:await persistReviewMedia(m,held);
-      if (!persistedId) throw new Error('The media item could not be saved. Please try again.');
-      savedIds.push(persistedId);
-    }
-    if (!savedIds.length) return;
-    if(newGroup)await rapidPost('/api/review-sets',{...newGroup,character_id:characterId,media_ids:savedIds});
-    else if(held)await rapidPost('/api/review-sets/'+setId+'/add',{media_ids:savedIds});
-    else await applyReviewSet({id:setId, name:''}, savedIds, characterId);
+    // Existing Library items and their choices must commit together. Pending imports
+    // use resolvePending above and never enter this path.
+    const files=selectedIds.map(id=>{
+      const item=mediaById(id);
+      if(!item||drafts.has(id)||item.character_id!==characterId)
+        throw Error('The selection changed. Reopen Review before assigning these files.');
+      const m={...item,...reviewSession.choices?.get(id)};
+      return {id,sha256:item.sha256,categories:m.categories||[],favorite:!!m.favorite,featured:!!m.featured,
+        needs_replacement:!!m.needs_replacement,rapid_main:!!m.rapid_main,rapid_edited:!!m.rapid_edited,in_review:!!m.in_review};
+    });
+    await rapidPost('/api/sets/assign-review',{...newGroup,character_id:characterId,set_id:setId,
+      under_review:held,revision,files});
 
     // Set assignment is an explicit save action: release draft URLs and remove every
     // assigned image from the review queue, leaving only unchecked items to review.
@@ -1694,6 +1692,7 @@
     try { await refreshLibrary(); } catch (_) {}
     if (reviewSession !== session || session.busy || queueSetOverlay) return;
     const queueMedia = reviewSession.ids.map(mediaById).filter(Boolean);
+    const pickerRevision=library.revision;
     if(queueMedia.some(m=>m.media_type==='video')){const health=await gmRequest({path:'/api/health'});if(!health.video_set_only)return alert('The companion is updating. Restart it if needed to enable set-only videos.');}
     if (!queueMedia.length) return alert('There are no files in this queue to add to a set.');
     const sets = (library.sets || []).filter(s => s.character_id === queueMedia[0].character_id && (s.kind || 'set') === 'set');
@@ -1786,7 +1785,7 @@
       const save = wrap.querySelector('#naiSetQueueSave270'); save.disabled = true; save.textContent = 'Saving selected…';
       setBusy(true);
       try {
-        await assignReviewMediaToSet(selected, existingId, queueMedia[0].character_id,destination.value==='under_review');
+        await assignReviewMediaToSet(selected, existingId, queueMedia[0].character_id,pickerRevision,destination.value==='under_review');
         setBusy(false);
         close();
         if (!reviewSession.ids.length) return finishReviewQueue();
@@ -1807,8 +1806,7 @@
         const details={name,colors:wrap.querySelector('#naiQueueSetColors').value.split(',').map(s=>s.trim()).filter(Boolean)};
         if(held)details.review_id=reviewId;
         if(pendingMode())await resolvePending(held?'new_review_set':'new_set',selected,details);
-        else if(held)await assignReviewMediaToSet(selected,null,queueMedia[0].character_id,true,details);
-        else{const created=await rapidPost('/api/sets',{...details,character_id:queueMedia[0].character_id,media_ids:[]});await assignReviewMediaToSet(selected,created.id,queueMedia[0].character_id);}
+        else await assignReviewMediaToSet(selected,null,queueMedia[0].character_id,pickerRevision,held,details);
         setBusy(false);close();if(!reviewSession.ids.length)return finishReviewQueue();await renderReviewQueue();
       }catch(e){setBusy(false);status.textContent=e.message;}
     };

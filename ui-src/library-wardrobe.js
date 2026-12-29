@@ -1005,6 +1005,7 @@ function wardrobe(doc,api) {
     el('person').textContent=person.name;
     const drafts=new Map(),photos=new Map();
     let sources=[],current,mode='pick',filter='',busy=false,stale=false,saving=false,listLimit=60;
+    let shownRevision=lib.revision;
     const compact=matchMedia('(max-width:720px)');
     const showing=()=>current&&(!compact.matches||el('work').dataset.detail==='true');
     function close(){
@@ -1318,25 +1319,33 @@ function wardrobe(doc,api) {
       el('work').inert=el('states').inert=el('refresh').disabled=true;
       el('exit').disabled=writing;actions();
       try{
-        if(!writing&&stale){
-          await root.naiReloadLibrary();
-          lib=root.naiGetLibrary();
-        }
-        if(!modal.open)return;
-        if(root.getElementById('characterSelect').value!==owner||lib!==root.naiGetLibrary())
-          throw Error('This profile changed. Reopen the queue.');
-        const [data,held]=await Promise.all([
-          request('queue',{character_id:owner,...body}),
-          writing?null:root.naiOutfitRequest('/api/review-sets?character_id='+encodeURIComponent(owner))
-        ]);
-        if(!modal.open)return;
-        if(data.previous_revision!==lib.revision||root.naiGetLibrary()!==lib||
-           root.getElementById('characterSelect').value!==owner){
-          throw Error((writing?'The request was saved. ':'')+'The Library changed. Refresh the queue.');
+        const sameOwner=()=>root.getElementById('characterSelect').value===owner;
+        const changed='The Library changed. Refresh the queue.';
+        let data,held;
+        // One reconciliation for a read, including a stale dialog. Never replay a write.
+        const attempts=writing?[false]:stale?[true]:[false,true];
+        for(const reload of attempts){
+          if(!sameOwner())throw Error('This profile changed. Reopen the queue.');
+          if(reload)await root.naiReloadLibrary();
+          if(!modal.open)return;
+          if(!sameOwner())throw Error('This profile changed. Reopen the queue.');
+          if(!writing)lib=root.naiGetLibrary();
+          const revision=lib?.revision;
+          if(!revision||lib!==root.naiGetLibrary()||(writing&&revision!==shownRevision))throw Error(changed);
+          [data,held]=await Promise.all([
+            request('queue',{character_id:owner,...body}),
+            writing?null:root.naiOutfitRequest('/api/review-sets?character_id='+encodeURIComponent(owner))
+          ]);
+          if(!modal.open)return;
+          if(sameOwner()&&lib===root.naiGetLibrary()&&lib.revision===revision&&data.previous_revision===revision&&
+             (writing||data.revision===revision))break;
+          if(writing||reload||!sameOwner())throw Error((writing?'The request was saved. ':'')+changed);
         }
         if(writing){
           if(data.revision!==lib.revision){
             await root.naiApplyLibraryPatch({previous_revision:data.previous_revision,revision:data.revision,media:[],sets:[]});
+            if(!sameOwner()||lib!==root.naiGetLibrary()||lib.revision!==data.revision)
+              throw Error('The request was saved. '+changed);
             root.naiAdvanceOutfitSelection?.(data.previous_revision,data.revision);
           }
           drafts.delete(focus);
@@ -1344,6 +1353,7 @@ function wardrobe(doc,api) {
           heldSets=held.sets;
           drafts.clear();
         }
+        shownRevision=data.revision;
         stale=false;
         sourceRows(data.items,heldSets);
         const past=gallery?.(lib,owner,data,heldSets);

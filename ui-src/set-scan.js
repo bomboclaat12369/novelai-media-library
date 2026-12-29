@@ -20,7 +20,8 @@
     const modeControl=root.naiMatchingModeControl(),mode=modeControl.select;mode.disabled=true;
     const info=make('p','naiMatchNote','Checks this character’s non-set images in Main, Review and Purgatory against existing Sets. Every assignment needs your approval. New images are indexed once; later scans reuse the cache. Close and reopen this window to return to the scan, or use Stop scan to end it.');
     const tools=make('div','naiScanTools'),start=make('button','','Start scan'),stop=make('button','','Stop scan'),filter=make('select'),prev=make('button','','Previous'),next=make('button','','Next');filter.setAttribute('aria-label','Scan result filter');stop.hidden=true;filter.hidden=true;prev.hidden=true;next.hidden=true;
-    start.disabled=true;tools.append(start,stop,filter,prev,next);
+    const undo=make('button','','Undo addition');undo.hidden=true;
+    start.disabled=true;tools.append(start,stop,filter,prev,next,undo);
     const status=make('div','naiMatchStatus'),error=make('div','naiScanError'),progress=make('progress'),review=make('div','naiScanReview'),position=make('div','naiMatchNote');status.setAttribute('role','status');error.setAttribute('role','alert');progress.style.cssText='width:100%;min-height:12px;accent-color:#8e85ff';
     progress.setAttribute('aria-label','Set scan progress');
     status.textContent='Preparing Set scan…';
@@ -36,7 +37,7 @@
       session=sessions.get(key);job=views=null;
       destination.value=session.destination||'regular';destination.disabled=false;
       filter.replaceChildren();review.replaceChildren();delete review.dataset.mediaId;
-      position.textContent='';filter.hidden=prev.hidden=next.hidden=true;
+      position.textContent='';filter.hidden=prev.hidden=next.hidden=undo.hidden=true;
     }
     mode.onchange=async()=>{if(running||saving||!ready)return;saving=true;mode.disabled=start.disabled=true;error.textContent='';try{const pref=await root.naiMatchingPreferences(owner,mode.value);selectSession(pref.mode);}catch(e){mode.value=savedMode;error.textContent=e.message;return;}finally{saving=false;mode.disabled=start.disabled=false;}if(!closed)await resume();};
     const finish=()=>{if(saving)return;closed=true;wrap.remove();document.removeEventListener('keydown',escape,true);if(previousFocus?.isConnected)previousFocus.focus({preventScroll:true});};
@@ -72,12 +73,27 @@
     }
     const destination=root.naiSetDestination();destination.disabled=true;
     filter.after(destination);
+    function pending(message){
+      saving=true;error.textContent='';
+      const controls=[...dialog.querySelectorAll('button,select')].filter(el=>!el.disabled);
+      controls.forEach(el=>el.disabled=true);
+      const previous=status.textContent,since=Date.now();
+      progress.removeAttribute('value');progress.hidden=false;
+      status.textContent=message;
+      const timer=setInterval(()=>{status.textContent=message+' · '+Math.floor((Date.now()-since)/1000)+'s';},1000);
+      return ()=>{
+        clearInterval(timer);progress.hidden=true;status.textContent=previous;
+        saving=false;controls.forEach(el=>el.disabled=false);
+      };
+    }
     function paint(){
+      undo.hidden=!job.last_addition;
+      undo.title=job.last_addition?'Undo the last addition · '+job.last_addition.filename:'';
       review.replaceChildren();delete review.dataset.mediaId;
       const list=views[filter.value];index=Math.max(0,Math.min(index,list.length-1));const row=list[index];
       session.cursor={filter:filter.value,index,mediaId:row?.media_id,nextId:list[index+1]?.media_id,expanded};
       filter.hidden=false;prev.hidden=next.hidden=!list.length;prev.disabled=index===0;next.disabled=index>=list.length-1;
-      position.textContent=row?`${index+1} / ${list.length} · ${job.assigned_ids.length} assigned this scan`:'';
+      position.textContent=row?`${index+1} / ${list.length} · ${job.assigned_ids.length} grouped or held`:'';
       if(!row){review.style.display='block';review.append(make('p','','No images in this view. Choose All remaining images to inspect weaker or ambiguous suggestions.'));return;}
       review.style.display='';review.dataset.mediaId=row.media_id;
       const source=make('div','naiScanSource'),suggestions=make('div','naiScanSuggestions');review.append(source,suggestions);source.append(make('h3','',row.name));image(row.media_id,row.name,source);source.append(make('p','naiMatchNote',row.placement),make('p','naiMatchNote',row.stronger?(job.matching_mode==='photoshoot'?'Stronger lead — compare the setting and shoot details.':'Stronger lead — compare the outfit details.'):'No strong lead — these are only the closest possibilities.'));
@@ -87,12 +103,15 @@
         const held=destination.value==='under_review';
         const accept=make('button','naiScanAssign',(held?'Hold addition to ':'Add to ')+result.name);card.append(accept);
         accept.onclick=async()=>{
-          if(saving||running)return;saving=true;error.textContent='';const controls=[...dialog.querySelectorAll('button,select')];controls.forEach(el=>el.disabled=true);
+          if(saving||running)return;
+          const done=pending(held?'Holding addition…':'Adding photo…');
           try{
-            await request(held?'/api/review-sets/scan-assign':'/api/sets/scan-assign',{job_id:job.id,media_id:row.media_id,set_id:result.set_id});
+            const saved=await request(held?'/api/review-sets/scan-assign':'/api/sets/scan-assign',{job_id:job.id,media_id:row.media_id,set_id:result.set_id});
+            job.last_addition=saved.last_addition;
+            session.beforeAdd=session.cursor;
             job.assigned_ids.push(row.media_id);expanded=false;await root.naiOutfitRefreshLibrary();
           }catch(e){error.textContent=e.message;}finally{
-            saving=false;controls.forEach(el=>el.disabled=false);
+            done();
             if(job.assigned_ids.includes(row.media_id))rebuild(false);else paint();
           }
         };
@@ -101,13 +120,31 @@
       if(!expanded&&row.results.length>3){const more=make('button','','Show all five suggestions');more.onclick=()=>{expanded=true;paint();};source.append(more);}
     }
     destination.onchange=()=>{session.destination=destination.value;if(views)paint();};
+    undo.onclick=async()=>{
+      const addition=job?.last_addition;
+      if(saving||running||!addition)return;
+      const done=pending('Undoing addition…');
+      let restored=false,warning='';
+      try{
+        await request('/api/undo',{entry_id:addition.id});
+        restored=true;
+        session.cursor=session.beforeAdd?.mediaId===addition.media_id?session.beforeAdd:
+          {filter:'all',mediaId:addition.media_id,index:0};
+        await root.naiOutfitRefreshLibrary();
+      }catch(e){warning=e.message;}
+      finally{done();}
+      // Reconcile the server's current membership and Undo head without another scan.
+      if(restored)await follow();
+      else paint();
+      if(warning)error.textContent=warning;
+    };
     filter.onchange=()=>{index=0;expanded=false;paint();};prev.onclick=()=>{index--;expanded=false;error.textContent='';paint();};next.onclick=()=>{index++;expanded=false;error.textContent='';paint();};
     async function follow(fresh=false){
       if(closed||running||saving||!ready)return;
-      running=true;mode.disabled=start.disabled=true;error.textContent='';
+      running=true;stop.disabled=false;mode.disabled=start.disabled=true;error.textContent='';
       progress.hidden=false;progress.removeAttribute('value');
       status.textContent=fresh?'Starting Set scan…':'Checking Set scan…';
-      filter.hidden=prev.hidden=next.hidden=true;review.replaceChildren();delete review.dataset.mediaId;
+      filter.hidden=prev.hidden=next.hidden=undo.hidden=true;review.replaceChildren();delete review.dataset.mediaId;
       position.textContent='';views=job=null;
       const since=Date.now();
       const timer=setInterval(()=>{
@@ -119,7 +156,7 @@
         // A close during startup must not orphan the request or start it twice.
         if(fresh){
           session.starting=request('/api/sets/scan',{character_id:owner,matching_mode:mode.value,...(targetSetId?{target_set_id:targetSetId}:{})})
-            .then(result=>{session.id=result.id;session.cursor=null;return result;})
+            .then(result=>{session.id=result.id;session.cursor=session.beforeAdd=null;return result;})
             .finally(()=>{delete session.starting;});
         }
         job=await (session.starting||poll());
@@ -149,7 +186,16 @@
       }
     }
     start.onclick=()=>follow(true);
-    stop.onclick=async()=>{stop.disabled=true;try{await request('/api/sets/match-cancel',{id:session.id});status.textContent='Stopping after the current image…';}catch(e){error.textContent=e.message;}finally{stop.disabled=false;}};
+    stop.onclick=async()=>{
+      const id=job.id;
+      const active=()=>!closed&&running&&job?.id===id;
+      stop.disabled=true;
+      try{
+        await request('/api/sets/match-cancel',{id});
+        if(active())status.textContent='Stopping after the current image…';
+      }catch(e){if(active())error.textContent=e.message;}
+      finally{if(active())stop.disabled=false;}
+    };
     async function resume(){
       if(session.id||session.starting)await follow();
       else{start.textContent='Start scan';status.textContent=mode.value==='photoshoot'?'Ready. First use downloads a 331 MB scene model and builds the scene cache. All remaining images are shown by default; each assignment needs your approval.':'Ready. The scan changes nothing until you click Add to a Set.';}

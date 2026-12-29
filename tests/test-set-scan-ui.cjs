@@ -72,6 +72,19 @@ const dir=path.resolve(__dirname,'..'),config=JSON.parse(fs.readFileSync(path.jo
   await page.waitForFunction(id=>document.getElementById('nai-media-host').shadowRoot.querySelector('.naiScanReview')?.dataset.mediaId!==id,scannedId);
   const after=await api('library');assert(after.sets.find(s=>s.id===chosen).media_ids.includes(scannedId));
   assert.equal(after.sets.filter(s=>s.media_ids.includes(scannedId)).length,1);
+  if(standalone){
+    const scanWindow=page.locator('.naiScanWrap');
+    const undo=scanWindow.getByRole('button',{name:'Undo addition',exact:true});
+    const returned=()=>page.waitForFunction(id=>document.getElementById('nai-media-host').shadowRoot.querySelector('.naiScanReview')?.dataset.mediaId===id,scannedId);
+    await undo.click();await returned();
+    assert.deepEqual((await api('library')).sets,preScan.sets);
+    assert.equal(await scanWindow.getByLabel('Scan result filter').inputValue(),'all');
+    await scanWindow.getByLabel('Set destination').selectOption('under_review');
+    await scanWindow.locator('.naiScanAssign').first().click();await undo.waitFor();
+    assert.deepEqual((await api('library')).sets,preScan.sets);
+    await undo.click();await returned();
+    assert.equal(await scanWindow.getByLabel('Set destination').inputValue(),'under_review');
+  }
   await page.locator('.naiScanWrap').getByRole('button',{name:'Close',exact:true}).click();
   // New Set from an unsaved draft: only the explicitly chosen saved image is grouped.
   const count=(await api('library')).media.length;

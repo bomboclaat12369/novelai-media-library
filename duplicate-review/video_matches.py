@@ -460,14 +460,14 @@ def completed_rows(org, scan, prior, candidates):
 
 
 def receipt_gaps(org, groups):
-    """Only empty, fully applied drafts in this job with no inventory Set."""
+    """Only fully applied drafts with missing hashes and no inventory Set definition."""
     job = org.bulk.current
     cfg = job.get('config',{})
     if (job.get('organizer_scope') != org.scope or not cfg.get('character_id')
             or not cfg.get('library_instance')):
         return {}
     targets = {g['id']:g['library_id'] for g in groups if g.get('library_id')
-               and not g['members'] and g['library_id'] not in job.get('library_sets',{})}
+               and g['library_id'] not in job.get('library_sets',{})}
     if not targets:
         return {}
     saved = org.sets(include_discarded=True)
@@ -479,7 +479,9 @@ def receipt_gaps(org, groups):
                 or any(group.get(k) for k in ('applied_partial','in_purgatory','library_review_id',
                                               'under_review','purgatory_edited','auto_pending'))):
             continue
-        result[key] = group
+        if any(isinstance(i,str) and i not in org.catalog and re.fullmatch('[a-f0-9]{64}',i)
+               for i in group['members']):
+            result[key] = group
     return result
 
 
@@ -1043,9 +1045,17 @@ def approve(org,db,state,body,record):
     if not choice.get('photo'):
         if any(i in refs for i in picked):
             org.refresh_library_placement(force=True,include_rapid=True,include_set_names=True)
-            live = receipt_photos(org,receipt_gaps(org,[dict(group,members=photos(org,group))]))
+            live = receipt_photos(org,receipt_gaps(org,[group]))
+            members = set(photos(org,group))
+            placement = org.library_placement or {}
             for i in picked:
-                if (i not in live or target not in {key for key,_ in live[i]['receipt'][-1]}
+                # A transferred Set may have both inventory and verified Library photos.
+                if i not in refs:
+                    item = org.catalog.get(i)
+                    if (i not in members or item['sha'] in placement.get('held_hashes',())
+                            or group['library_id'] not in placement.get('set_ids_by_sha',{}).get(item['sha'],())):
+                        raise ValueError('The Library Set changed. Scan this video again.')
+                elif (i not in live or target not in {key for key,_ in live[i]['receipt'][-1]}
                         or live[i] != refs[i] or not verified_reference(live[i],fresh=True)):
                     raise ValueError('The Library Set changed. Scan this video again.')
         elif not set(picked).issubset(photos(org,group)):

@@ -210,7 +210,23 @@ class OutfitMatcher:
         with self.lock:
             if ident not in self.jobs:
                 raise ValueError('Search expired. Click Find matching Sets again.')
-            return copy.deepcopy(self.jobs[ident])
+            snapshot = copy.deepcopy(self.jobs[ident])
+            if snapshot['scan'] and not snapshot['running']:
+                # A global Undo, a hold or a manual assignment may have changed the remaining queue.
+                with self.store.lock:
+                    data = self.store.data
+                    assigned = {mid for table in ('sets', 'review_sets') for group in data.get(table, [])
+                                if group.get('kind', 'set') == 'set' and group['character_id'] == snapshot['character_id']
+                                for mid in group['media_ids']}
+                    snapshot['assigned_ids'] = [r['media_id'] for r in snapshot['scan_results'] if r['media_id'] in assigned]
+                    history = data.get('undo_history', [])
+                    if history and history[-1].get('scan_job') == ident:
+                        snapshot['last_addition'] = self._addition(history[-1])
+            return snapshot
+
+    @staticmethod
+    def _addition(entry):
+        return {k: entry[k] for k in ('id', 'media_id', 'filename')}
 
     def update(self, ident, **fields):
         with self.lock:
@@ -414,12 +430,7 @@ class OutfitMatcher:
             raise ValueError('Invalid image embedding.')
         return vector / norm
 
-    def _vector(self, db, media, scene=False, count=True):
-        path = (self.store.root / media['stored_rel']).resolve()
-        if not path.is_relative_to(self.store.root.resolve()) or not path.is_file():
-            raise ValueError('Original image missing or outside library.')
-        stat = path.stat()
-        stamp = (stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+    def _vector(self, db, media, path, stamp, scene=False, count=True):
         recipe = self.SCENE_RECIPE if scene else self.MODEL_SHA
         shape = (2, 768) if scene else (768,)
         cache = self.scene_vector_cache if scene else self.vector_cache
@@ -516,12 +527,17 @@ class OutfitMatcher:
         return {'media_id': media['id'], 'name': media.get('original_name') or 'Library image',
                 'placement': 'Purgatory' if media.get('in_purgatory') else 'Review' if media.get('in_review') else 'Main' if media.get('in_all') else 'Library'}
 
-    def _stamp(self, media):
+    def _checked_image(self, media, root):
         path = (self.store.root / media['stored_rel']).resolve()
-        if not path.is_relative_to(self.store.root.resolve()):
+        if not path.is_relative_to(root):
             raise ValueError('Image is outside the library.')
-        stat = path.stat()
-        return (stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+        info = path.stat()
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError('Original image missing or outside library.')
+        return path, (info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+    def _stamp(self, media):
+        return self._checked_image(media, self.store.root.resolve())[1]
 
     def _run(self, ident, sets, candidates, query, query_bytes, revision, owner, scan=False):
         import sqlite3
@@ -546,14 +562,16 @@ class OutfitMatcher:
             with closing(sqlite3.connect(self.cache / 'embeddings.sqlite')) as db, db:
                 db.execute('CREATE TABLE IF NOT EXISTS embeddings (key TEXT PRIMARY KEY, vector BLOB NOT NULL)')
                 self.update(ident, phase='Checking scene cache; indexing new Photoshoot images' if photoshoot else 'Checking image cache; indexing new library images', done=0, total=len(candidates))
+                root = self.store.root.resolve()
                 for index, (mid, media) in enumerate(candidates.items()):
                     self._check_cancel(ident)
                     before=None;encoded_before=self.encoded_images
                     try:
-                        before = self._stamp(media)
-                        vector = self._vector(db, media, count=not photoshoot)
-                        scene = self._vector(db, media, scene=True) if photoshoot else None
-                        if before != self._stamp(media):
+                        # Share one checked path and stamp across both lookups. Recheck even on cache hits.
+                        path, before = self._checked_image(media, root)
+                        vector = self._vector(db, media, path, before, count=not photoshoot)
+                        scene = self._vector(db, media, path, before, scene=True) if photoshoot else None
+                        if (path, before) != self._checked_image(media, root):
                             raise ValueError('Image changed during matching.')
                         vectors[mid] = vector
                         if photoshoot:
@@ -686,13 +704,18 @@ class OutfitMatcher:
                 self._validate_match_media(context, example)
                 if example not in target.get('media_ids', []):
                     raise ValueError('The suggested Set changed. Search again before assigning.')
-            self.store._check_review_members(context['owner'], [mid], sid if under_review else None)
+            self.store._check_review_members(context['owner'], [mid])
+            media = self.store.media_item(mid)
+            prior = self.store.review_set_item(sid) if under_review else target
+            entry = dict(kind='scan_addition', scan_job=ident, media_id=mid, set_id=sid, held=under_review,
+                         filename=media.get('original_name', ''), label=('Hold addition to ' if under_review else 'Add to ') + target['name'],
+                         previous=copy.deepcopy(prior), placement=self.store._scan_placement(media),
+                         stamp=list(context['stamps'][mid]))
             if under_review:
-                item = self.store.hold_set_additions(sid, [mid])
+                item = self.store.hold_set_additions(sid, [mid], scan_undo=entry)
             else:
-                item = self.store.update_set(sid, add_media_ids=[mid], preserve_placement=True)
-            job['assigned_ids'].append(mid)
-            return copy.deepcopy(item)
+                item = self.store.update_set(sid, add_media_ids=[mid], preserve_placement=True, scan_undo=entry)
+            return dict(copy.deepcopy(item), last_addition=self._addition(entry))
 
     def create_from_matches(self, body, under_review=False):
         ident = str(body.get('job_id', ''))
@@ -4568,7 +4591,10 @@ class LibraryStore:
                 additions = [mid for mid in group.get('media_ids', [])
                              if (mid not in existing or mid in pending)
                              and media.get(mid, {}).get('media_type') == 'image']
-                if additions or 'review_new_ids' in group:
+                # A held addition shares the regular Set ID. Their member lists can
+                # differ on every open even when the pending metadata is up to date.
+                if ((additions or 'review_new_ids' in group)
+                        and (group.get('reviewed') is not False or group.get('review_new_ids') != additions)):
                     group.update(reviewed=False, review_new_ids=additions)
                     changed = True
             evolution = group.get('after_hours_evolution')
@@ -4759,6 +4785,10 @@ class LibraryStore:
     def _save_undo(self, entry: dict[str, Any]) -> None:
         previous = self.data.get("undo_history", [])
         entry.update(id=uuid.uuid4().hex, recorded_at=now_iso())
+        # An existing-file Review assignment commits these field edits with its Set.
+        if entry['kind'] == 'fields' and getattr(self, '_review_fields', None) is not None:
+            self._review_fields.append(entry)
+            return
         if entry['kind']=='set_operation' and entry.get('removed_photos'):
             self._retain_set_discards(entry)
         combined = previous + [entry]
@@ -5224,12 +5254,57 @@ class LibraryStore:
             if not media or media.get('media_type')!='image':raise ValueError('Choose an image to flag.')
             return self._change_media(media, {'flagged_for_removal':flagged}, 'Change removal flag')
 
+    _SCAN_PLACEMENT = ('in_all', 'in_purgatory', 'in_review', 'set_added_at', 'main_added_at')
+
+    def _scan_placement(self, media):
+        return {k: media[k] for k in self._SCAN_PLACEMENT if k in media}
+
+    def _scan_guard(self, group, media):
+        identity = {k: media.get(k) for k in ('id', 'character_id', 'media_type', 'sha256', 'stored_rel', 'categories', 'main_explicit')}
+        return hashlib.sha256(TrackingJournal.encode([group, identity, self._scan_placement(media)]).encode()).hexdigest()
+
+    def _save_set_change(self, group, scan_undo):
+        if scan_undo is None:
+            self.save()
+            return
+        # Include derived cover and Reviewed state in the guard for this single commit.
+        self._refresh_set_metadata([group])
+        scan_undo['guard'] = self._scan_guard(group, self.media_item(scan_undo['media_id']))
+        self._save_undo(scan_undo)
+
+    @TrackingJournal.action('manual')
+    def _undo_scan_addition(self, entry, history):
+        mid, sid, held = entry['media_id'], entry['set_id'], entry['held']
+        media = self.media_item(mid)
+        group = self.review_set_item(sid) if held else self.set_item(sid)
+        try:
+            current = list(self.outfit_matcher._stamp(media)) if media else None
+        except OSError:
+            current = None
+        if (current != entry['stamp'] or not group or mid not in group['media_ids']
+                or self._scan_guard(group, media) != entry['guard']):
+            raise ValueError('The photo or Set changed. Cannot safely undo this addition.')
+        self._check_review_members(media['character_id'], [mid], sid if held else None, None if held else sid)
+        if held and entry['previous'] is None:
+            self.data['review_sets'].remove(group)
+        else:
+            group.clear()
+            group.update(copy.deepcopy(entry['previous']))
+        for key in self._SCAN_PLACEMENT:
+            media.pop(key, None)
+        media.update(entry['placement'])
+        self.data['undo_history'] = history[:-1]
+        self.save()
+
     def undo_last(self, entry_id: str) -> dict[str, Any]:
         with self.lock:
             history = self.data.get("undo_history", [])
             if not history or history[-1]["id"] != entry_id:
                 raise ValueError("History changed. Reopen Undo before trying again.")
             entry = history[-1]
+            if entry['kind'] == 'scan_addition':
+                self._undo_scan_addition(entry, history)
+                return dict(ok=True, media_id=entry['media_id'], label=entry['label'], kind=entry['kind'])
             if entry['kind'] == 'wardrobe':
                 self._undo_outfit(entry, history)
                 return dict(ok=True, media_id=entry['media_id'], label=entry['label'], kind=entry['kind'])
@@ -6627,6 +6702,77 @@ class LibraryStore:
                 item[key] = value
         if item.get('crop_top', 0) + item.get('crop_bottom', 0) >= .95:
             raise ValueError('Crop removes too much of the image.')
+
+    @TrackingJournal.action('manual')
+    def assign_review_files(self, body):
+        """Commit saved Library choices and membership once, under the same revision guard."""
+        owner, sid = body.get('character_id'), body.get('set_id')
+        held, rows = body.get('under_review'), body.get('files')
+        required = {'id','sha256','categories','favorite','featured','needs_replacement','rapid_main','rapid_edited','in_review'}
+        if (type(held) is not bool or not isinstance(rows, list) or not rows
+                or (sid is not None and (not isinstance(sid, str) or not sid))
+                or not all(isinstance(r, dict) and set(r) == required and isinstance(r['id'], str) for r in rows)):
+            raise ValueError('Choose saved files for this Set.')
+        ids = [r['id'] for r in rows]
+        with self.lock:
+            if body.get('revision') != self.revision:
+                raise ValueError('The Library changed. Reopen the Set picker before saving.')
+            if len(set(ids)) != len(ids) or self._validate_set_media(owner, ids) != ids:
+                raise ValueError('Check the selected files.')
+            target = self.set_item(sid) if sid else None
+            if sid is not None and (not target or target['character_id'] != owner):
+                raise ValueError('Choose an existing Set for this character.')
+            if held:
+                self._check_review_members(owner, ids)
+            else:
+                self._check_regular_additions(owner, set(ids) - set(target['media_ids'] if target else []))
+            for row in rows:
+                media = self.media_item(row['id'])
+                if not row.get('sha256') or row['sha256'] != media.get('sha256'):
+                    raise ValueError('A selected file changed. Reopen Review.')
+                checked = {'character_id':owner, 'media_type':media['media_type']}
+                if not isinstance(row['categories'], list) or not all(isinstance(c,str) for c in row['categories']):
+                    raise ValueError('Choose valid categories.')
+                self._rapid_choices(checked, row)
+                if checked['categories'] != row['categories']:
+                    raise ValueError('A category changed. Reopen Review.')
+
+            # Keep the existing field Undo entries, but publish none until the Set save succeeds.
+            before = copy.deepcopy(self.data)
+            self._review_fields = []
+            try:
+                for row in rows:
+                    if held and not row.get('rapid_edited'):
+                        continue
+                    mid = row['id']
+                    explicit = True if row.get('rapid_main') else None
+                    item = self.set_categories(mid, row['categories'], explicit, explicit)
+                    self.set_favorite(mid, row['favorite'])
+                    self.set_featured(mid, row['featured'])
+                    if item['media_type'] == 'image':
+                        self.set_needs_replacement(mid, row['needs_replacement'])
+                    if held and row.get('in_review'):
+                        self.set_review(mid, True)
+                    elif not held and (item.get('in_review') or item.get('in_purgatory')):
+                        self.clear_holding(mid)
+                        self.set_categories(mid, row['categories'], explicit, explicit)
+                history = self.data.get('undo_history', []) + self._review_fields
+                self.data['undo_history'] = history[-20:]
+                if not target:
+                    group = self.create_set(owner, body.get('name',''), ids, colors=body.get('colors'),
+                                            under_review=held, review_id=body.get('review_id'))
+                elif held:
+                    group = self.hold_set_additions(sid, ids)
+                else:
+                    group = self.update_set(sid, add_media_ids=ids)
+            except Exception:
+                self.data = before
+                self._media_lookup = None
+                raise
+            finally:
+                del self._review_fields
+            self._purge_undo_files(history[:-20])
+            return {'set_id':group['id']}
 
     @TrackingJournal.action('manual')
     def resolve_rapid(self, body):
@@ -9275,6 +9421,7 @@ class LibraryStore:
                 "favorite": False,
                 "featured": False,
                 "in_review": False,
+                "in_purgatory": False,
                 "crop_top": 0.0,
                 "crop_bottom": 0.0,
                 "sha256": sha,
@@ -9762,6 +9909,12 @@ class LibraryStore:
                 raise ValueError('Choose a character first.')
             return {'sets': copy.deepcopy([s for s in self.data.get('review_sets', []) if s['character_id'] == owner])}
 
+    def _check_regular_additions(self, owner, additions):
+        # Only new regular memberships need clearance. Keep existing overlaps editable.
+        if additions and any(g['character_id'] == owner and additions.intersection(g['media_ids'])
+                             for g in self.data.get('review_sets', [])):
+            raise ValueError('A selected file is held. Check Sets under review before adding it to a regular Set.')
+
     def _check_review_members(self, owner, members, review_id=None, regular_id=None):
         selected = set(members)
         for table, permitted in (('sets', regular_id), ('review_sets', review_id)):
@@ -9804,7 +9957,7 @@ class LibraryStore:
             return copy.deepcopy(group)
 
     @TrackingJournal.action('manual')
-    def hold_set_additions(self, ident, media_ids):
+    def hold_set_additions(self, ident, media_ids, *, scan_undo=None):
         """Record proposed additions separately even when the destination is already a regular Set."""
         with self.lock:
             group = self.review_set_item(ident)
@@ -9824,7 +9977,7 @@ class LibraryStore:
                 group = self._new_review_additions(target, now_iso())
                 self.data.setdefault('review_sets', []).append(group)
             if self._append_review_members(group, additions):
-                self.save()
+                self._save_set_change(group, scan_undo)
             return copy.deepcopy(group)
 
     @staticmethod
@@ -9928,6 +10081,7 @@ class LibraryStore:
             name = self._unique_set_name(character_id, name)
             stamp = set_change_iso()
             if not under_review:
+                self._check_regular_additions(character_id, set(members))
                 self._detach_set_members(character_id, members, changed_at=stamp)
             joined_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
             # Holding a shoot records its relationships without changing individual placement.
@@ -9969,7 +10123,7 @@ class LibraryStore:
             return copy.deepcopy(item) if under_review else item
 
     @TrackingJournal.action("manual")
-    def update_set(self, set_id: str, name: Any = None, media_ids: Any = None, cover_media_id: Any = None, preserve_placement: bool = False, add_media_ids: Any = None, cover_source: Any = None, favorite: Any = None, categories: Any = None, remove_media_ids: Any = None, aliases: Any = None, colors: Any = None, notes: Any = None, in_purgatory: Any = None, possible_duo: Any = None, possible_evolution: Any = None) -> dict[str, Any]:
+    def update_set(self, set_id: str, name: Any = None, media_ids: Any = None, cover_media_id: Any = None, preserve_placement: bool = False, add_media_ids: Any = None, cover_source: Any = None, favorite: Any = None, categories: Any = None, remove_media_ids: Any = None, aliases: Any = None, colors: Any = None, notes: Any = None, in_purgatory: Any = None, possible_duo: Any = None, possible_evolution: Any = None, *, scan_undo=None) -> dict[str, Any]:
         if in_purgatory is not None and not isinstance(in_purgatory,bool):raise ValueError("Invalid Set Purgatory status")
         reminders = {}
         for field, value in (("possible_duo", possible_duo), ("possible_evolution", possible_evolution)):
@@ -10012,7 +10166,9 @@ class LibraryStore:
                 assigned_ids = set()
             stamp = set_change_iso()
             if kind == "set" and assigned_ids:
-                self._detach_set_members(character_id, list(assigned_ids - previous_member_ids), except_set_id=set_id, changed_at=stamp)
+                additions = assigned_ids - previous_member_ids
+                self._check_regular_additions(character_id, additions)
+                self._detach_set_members(character_id, list(additions), except_set_id=set_id, changed_at=stamp)
             joined_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
             for media_id in members:
                 media = self.media_item(media_id)
@@ -10053,7 +10209,7 @@ class LibraryStore:
                     ('in_purgatory', False), ('possible_duo', False), ('possible_evolution', False))):
                 self._advance_set_recency(item,stamp)
             self._release_set_members(previous_member_ids - set(members))
-            self.save()
+            self._save_set_change(item, scan_undo)
             return item
 
     @TrackingJournal.action("manual")
@@ -11610,6 +11766,9 @@ class MediaHandler(BaseHTTPRequestHandler):
                 else:
                     result = self.store.edit_review_set(ident, body)
                 self._send_json(200, result)
+                return
+            if path == '/api/sets/assign-review':
+                self._send_json(200, self.store.assign_review_files(self._read_json()))
                 return
             if path in ("/api/sets", "/api/review-sets"):
                 body = self._read_json()

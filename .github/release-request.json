@@ -1,11 +1,11 @@
 {
   "schema": 1,
-  "id": "automatic-outfit-labels-2.9.90",
+  "id": "set-scan-recovery-2.9.91",
   "components": [
     "standalone",
     "runtime",
     "workbench"
   ],
   "publish": true,
-  "workbench_notes": "Includes the Library Companion update for automatic past outfit labels. Matching and saved Sets are unchanged."
+  "workbench_notes": "Video Set review remembers the clip, Set, moment and photo in this tab. Include transferred Sets checks missing photos in partially represented Sets. Includes the Companion update for Undo and held photos."
 }

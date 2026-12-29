@@ -216,3 +216,20 @@ class ReceiptPhotos(unittest.TestCase):
         Path(self.row['path']).write_bytes(b'wrong')
         self.scan()
         self.assertNotIn(self.digest,self.org.video_scan['references'])
+
+    def test_missing_view_beside_inventory_member_and_live_removal(self):
+        member = self.f.ids[0]
+        self.group['members'].insert(0,member)
+        self.save()
+        self.live['media_ids'].append('present')
+        self.catalog['files'].append(dict(id='present',sha=member,character_id='a',
+                                          set_ids=['published'],sets=[self.group['name']]))
+        request = self.scan(expected=2)
+        scan = self.org.video_scan
+        self.assertEqual(list(scan['references']),[self.digest])
+        self.assertEqual(set(vm.evidence(self.org,request)[2]['photos']),{self.digest,member})
+        with patch.dict(self.row,set_ids=[]), self.assertRaisesRegex(ValueError,'Library Set changed'):
+            vm.prepare_approval(self.org,request,self.f.helpers)
+        vm.prepare_approval(self.org,request,self.f.helpers)
+        self.assertEqual(self.org.sets(include_discarded=True)['draft']['members'][:-1],self.group['members'])
+        self.assertNotIn(self.digest,self.org.catalog)

@@ -1,5 +1,6 @@
 """Focused cache, scope and metadata-safety checks; no model/network required."""
 import base64
+import copy
 import importlib.util
 import tempfile
 import threading
@@ -153,6 +154,117 @@ class OutfitTests(unittest.TestCase):
         (self.store.root/self.review['stored_rel']).write_bytes(b'changed')
         with self.assertRaisesRegex(ValueError,'changed'):
             self.m.assign_scan({'job_id':result['id'],'media_id':self.review['id'],'set_id':self.second['id']})
+
+    def test_scan_undo_exact_placement_reviewed_and_reopen(self):
+        self.add_ungrouped()
+        self.group['reviewed'] = True
+        self.store.save()
+        original = copy.deepcopy(self.group)
+        scan = self.scan()
+        catalog = lambda: self.store.duplicate_catalog(self.owner['id'], placement_only=True)['files']
+        initial = catalog()
+        for media in (self.main, self.review, self.purgatory):
+            mid = media['id']
+            before = self.store._scan_placement(media)
+            assignment = dict(job_id=scan['id'], media_id=mid, set_id=self.group['id'])
+            saved = self.m.assign_scan(assignment)
+            self.assertEqual(saved['review_new_ids'], [mid])
+            self.assertFalse(saved['reviewed'])
+            self.assertEqual(next(r['set_ids'] for r in catalog() if r['id']==mid), [self.group['id']])
+            self.assertNotIn('last_addition', self.group)
+            last = saved['last_addition']
+            self.assertEqual(self.m.status(scan['id'])['last_addition'], last)
+            self.store.undo_last(last['id'])
+            self.assertEqual(self.group, original)
+            self.assertEqual(self.store._scan_placement(media), before)
+            self.assertEqual(catalog(), initial)
+            self.assertEqual(self.m.status(scan['id'])['assigned_ids'], [])
+            self.assertNotIn('last_addition', self.m.status(scan['id']))
+        last = self.m.assign_scan(assignment)['last_addition']
+        reopened = fixtures.RUNTIME['LibraryStore'](self.store.root)
+        reopened.undo_last(last['id'])
+        self.assertEqual(reopened.set_item(assignment['set_id']), original)
+        self.assertTrue(reopened.media_item(mid)['in_purgatory'])
+
+    def test_held_scan_undo_preserves_previous_hold_and_rejects_stale_actions(self):
+        self.add_ungrouped()
+        self.store.save()
+        sid = self.second['id']
+        scan = self.scan()
+        def add(media):
+            return self.m.assign_scan(dict(job_id=scan['id'],media_id=media['id'],set_id=sid), under_review=True)
+        a = add(self.main)
+        def marked():
+            files = self.store.duplicate_catalog(self.owner['id'], placement_only=True)['files']
+            return [f['id'] for f in files if f['set_under_review']]
+        self.assertEqual(marked(), [self.main['id']])
+        previous = copy.deepcopy(self.store.review_set_item(sid))
+        with self.assertRaises(ValueError):
+            add(self.main)
+        b = add(self.review)
+        with self.assertRaisesRegex(ValueError, 'History changed'):
+            self.store.undo_last(a['last_addition']['id'])
+        self.store.undo_last(b['last_addition']['id'])
+        self.assertEqual(self.store.review_set_item(sid), previous)
+        self.assertTrue(self.review['in_review'])
+        self.store.undo_last(a['last_addition']['id'])
+        self.assertIsNone(self.store.review_set_item(sid))
+        self.assertEqual(marked(), [])
+        self.assertEqual(self.second['media_ids'], [self.b['id']])
+        self.assertEqual(self.m.status(scan['id'])['assigned_ids'], [])
+
+    def test_scan_undo_blocks_later_changes_and_atomic_failure(self):
+        self.add_ungrouped()
+        self.store.save()
+        sid = self.second['id']
+        scan = self.scan()
+        assignment = dict(job_id=scan['id'], media_id=self.main['id'], set_id=sid)
+        with patch.object(self.store, '_write_atomic', side_effect=OSError('no write')):
+            with self.assertRaises(OSError):
+                self.m.assign_scan(assignment)
+        self.assertEqual(self.m.status(scan['id'])['assigned_ids'], [])
+        self.assertEqual(self.store.undo_history()['entries'], [])
+        last = self.m.assign_scan(assignment)['last_addition']
+        with patch.object(self.store, '_write_atomic', side_effect=OSError('no write')):
+            with self.assertRaises(OSError):
+                self.store.undo_last(last['id'])
+        self.assertEqual(self.m.status(scan['id'])['last_addition'], last)
+        photo = self.store.root / self.main['stored_rel']
+        with patch.object(self.m, '_stamp', return_value=(1,2,3)):
+            with self.assertRaisesRegex(ValueError,'changed'):
+                self.store.undo_last(last['id'])
+        self.store.update_set(sid, name='Later edit')
+        with self.assertRaisesRegex(ValueError, 'changed'):
+            self.store.undo_last(last['id'])
+        self.assertIn(self.main['id'], self.store.set_item(sid)['media_ids'])
+        self.assertEqual(photo.read_bytes(), b'ungrouped main')
+
+    def test_repeat_scan_rechecks_cache_and_reindexes_one_changed_original(self):
+        self.add_ungrouped()
+        first = self.scan()
+        count = self.calls
+        original = self.m._checked_image
+        with patch.object(self.m, '_checked_image', wraps=original) as check:
+            again = self.scan()
+        self.assertEqual(first['scan_results'], again['scan_results'])
+        self.assertEqual(check.call_count, 2 * again['indexed_images'])
+        self.assertEqual(self.calls, count)
+        (self.store.root/self.main['stored_rel']).write_bytes(b'first')
+        changed = self.scan()
+        self.assertEqual(changed['new_images'], 1)
+        self.assertEqual(self.calls - count, 3)
+        row = next(r for r in changed['scan_results'] if r['media_id']==self.main['id'])
+        self.assertEqual(row['results'][0]['set_id'], self.group['id'])
+        def swap(*args, **kwargs):
+            value = lookup(*args, **kwargs)
+            if args[1]['id']==self.main['id']:
+                (self.store.root/self.main['stored_rel']).write_bytes(b'changed during lookup')
+            return value
+        lookup = self.m._vector
+        with patch.object(self.m, '_vector', side_effect=swap):
+            race = self.scan()
+        self.assertEqual([i['media_id'] for i in race['issues']], [self.main['id']])
+        self.assertNotIn(self.main['id'], [r['media_id'] for r in race['scan_results']])
 
     def test_draft_creation_and_crop_anchor(self):
         self.add_ungrouped();count=len(self.store.data['media'])
