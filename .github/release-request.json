@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "id": "repair-and-verify-2.9.95",
+  "id": "repair-verify-sync-2.9.95",
   "components": [
     "standalone",
     "runtime",
