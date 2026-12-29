@@ -753,6 +753,9 @@ function wardrobe(doc,api) {
     .more{margin:10px auto;display:block}.empty{padding:16px;color:var(--muted)}
     footer{border-top:1px solid var(--line);background:#1e1d1a}
     #notice{font-size:13px;overflow-wrap:anywhere}
+    #pastOutfits{padding:0 20px 12px;gap:8px;font-size:12px}
+    #pastOutfits button{font-size:12px;padding:5px 9px}
+    #pastCount{color:var(--gold);flex:1;min-width:130px}
     #progress{accent-color:var(--gold);width:100%;height:5px;display:block;margin-top:4px}
     #zoom{max-width:97vw;max-height:97dvh;border:1px solid var(--line);border-radius:10px;padding:6px;background:#12110f;cursor:zoom-out}
     #zoom::backdrop{background:#000c}#zoom img{max-width:92vw;max-height:88dvh;object-fit:contain;display:block}#zoom small{display:block;text-align:center;padding:4px}
@@ -771,6 +774,13 @@ function wardrobe(doc,api) {
         <p>Save references locally. Nothing is generated or sent.</p></div>
       <button id="refresh">Refresh</button><button id="exit" aria-label="Close outfit queue" title="Close">×</button>
     </header>
+    <div class="bar" id="pastOutfits">
+      <button id="showPast" disabled>Show past outfits</button>
+      <input type="file" accept=".json,application/json" id="pastFile" hidden>
+      <small>Choose a local JSON file. Gallery labels only, until you reload this tab.</small>
+      <span id="pastCount" role="status"></span>
+      <button id="clearPast" hidden>Clear past labels</button>
+    </div>
     <nav aria-label="Outfit status" id="states"></nav>
     <main id="work" data-detail="false">
       <aside>
@@ -833,6 +843,173 @@ function wardrobe(doc,api) {
     /^[a-f0-9]{64}$/.test(m.sha256);
   const photoUrl=(id,size)=>root.naiVersionMediaUrl(new URL('/api/media/'+encodeURIComponent(id)+'/'+size,location.href));
 
+  const currentResult=row=>!row.stale&&(row.status==='review'||row.status==='completed');
+  let pastMarks=[];
+  async function readPast(file){
+    if(!file.size||file.size>1048576)throw Error();
+    const data=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(await file.arrayBuffer()));
+    if(data?.schema!=='outfit-marks-1'||Object.keys(data).length!==2||
+       !Array.isArray(data.items)||!data.items.length||data.items.length>4000)throw Error();
+    const validId=v=>typeof v==='string'&&/^[a-zA-Z0-9_-]{1,128}$/.test(v);
+    for(const item of data.items){
+      if(!validId(item?.character_id)||!validId(item.media_id)||Object.keys(item).length!==4||
+         typeof item.sha256!=='string'||!/^[a-f0-9]{64}$/.test(item.sha256)||
+         !['completed','study'].includes(item.kind))throw Error();
+      Object.freeze(item);
+    }
+    return Object.freeze(data.items);
+  }
+
+  // Read-only gallery indicators. Only the latest selection has per-photo hashes.
+  // Never attach a historical event using its media_ids alone.
+  function outfitFlags(lib,owner,items,held){
+    const photos=new Map(),sets=new Map(),hidden=new Set(held.flatMap(g=>g.media_ids));
+    const mark=(map,id,value)=>map.set(id,(map.get(id)||0)|value);
+    for(const entry of items){
+      if(entry.character_id!==owner||!['completed','review'].includes(entry.status)||
+         typeof entry.stale!=='boolean'||!Array.isArray(entry.media_ids)||!entry.media_ids.length||
+         !entry.hashes||Object.keys(entry.hashes).length!==entry.media_ids.length||
+         (entry.set_id===null?entry.media_ids.length!==1:!entry.set_id))continue;
+      const value=entry.status==='completed'?1:2;
+      for(const mid of entry.media_ids){
+        const m=root.naiFindMedia(mid,lib);
+        if(!available(m)||m.character_id!==owner||hidden.has(mid)||m.sha256!==entry.hashes[mid])continue;
+        const groups=root.naiPhotoSets(mid,lib);
+        const active=groups.filter(g=>g.character_id===owner&&!g.in_purgatory&&!g.under_review);
+        const solo=!groups.length&&m.in_all!==false;
+        const source=entry.set_id===null?solo:active.some(g=>g.id===entry.set_id);
+        // A former solo or moved reference is evidence of a past result only.
+        // A stale entry still in its original context may have lost a file.
+        if(entry.stale&&(source||(!active.length&&!solo)||groups.some(g=>g.id===entry.set_id)))continue;
+        if(!entry.stale&&!source)continue;
+        // Low two bits are current completion/draft, high two are historical.
+        const flag=currentResult(entry)?value:value<<2;
+        mark(photos,mid,flag);
+        for(const g of active)mark(sets,g.id,flag);
+      }
+    }
+    // Local marks are display evidence only. Never merge them into sourceRows or a request.
+    const matched=new Set();
+    for(const item of pastMarks){
+      if(item.character_id!==owner||hidden.has(item.media_id))continue;
+      const m=root.naiFindMedia(item.media_id,lib);
+      if(!available(m)||!m.stored_rel||m.id!==item.media_id||m.character_id!==owner||m.sha256!==item.sha256)continue;
+      const groups=root.naiPhotoSets(m.id,lib);
+      const active=groups.filter(g=>g.character_id===owner&&!g.in_purgatory&&!g.under_review);
+      if(!active.length&&(groups.length||m.in_all===false))continue;
+      const flag=item.kind==='completed'?16:32;
+      matched.add(m.id);
+      mark(photos,m.id,flag);
+      for(const g of active)mark(sets,g.id,flag);
+    }
+    return {photos,sets,count:matched.size};
+  }
+
+  function galleryOutfits(){
+    const grid=root.getElementById('grid'),person=root.getElementById('characterSelect'),virtual=root.naiVirtualGrid;
+    if(!grid||!person||!virtual)return;
+    const style=document.createElement('style');
+    style.dataset.amber='';
+    style.textContent=`
+      #grid .naiOutfitFlag{position:absolute;z-index:4;top:29px;left:5px;display:flex;align-items:center;
+        gap:2px;background:#121712ed;border:1px solid #91e6bc80;border-radius:5px;padding:1px 3px;
+        color:#98f0bf;font:700 11px/1 system-ui;pointer-events:none}
+      #grid .naiSetTile .naiOutfitFlag{top:5px;left:50%;transform:translateX(-50%)}
+      #grid .naiOutfitFlag svg{width:15px;height:14px;display:block}
+      #grid .naiOutfitFlag[data-draft]{color:#ffda90;background:#261c0ff2;border-color:#efbf6199}
+      #grid .naiOutfitFlag[data-past]{border-style:dashed;background:#201f20f5}
+    `;
+    root.append(style);
+    const selector='.tile[data-id],.naiSetTile[data-set-id]';
+    const hanger='<svg viewBox="0 0 20 18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="M7.5 5a2.5 2.5 0 1 1 3.5 2.3L10 8v1l8.5 5v1H1.5v-1L10 9"/></svg>';
+    let state;
+    const painted=new WeakMap();
+    function paint(tile){
+      const flags=state?.flags;
+      const bits=(tile.dataset.setId?flags?.sets.get(tile.dataset.setId):flags?.photos.get(tile.dataset.id))||0;
+      if((painted.get(tile)||0)===bits)return;
+      painted.set(tile,bits);
+      const old=tile.querySelector(':scope > .naiOutfitFlag');
+      if(old){
+        const suffix=' · '+old.getAttribute('aria-label');
+        if(tile.title.endsWith(suffix))tile.title=tile.title.slice(0,-suffix.length);
+        const name=tile.getAttribute('aria-label');
+        if(name?.endsWith(suffix))tile.setAttribute('aria-label',name.slice(0,-suffix.length));
+        old.remove();
+      }
+      if(!bits)return;
+      const badge=document.createElement('span');
+      const past=!(bits&3),local=!(bits&15);
+      const value=local?bits>>4:past?(bits>>2)&3:bits&3;
+      const label=local?(value===3?'Past outfit and past study':value===1?'Past outfit':'Past study'):
+        (past?'Earlier outfit · Source changed':'Outfit')+' · '+
+        (value===3?'Complete and draft ready for review':value===1?'Complete':'Draft ready for review');
+      badge.className='naiOutfitFlag';badge.setAttribute('role','img');badge.setAttribute('aria-label',label);
+      badge.toggleAttribute('data-past',past);badge.toggleAttribute('data-draft',!!(value&2));
+      badge.innerHTML=hanger;
+      if(past)badge.insertAdjacentHTML('beforeend','<svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><circle cx="10" cy="10" r="7"/><path d="M10 5v5l3 2"/></svg>');
+      badge.append((!local&&(value&1)?'✓':'')+(value&2?'✎':''));
+      if(tile.hasAttribute('aria-label'))tile.setAttribute('aria-label',tile.getAttribute('aria-label')+' · '+label);
+      tile.title+=' · '+label;tile.append(badge);
+    }
+    const repaint=()=>grid.querySelectorAll(selector).forEach(paint);
+    function matches(s){
+      return state===s&&person.value===s.owner&&root.naiGetLibrary()===s.lib&&s.lib.revision===s.revision;
+    }
+    function accept(s,data,held){
+      if(!matches(s)||data.revision!==s.revision||data.previous_revision!==s.revision)return;
+      s.flags=outfitFlags(s.lib,s.owner,data.items,held);
+      repaint();
+    }
+    async function load(s){
+      try{
+        const data=await request('queue',{action:'list',character_id:s.owner});
+        if(!matches(s)||data.revision!==s.revision)return;
+        // The server already validates current results against the review list.
+        // Moved references and file labels also need the current holds.
+        const check=pastMarks.length||data.items.some(i=>i.stale&&(i.status==='review'||i.status==='completed'));
+        const held=check?(await root.naiOutfitRequest('/api/review-sets?character_id='+encodeURIComponent(s.owner))).sets:[];
+        accept(s,data,held);
+      }catch{/* A missing companion or failed read leaves the gallery unmarked. */}
+    }
+    function sync(){
+      if(state&&matches(state))return;
+      const lib=root.naiGetLibrary(),owner=person.value;
+      state=null;repaint();
+      if(!owner||!lib?.revision||!lib.characters.some(c=>c.id===owner))return;
+      const s=state={owner,lib,revision:lib.revision};
+      queueMicrotask(()=>{if(matches(s))load(s);});
+    }
+    // Keep cached and newly visible tiles in sync without re-rendering the grid.
+    const render=virtual.render;
+    virtual.render=function(key,items,options){
+      sync();
+      return render.call(this,key,items,{...options,onVisibleEntry(tile,entry){
+        options.onVisibleEntry?.(tile,entry);
+        paint(tile);
+      }});
+    };
+    person.addEventListener('change',sync);
+    sync();
+    return {
+      update(lib,owner,data,held){
+        if(lib!==root.naiGetLibrary()||owner!==person.value||lib.revision!==data.revision)return;
+        state={owner,lib,revision:lib.revision,flags:outfitFlags(lib,owner,data.items,held)};
+        repaint();
+        return state.flags.count;
+      },
+      clearPast(){
+        // Clearing must work even if the queue is temporarily unreachable.
+        pastMarks=[];
+        if(!state?.flags)return;
+        for(const map of [state.flags.photos,state.flags.sets])
+          for(const [id,bits] of map)map.set(id,bits&15);
+        repaint();
+      }
+    };
+  }
+  const gallery=galleryOutfits();
+
   root.naiOpenOutfitQueue=(start={})=>{
     const owner=root.getElementById('characterSelect').value;
     let lib=root.naiGetLibrary();
@@ -860,6 +1037,42 @@ function wardrobe(doc,api) {
       el('notice').classList.toggle('warn',error);
     };
     el('person').textContent=person.name;
+    let snapshot;
+    function updatePast(){
+      el('clearPast').hidden=!pastMarks.length;
+      const count=snapshot&&gallery?.update(lib,owner,snapshot,heldSets);
+      el('pastCount').textContent=!pastMarks.length?'':count===undefined?'Refresh to check this profile.':
+        pastMarks.length+' loaded · '+count+' matching '+(count===1?'photo':'photos')+' here';
+    }
+    el('showPast').onclick=()=>el('pastFile').click();
+    el('pastFile').onchange=async()=>{
+      const file=el('pastFile').files[0],start=snapshot;
+      el('pastFile').value='';
+      if(!file||!start||busy||stale)return;
+      el('showPast').disabled=el('clearPast').disabled=true;
+      try{
+        const checked=await readPast(file);
+        if(!modal.open)return;
+        if(start!==snapshot||busy||stale||lib!==root.naiGetLibrary()||start.revision!==lib.revision||
+           root.getElementById('characterSelect').value!==owner){
+          el('pastCount').textContent='Profile changed. Refresh and choose the file again.';
+          return;
+        }
+        pastMarks=checked;
+        updatePast();
+      }catch{
+        el('pastCount').textContent='Cannot load file. Use outfit-marks-1 JSON (1–4,000 entries, up to 1 MiB).'+
+          (pastMarks.length?' Previous labels kept.':'');
+      }finally{
+        el('showPast').disabled=busy||stale;
+        el('clearPast').disabled=false;
+      }
+    };
+    el('clearPast').onclick=()=>{
+      gallery.clearPast();
+      el('clearPast').hidden=true;
+      el('pastCount').textContent='Past labels cleared.';
+    };
     const drafts=new Map(),photos=new Map();
     let sources=[],current,mode='pick',filter='',busy=false,stale=false,saving=false,listLimit=60;
     const compact=matchMedia('(max-width:720px)');
@@ -951,7 +1164,7 @@ function wardrobe(doc,api) {
         switch(attempt){
           case 'new':return !row.entry;
           case 'prior':return !!row.entry;
-          case 'result':return !row.stale&&(row.status==='review'||row.status==='completed');
+          case 'result':return currentResult(row);
           case 'blocked':return row.hadBlock;
           case 'changed':return row.stale;
           default:return true;
@@ -1202,6 +1415,8 @@ function wardrobe(doc,api) {
         }
         stale=false;
         sourceRows(data.items,heldSets);
+        snapshot=data;
+        updatePast();
         current=sources.find(row=>row.key===focus);
         let message=writing?(body.action==='cancel'?'Request cancelled.':'Saved to the local queue.'):'';
         if(!writing&&start.ids?.length){
@@ -1231,6 +1446,8 @@ function wardrobe(doc,api) {
       }finally{
         clearInterval(timer);
         busy=saving=false;
+        el('showPast').disabled=stale||!gallery;
+        el('clearPast').hidden=!pastMarks.length;
         el('progress').hidden=true;
         el('work').inert=el('states').inert=stale;
         el('refresh').disabled=el('exit').disabled=false;

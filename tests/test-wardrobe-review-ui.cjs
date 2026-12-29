@@ -56,6 +56,7 @@ const {chromium}=require(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES+'/playwr
   assert.deepEqual(await page.evaluate(()=>window.decisions),[[0,'approve'],[1,'skip'],[2,'approve']]);
   console.log('Wardrobe requires a decoded primary for this draft and a working current preview.');
   await queueChecks(browser);
+  await galleryChecks(browser);
  }finally{await browser.close()}
 })().catch(e=>{console.error(e);process.exitCode=1});
 
@@ -133,4 +134,92 @@ async function queueChecks(browser){
  await q('#exit').click();
  assert.deepEqual(errors,[]);
  console.log('Outfit queue preserves independent outcomes, excludes stale selections and never retries a failed request.');
+}
+
+// A late reply must never label a different profile or an already recycled tile.
+async function galleryChecks(browser){
+ const page=await browser.newPage();
+ page.setDefaultTimeout(3500);
+ await page.route('**/*',r=>r.request().isNavigationRequest()
+   ?r.fulfill({contentType:'text/html',body:'<div id="nai-media-host"></div>'}):r.abort());
+ await page.goto('http://127.0.0.1/library/');
+ await page.evaluate(()=>{
+  const root=document.querySelector('#nai-media-host').attachShadow({mode:'open'});
+  root.innerHTML='<div id="naiLibToolsPanel"><div class="glCommands"></div></div><input id="characterSelect" value="one"><div id="grid"></div>';
+  const photos=['cover','ref','former','blocked','old','other'].map((id,i)=>({
+   id,stored_rel:id+'.jpg',media_type:'image',character_id:id==='other'?'two':'one',sha256:String(i).repeat(64)}));
+  const group=(id,...media_ids)=>({id,character_id:'one',media_ids});
+  const lib={revision:'r',characters:[{id:'one'},{id:'two'}],media:photos,
+   sets:[group('set','cover','ref'),group('moved','former'),group('none','blocked','old')]};
+  const person=root.getElementById('characterSelect'),grid=root.getElementById('grid');
+  root.naiGetLibrary=()=>lib;root.naiFindMedia=id=>photos.find(m=>m.id===id);
+  root.naiPhotoSets=id=>lib.sets.filter(g=>g.media_ids.includes(id));
+  root.naiOutfitRequest=async()=>({sets:[]});
+  root.naiVersionMediaUrl=()=>document.createElement('canvas').toDataURL();
+  const nodes=new Map();
+  root.naiVirtualGrid={render(key,rows,options){
+   grid.replaceChildren();
+   for(const row of rows){
+    const el=nodes.get(row)||document.createElement('div');nodes.set(row,el);
+    if(row.media_ids){el.className='naiSetTile';el.dataset.setId=row.id}
+    else{el.className='tile';el.dataset.id=row.id}
+    grid.append(el);options.onVisibleEntry?.(el,{value:row});
+   }
+  }};
+  window.show=owner=>{person.value=owner;root.naiVirtualGrid.render('test',[...lib.sets,...photos],{})};
+  const job=(m,set_id,status,stale=false)=>({character_id:m.character_id,set_id,status,stale,media_ids:[m.id],hashes:{[m.id]:m.sha256}});
+  const items=[job(photos[1],'set','completed'),job(photos[2],null,'review',true),
+   job(photos[3],'none','blocked'),job(photos[4],'none','completed'),job(photos[5],null,'review')];
+  photos[4].sha256='f'.repeat(64);
+  window.reads=[];
+  window.fetch=async(path,{body})=>{
+   if(path!=='/api/wardrobe/queue'||JSON.parse(body).action!=='list')throw Error('Unexpected gallery action');
+   await new Promise(resolve=>reads.push(resolve));
+   return Response.json({items,revision:'r',previous_revision:'r'});
+  };
+ });
+ await page.addScriptTag({path:'ui-src/library-wardrobe.js'});
+ const flags=page.locator('#grid .naiOutfitFlag');
+ const ids=()=>flags.evaluateAll(nodes=>nodes.map(n=>n.parentNode.dataset.setId||n.parentNode.dataset.id));
+ await page.evaluate(()=>{show('one');show('one');reads[0]()});
+ await flags.first().waitFor();
+ assert.deepEqual(await ids(),['set','moved','ref','former']);
+ assert.match(await flags.nth(1).getAttribute('aria-label'),/Earlier.*Draft/);
+ assert.equal(await page.evaluate(()=>reads.length),1);
+ await page.evaluate(()=>{show('two');show('one')});
+ assert.equal(await flags.count(),0);
+ await page.evaluate(()=>show('two'));
+ await page.evaluate(()=>{reads.at(-1)();reads[1]()});
+ await flags.first().waitFor();
+ assert.deepEqual(await ids(),['other']);
+ await page.evaluate(()=>{
+  window.actions=[];
+  window.fetch=async(path,{body})=>{
+   actions.push(JSON.parse(body));
+   return Response.json({items:[],revision:'r',previous_revision:'r'});
+  };
+  show('one');
+ });
+ await page.locator('#naiOutfitQueue').click();
+ const q=id=>page.locator('#naiOutfitDialog').locator('#'+id);
+ const file={schema:'outfit-marks-1',items:[
+  {character_id:'one',media_id:'ref',sha256:'1'.repeat(64),kind:'completed'},
+  {character_id:'one',media_id:'former',sha256:'2'.repeat(64),kind:'study'},
+  {character_id:'one',media_id:'old',sha256:'4'.repeat(64),kind:'completed'},
+  {character_id:'two',media_id:'blocked',sha256:'3'.repeat(64),kind:'completed'}
+ ]};
+ const pick=async data=>{
+  const [chooser]=await Promise.all([page.waitForEvent('filechooser'),q('showPast').click()]);
+  await chooser.setFiles({name:'marks.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(data))});
+ };
+ await pick(file);await q('pastCount').getByText(/2 matching/).waitFor();
+ assert.deepEqual(await ids(),['set','moved','ref','former']);
+ assert.deepEqual(await flags.evaluateAll(ns=>ns.map(n=>n.getAttribute('aria-label'))),
+  ['Past outfit','Past study','Past outfit','Past study']);
+ await pick({...file,extra:'not allowed'});await q('pastCount').getByText(/Cannot load/).waitFor();
+ assert.equal(await flags.count(),4);
+ await q('clearPast').click();assert.equal(await flags.count(),0);
+ assert.deepEqual(await page.evaluate(()=>actions),Array(2).fill({action:'list',character_id:'one'}));
+ await page.close();
+ console.log('Outfit flags follow exact references, Set membership and current profile.');
 }
