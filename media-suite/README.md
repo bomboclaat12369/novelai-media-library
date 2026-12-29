@@ -4,7 +4,7 @@ Open Media Library, Battles, Workbench and After Hours in one regular Microsoft 
 
 ## Install
 
-For first-time setup, run **Install-Media-Suite.cmd** from the [Windows suite release](https://github.com/bomboclaat12369/novelai-media-library/releases/tag/media-suite-v1.9.7). Your Desktop and Start shortcuts use the frontmost Edge browser window and its profile. If that window already has a suite tab, the shortcut selects it. When all Edge windows are closed, the shortcut starts Edge normally. To install from the ZIP, extract it and double-click **Install Media Suite.cmd**.
+For first-time setup, run **Install-Media-Suite.cmd** from the [Windows suite release](https://github.com/bomboclaat12369/novelai-media-library/releases/tag/media-suite-v1.9.8). Your Desktop and Start shortcuts use the frontmost Edge browser window and its profile. If that window already has a suite tab, the shortcut selects it. When all Edge windows are closed, the shortcut starts Edge normally. To install from the ZIP, extract it and double-click **Install Media Suite.cmd**.
 
 From version 1.4.0, choose **Mode → Updates… → Update Media Suite**. One press checks the Windows launcher, Media Library and Battles, Workbench, and After Hours and applies available verified releases. Each open tab keeps its Edge window, profile, address and selected mode. The updater refreshes a changed app when needed. Open reviews and active operations can defer an update. The dialog shows each program’s result and tells you when to retry.
 
@@ -34,6 +34,10 @@ Running services are recognized on their normal loopback addresses. For a cold s
 The companion starts in the background for Library, Battles and Workbench. Workbench launches with its installed updater and normal review database. After Hours launches through its own Launch.ps1 and reads its configured library and save. Closing the Edge tab leaves the local services available for ongoing jobs and the next launch. Quit in Workbench and Restart game retain their usual behavior.
 
 The launcher reads your existing suite locations from %LOCALAPPDATA%\NovelAI Media Suite. Edge stores browser-only preferences in the selected profile, so a new profile can require selecting a character again. The original programs manage media, queue data, rankings and game saves. Each program has its own loopback browser origin. The launcher streams media and uploads to the selected local services.
+
+### Library outfit queue in 1.9.8
+
+Choose a person, open Tools and select Outfit queue. Version 1.9.8 fixes the Local Library only error when the Library opens inside the Suite. The Companion still checks each request. After the Suite update is ready, finish any active work, close all Suite tabs and reopen the shortcut to switch versions.
 
 ### Workbench recovery in 1.9.7
 

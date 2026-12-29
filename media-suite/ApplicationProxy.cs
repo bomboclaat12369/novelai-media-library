@@ -44,6 +44,10 @@ internal sealed class ApplicationProxy : IDisposable
             using var outgoing = new HttpRequestMessage(new HttpMethod(req.Method), origin + raw);
             foreach (string header in RequestHeaders)
                 if (req.Headers.TryGetValue(header, out var value)) outgoing.Headers.TryAddWithoutValidation(header, value.ToArray());
+            // Preserve the Library's explicit wardrobe request only after Handle checks the browser origin.
+            if (section == Section.Library && req.Method == "POST" && req.Path.StartsWithSegments("/api/wardrobe")
+                && req.Headers.TryGetValue("X-Library-Wardrobe", out var wardrobe) && wardrobe.Count == 1 && wardrobe[0] == "1")
+                outgoing.Headers.Add("X-Library-Wardrobe", wardrobe[0]);
             if (req.Headers.ContainsKey("Origin")) outgoing.Headers.TryAddWithoutValidation("Origin", origin);
             if (!read && (req.ContentLength.HasValue || req.Method == "POST"))
             {

@@ -106,7 +106,28 @@ def verify(page, address, root):
     library.get_by_role("button", name="Tools", exact=True).click()
     expect(library.locator("#naiLibToolsPanel")).to_be_visible()
     expect(library.locator("#naiUpdateStatus")).to_be_hidden()
-    library.get_by_role("button", name="Tools", exact=True).click()
+    # Exercise the actual framed Library through the Suite proxy. The direct
+    # Companion endpoint alone cannot catch lost request headers.
+    library.locator("#naiOutfitQueue").click()
+    queue = library.locator("#naiOutfitDialog")
+    expect(queue.locator("#states button").first).to_be_visible()
+    expect(queue.locator("#list button").first).to_be_visible()
+    expect(queue.locator("#notice")).not_to_contain_text("Local Library only")
+    queue.locator("#exit").click()
+    expect(queue).to_be_hidden()
+    if library.locator("#naiLibToolsPanel").is_visible():
+        library.get_by_role("button", name="Tools", exact=True).click()
+    # The proxy must never supply a missing or incorrect marker on its own.
+    assert library.evaluate("""async owner => {
+        const results = [];
+        for (const marker of [null, '0']) {
+            const headers = {'Content-Type':'application/json'};
+            if (marker !== null) headers['X-Library-Wardrobe'] = marker;
+            results.push((await fetch('/api/wardrobe/queue', {method:'POST', headers,
+                body:JSON.stringify({action:'list',character_id:owner})})).status);
+        }
+        return results;
+    }""", owner) == [403, 403]
     until(library, "Array.from(document.getElementById('nai-media-host').shadowRoot.querySelectorAll('img')).some(img => img.naturalWidth > 0)")
     media_id = json.loads((root / "Media data/library.json").read_text(encoding="utf-8"))["media"][0]["id"]
     partial = page.request.get(library.url.split("/library/")[0] + f"/api/media/{media_id}/original", headers={"Range":"bytes=0-7"})
