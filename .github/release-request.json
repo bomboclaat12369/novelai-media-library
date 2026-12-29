@@ -1,9 +1,10 @@
 {
   "schema": 1,
-  "id": "photo-video-set-matching-2.0.178",
+  "id": "set-review-resume-2.9.88-2.0.179",
   "components": [
+    "standalone",
     "workbench"
   ],
-  "workbench_notes": "Video Set matching now weighs brief outfit changes and compares each moment with multiple photos in a Set. It shows the strongest matching moment first. Single-photo suggestions use clothing details and surroundings to separate similar shoots. Suggested shoots can surface extra same-post pairs for individual review. You still choose what to save.",
+  "workbench_notes": "Pause a video Set scan and choose Resume scan in the same session. Workbench checks earlier comparisons and shows how many it kept. With Media Library only selected, turn on Include transferred Sets for a slower search of eligible photos missing from the saved inventory. You still choose each assignment.",
   "publish": true
 }

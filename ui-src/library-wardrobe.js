@@ -1079,6 +1079,7 @@ function wardrobe(doc,api) {
       const checking=mode==='check',large=checking||row.locked||(!row.sid&&!row.stale);
       const ids=checking||row.locked?selected():row.refs;
       el('info').textContent=checking?'Check the exact order · '+ids.length+' selected':
+        !row.sid&&!count?'Solo photo · Reference unavailable':
         !row.sid?'Solo photo · Only this photo can be used':
         row.locked?ids.length+' saved references':count+' eligible photos'+(excluded?' · '+excluded+' unavailable':'');
       const history=el('history'),past=el('past');

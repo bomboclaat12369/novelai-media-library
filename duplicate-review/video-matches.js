@@ -50,6 +50,12 @@ async function openVideoQueue(){
  const scope=el('select');scope.setAttribute('aria-label','Matching source');
  scope.append(new Option('Media Library only','library'),new Option('Library + Workbench','both'));
  const libraryOnly=()=>scope.value==='library';
+ const transfers=el('label',undefined,'vm-row'),include=el('input'),caption=el('span','Include transferred Sets');
+ include.type='checkbox';
+ caption.append(el('small','Checks missing Set photos in the Library · slower','vm-muted'));
+ caption.lastChild.style.display='block';
+ transfers.append(include,caption);
+ const wider=()=>libraryOnly()&&include.checked;
  const inScope=i=>!libraryOnly()||i.library;
  let items=[],chosen=null,choice=null,frame=null,scan=null,timer,working=false,epoch=0;
  const fmt=t=>Math.floor(t/60)+':'+(t%60).toFixed(2).padStart(5,'0');
@@ -74,7 +80,9 @@ async function openVideoQueue(){
  const hold=button('Add and hold for review',()=>perform(()=>save(true)));
  function controls(){
   const running=!!scan?.running;
+  run.textContent=scan?.paused&&!!scan.include_transferred===wider()?'Resume scan':'Scan unassigned videos';
   scope.disabled=working||running;
+  transfers.hidden=!libraryOnly();include.disabled=working||running;
   run.disabled=working||!items.some(i=>inScope(i)&&!i.assigned);run.hidden=running;pause.hidden=!running;pause.disabled=working;
   one.disabled=working||running||!chosen;next.disabled=working||visible().length<2;
   approve.disabled=hold.disabled=working||running||!frame||!!chosen?.assigned||!!(choice?.photo&&!selection().size);
@@ -121,8 +129,11 @@ async function openVideoQueue(){
   for(const b of times.children)b.setAttribute('aria-pressed',String(Number(b.dataset.seconds)===e.seconds));
   showPhotos();controls();
  }
- function sampleURL(e){
-  return '/api/organizer/video-sample?'+new URLSearchParams({...itemBody(),scan:scan.token,target:choice.target,seconds:e.seconds,manual:choice.manual?1:0,token:TOKEN});
+ function sampleURL(e,group=choice,extra={}){
+  return '/api/organizer/video-sample?'+new URLSearchParams({...itemBody(),scan:scan.token,target:group.target,seconds:e.seconds,manual:group.manual?1:0,token:TOKEN,...extra});
+ }
+ function comparisonURL(group,e,id,size){
+  return scan.reference_ids?.includes(id)?sampleURL(e,group,{reference:id,size}):imageURL(id,size,context);
  }
  const play=button('Play video',()=>{
   if(!chosen)return;
@@ -184,17 +195,17 @@ async function openVideoQueue(){
   const rail=el('div',undefined,'vm-results');
   for(const g of rows.slice(start,start+6)){
    const b=button('',()=>{if(!working)renderMatches(g)}),img=el('img');
-   img.src=imageURL(g.evidence[0].photos[0],320,context);img.alt='';
+   img.src=comparisonURL(g,g.evidence[0],g.evidence[0].photos[0],320);img.alt='';
    const label=g.photo?(selection().has(g.photo)?'✓ Selected':'Photo '+(rows.indexOf(g)+1)):g.name;
    b.append(img,el('span',label));b.title=label;b.setAttribute('aria-pressed',String(choice===g));rail.append(b);
   }
   main.append(photo);
   function viewPhoto(i){
-   photo.src=imageURL(i,1500,context);photo.alt=single?'Individual photo':choice.name+' · Set photo';
+   photo.src=comparisonURL(choice,frame,i,1500);photo.alt=single?'Individual photo':choice.name+' · Set photo';
    for(const b of strip.children)b.setAttribute('aria-pressed',String(b.dataset.photo===i));
   }
   for(const id of frame.photos){
-   const img=el('img'),b=button('',()=>viewPhoto(id));img.src=imageURL(id,360,context);img.alt='Compare Set photo';
+   const img=el('img'),b=button('',()=>viewPhoto(id));img.src=comparisonURL(choice,frame,id,360);img.alt='Compare Set photo';
    b.dataset.photo=id;b.append(img);strip.append(b);
   }
   viewPhoto(frame.photos[0]);strip.hidden=frame.photos.length<2;
@@ -271,7 +282,8 @@ async function openVideoQueue(){
   const errors=[...found.values()].filter(r=>r.error).length;
   meter.hidden=false;meter.max=scan.total;meter.value=scan.done;
   message.textContent=scan.phase+' · '+scan.done+' / '+scan.total+(scan.total===1?' video':' videos')+' · '+hits+' with suggestions · '+scan.samples+' frames'+
-    (scan.reused?' · '+scan.reused+(scan.reused===1?' video reused':' videos reused'):'')+(errors?' · '+errors+' failed':'')+(scan.missing?' · '+scan.missing+' unavailable photos':'');
+    (scan.resumed?' · '+scan.resumed+' kept from last scan':'')+
+    (scan.reused>scan.resumed?' · '+(scan.reused-scan.resumed)+' from saved frames':'')+(errors?' · '+errors+' failed':'')+(scan.missing?' · '+scan.missing+' unavailable photos':'');
   if(scan.rows.length)renderList();
   if(only.checked&&!chosen&&visible().length)select(visible()[0]);
   else if(!had&&found.has(chosen?.id))renderMatches();
@@ -287,7 +299,7 @@ async function openVideoQueue(){
  }
  async function start(rows,at=null){
   if(!rows.length)return;
-  const result=await api('video-scan',{...context,ids:rows.map(r=>r.id),at,library_only:libraryOnly()});
+  const result=await api('video-scan',{...context,ids:rows.map(r=>r.id),at,library_only:libraryOnly(),include_transferred:wider()});
   browseAll=false;checked.clear();
   epoch++;clearTimeout(timer);found.clear();only.checked=false;
   if(!rows.includes(chosen))select(rows[0]);else{renderList();renderMatches()}
@@ -322,7 +334,8 @@ async function openVideoQueue(){
  still.alt='Matched video frame';still.hidden=true;
  screen.append(video,still);details.append(marker,play,one);
  scope.onchange=()=>{found.clear();checked.clear();scan=null;meter.hidden=true;message.textContent='Scan to compare photos in this source.';select(visible()[0])};
- bar.append(el('h2','Video set matching','vm-fill'),scope,run,pause,close);
+ include.onchange=controls;
+ bar.append(el('h2','Video set matching','vm-fill'),scope,transfers,run,pause,close);
  stats.append(message,meter);message.textContent='Compare video frames with photos in this collection’s Sets.';
  left.append(count,el('div',undefined,'vm-row'),list);left.children[1].append(filter,matches);
  middle.append(name,source,screen,details,times,manual);
@@ -338,7 +351,10 @@ async function openVideoQueue(){
  await perform(async()=>{
   await loadList();
   const last=await api('video-results',context);
-  if(last.running&&!last.library_only){scope.value='both';select(visible()[0])}
-  if(last.library_only===libraryOnly())receive(last);
+  if((last.running||last.paused)&&!last.library_only){scope.value='both';select(visible()[0])}
+  if(last.library_only===libraryOnly()){
+   include.checked=!!last.include_transferred;
+   receive(last);
+  }
  });
 }

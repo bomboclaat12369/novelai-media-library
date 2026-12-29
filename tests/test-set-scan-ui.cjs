@@ -50,6 +50,21 @@ const dir=path.resolve(__dirname,'..'),config=JSON.parse(fs.readFileSync(path.jo
   await page.locator('.naiScanSuggestion').first().waitFor();
   await page.waitForFunction(()=>[...document.getElementById('nai-media-host').shadowRoot.querySelectorAll('.naiScanReview img')].every(img=>img.complete&&img.naturalWidth>0));
   await page.screenshot({path:'/tmp/set-scan-'+(standalone?'standalone':'novelai')+'.png'});
+  if(standalone){
+    const scanWindow=page.locator('.naiScanWrap');
+    const next=scanWindow.getByRole('button',{name:'Next',exact:true});
+    assert(await next.isEnabled(),'All remaining images needs at least two scan results');
+    await next.click();
+    const resumeId=await scanWindow.locator('.naiScanReview').getAttribute('data-media-id');
+    await scanWindow.getByLabel('Set destination').selectOption('under_review');
+    await scanWindow.getByRole('button',{name:'Close',exact:true}).click();
+    await page.locator('#naiManageSetsBtn').click();await page.locator('#naiToolsScanSets').click();
+    await scanWindow.locator('.naiScanSuggestion').first().waitFor();
+    assert.equal(await scanWindow.getByLabel('Scan result filter').inputValue(),'all');
+    assert.equal(await scanWindow.locator('.naiScanReview').getAttribute('data-media-id'),resumeId);
+    assert.equal(await scanWindow.getByLabel('Set destination').inputValue(),'under_review');
+    await scanWindow.getByLabel('Set destination').selectOption('regular');
+  }
   const scannedId=await page.locator('.naiScanReview').getAttribute('data-media-id');
   assert(fixture.ungrouped.slice(2).includes(scannedId));
   const chosen=await page.locator('.naiScanSuggestion').first().getAttribute('data-set-id');

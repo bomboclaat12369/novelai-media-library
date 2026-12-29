@@ -81,6 +81,55 @@ class VideoMatches(unittest.TestCase):
         return dict(self.body,token=result['token'],id=self.key,target=choice['target'],
                     seconds=choice['evidence'][0]['seconds'],revision=org.state().get('revision',0))
 
+    def test_paused_batch_validates_completed_clips_and_gallery(self):
+        for n in range(3):
+            (self.path.parent/f'clip{n}.mp4').write_bytes(bytes([n]))
+        org = self.org
+        keys = [r['id'] for r in org.video_queue()['videos']]
+        self.body['ids'] = keys
+        original = vm.compare
+
+        def stop_after_three(*args, **kwargs):
+            matches = original(*args, **kwargs)
+            if len(org.video_scan['results']) == 2:
+                org.cancel.set()
+            return matches
+
+        def pause():
+            with patch.object(vm, 'compare', side_effect=stop_after_three):
+                vm.start(org,self.body,self.helpers)
+                org.thread.join(8)
+            status = vm.status(org,self.body)
+            self.assertTrue(status['paused'])
+            self.assertEqual(status['done'],3)
+            return status
+
+        previous = org.state()
+        self.scan()
+        paused = pause()
+        org.video_files[keys[1]].write_bytes(b'changed')
+        self.scan(cached=False)
+        current = vm.status(org,self.body)
+        self.assertEqual((current['resumed'],current['done'],current['total']),(2,4,4))
+        self.assertEqual(current['rows'][0],paused['rows'][0])
+        with self.assertRaises(ValueError):
+            vm.status(org,dict(self.body,token=paused['token']))
+        self.assertEqual(previous,org.state())
+        pause()
+        self.bulk.current['library_sets']['existing']['name'] = 'Renamed'
+        self.scan(cached=True)
+        self.assertEqual(vm.status(org,self.body)['resumed'],0)
+        self.assertEqual(vm.status(org,self.body)['rows'][0]['choices'][0]['name'],'Renamed')
+        pause()
+        (org.engine.state_dir/'video-samples.sqlite3').touch()
+        self.scan()
+        self.assertEqual(vm.status(org,self.body)['resumed'],0)
+        org.video_files[keys[0]].write_bytes(b'new content')
+        self.body['ids'] = [keys[-1]]
+        self.scan()
+        self.assertNotIn(keys[0],org.video_scan['results'])
+        self.assertEqual(vm.status(org,self.body)['done'],3)
+
     def test_clothing_visibility_selects_clear_intermediate_frame_and_reuses_result(self):
         from PIL import ImageDraw
         clear = Image.new("RGB", (160,240), "#bfbfbe")

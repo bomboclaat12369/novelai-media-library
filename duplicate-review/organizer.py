@@ -733,6 +733,7 @@ class Organizer:
                 try:
                     rapid=self.rapid_review_holds(owner)
                     result['rapid_held_hashes']=rapid
+                    result['rapid_verified']=True
                 except (ValueError,OSError,KeyError,TypeError):
                     # Keep the latest observed holds for this Library and girl.
                     pass
@@ -757,6 +758,7 @@ class Organizer:
                 current_sets=set(row.get('set_ids',[]))|live_members.get(row.get('id'),set())
                 if current_sets:set_ids_by_sha.setdefault(digest,set()).update(current_sets)
             result.update(main=main,review=review,purgatory=purgatory,held_hashes=held|rapid,set_ids_by_sha=set_ids_by_sha,
+                          stable_library_id=catalog.get('stable_library_id'),catalog_revision=catalog.get('revision'),
                           held_set_hashes=held_sets,set_names=set_names,digests_by_id=digests_by_id,
                           library_id=catalog.get('library_id'),instance=instance)
             if 'set_dates' in catalog:result['set_dates']=catalog['set_dates']

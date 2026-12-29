@@ -14,7 +14,7 @@
   root.naiScanForSets=async (owner,targetSetId=null)=>{
     if(!owner){alert('Choose a character first.');return;}
     if(root.querySelector('.naiScanWrap'))return;
-    let session={id:null,job:null};
+    let session;
     const wrap=make('div','naiMatchWrap naiScanWrap'),dialog=make('div','naiMatchDialog');dialog.setAttribute('role','dialog');dialog.setAttribute('aria-label','Scan for Sets');dialog.setAttribute('aria-modal','true');wrap.append(dialog);
     const head=make('div','naiMatchHead'),title=make('strong','',targetSetId?'Find missing Set images':'Scan for Sets'),close=make('button','','Close');head.append(title,close);
     const modeControl=root.naiMatchingModeControl(),mode=modeControl.select;mode.disabled=true;
@@ -28,7 +28,16 @@
     if(targetSetId)info.textContent='Uses all searchable images in this Set to find missing members among this character’s non-set images in Main, Review and Purgatory. Select matches to add; nothing is assigned automatically.';
     dialog.append(head,modeControl.element,info,tools,status,error,progress,position,review,note);root.append(wrap);
     let closed=false,running=false,saving=false,ready=false,index=0,expanded=false,job=null,savedMode='outfit',previousFocus=root.activeElement;
-    function selectSession(value){savedMode=value;modeControl.update(value);const key=owner+':'+(targetSetId||'')+':'+value;session=sessions.get(key)||{id:null,job:null};sessions.set(key,session);job=session.job;index=0;expanded=false;filter.replaceChildren();review.replaceChildren();position.textContent='';filter.hidden=prev.hidden=next.hidden=true;}
+    let views=null;
+    function selectSession(value){
+      savedMode=value;modeControl.update(value);
+      const key=JSON.stringify([owner,targetSetId,value]);
+      if(!sessions.has(key))sessions.set(key,{});
+      session=sessions.get(key);job=views=null;
+      destination.value=session.destination||'regular';destination.disabled=false;
+      filter.replaceChildren();review.replaceChildren();delete review.dataset.mediaId;
+      position.textContent='';filter.hidden=prev.hidden=next.hidden=true;
+    }
     mode.onchange=async()=>{if(running||saving||!ready)return;saving=true;mode.disabled=start.disabled=true;error.textContent='';try{const pref=await root.naiMatchingPreferences(owner,mode.value);selectSession(pref.mode);}catch(e){mode.value=savedMode;error.textContent=e.message;return;}finally{saving=false;mode.disabled=start.disabled=false;}if(!closed)await resume();};
     const finish=()=>{if(saving)return;closed=true;wrap.remove();document.removeEventListener('keydown',escape,true);if(previousFocus?.isConnected)previousFocus.focus({preventScroll:true});};
     const escape=e=>{if(e.key==='Escape'){e.preventDefault();e.stopImmediatePropagation();const zoom=dialog.querySelector('.naiMatchZoom');if(zoom)zoom.remove();else finish();}};
@@ -37,17 +46,36 @@
       const img=make('img');img.alt=alt;container.append(img);root.naiLoadThumbnail(mid,img);
       img.onclick=()=>{if(!img.currentSrc)return;const zoom=make('div','naiMatchZoom'),large=make('img');large.src=img.src;large.alt=alt;zoom.append(large);dialog.append(zoom);zoom.onclick=()=>zoom.remove();root.naiOutfitOriginal(mid).then(blob=>{if(zoom.isConnected){const url=URL.createObjectURL(blob);large.onload=large.onerror=()=>URL.revokeObjectURL(url);large.src=url;}}).catch(()=>{});};return img;
     }
-    function rows(){
-      const assigned=new Set(job?.assigned_ids||[]);return (job?.scan_results||[]).filter(row=>!assigned.has(row.media_id)&&(filter.value==='all'||filter.value==='stronger'&&row.stronger||filter.value==='other'&&!row.stronger));
+    // Rebuild once per server snapshot or successful assignment, never per click.
+    function rebuild(restore){
+      const assigned=new Set(job.assigned_ids);
+      views={all:[],stronger:[],other:[]};
+      for(const row of job.scan_results){
+        if(assigned.has(row.media_id))continue;
+        views.all.push(row);
+        views[row.stronger?'stronger':'other'].push(row);
+      }
+      const saved=restore?session.cursor:null;
+      const value=saved?.filter||filter.value||(job.matching_mode==='photoshoot'?'all':'stronger');
+      filter.replaceChildren();
+      for(const [id,label] of [['stronger','Stronger leads'],['other','Other possibilities'],['all','All remaining images']]){
+        const option=make('option','',label+' ('+views[id].length+')');option.value=id;filter.append(option);
+      }
+      filter.value=value;
+      if(saved){
+        const found=views[value].findIndex(row=>row.media_id===saved.mediaId);
+        const next=found<0&&saved.nextId?views[value].findIndex(row=>row.media_id===saved.nextId):-1;
+        index=found>=0?found:next>=0?next:saved.index;
+        expanded=found>=0&&saved.expanded;
+      }
+      paint();
     }
-    function filters(){
-      const value=filter.value||(job?.matching_mode==='photoshoot'?'all':'stronger'),pending=(job?.scan_results||[]).filter(row=>!(job.assigned_ids||[]).includes(row.media_id)),stronger=pending.filter(row=>row.stronger).length;
-      filter.replaceChildren();for(const [id,label] of [['stronger',`Stronger leads (${stronger})`],['other',`Other possibilities (${pending.length-stronger})`],['all',`All remaining images (${pending.length})`]]){const option=make('option','',label);option.value=id;filter.append(option);}filter.value=value;
-    }
-    const destination=root.naiSetDestination();
+    const destination=root.naiSetDestination();destination.disabled=true;
     filter.after(destination);
     function paint(){
-      filters();review.replaceChildren();const list=rows();index=Math.max(0,Math.min(index,list.length-1));const row=list[index];
+      review.replaceChildren();delete review.dataset.mediaId;
+      const list=views[filter.value];index=Math.max(0,Math.min(index,list.length-1));const row=list[index];
+      session.cursor={filter:filter.value,index,mediaId:row?.media_id,nextId:list[index+1]?.media_id,expanded};
       filter.hidden=false;prev.hidden=next.hidden=!list.length;prev.disabled=index===0;next.disabled=index>=list.length-1;
       position.textContent=row?`${index+1} / ${list.length} · ${job.assigned_ids.length} assigned this scan`:'';
       if(!row){review.style.display='block';review.append(make('p','','No images in this view. Choose All remaining images to inspect weaker or ambiguous suggestions.'));return;}
@@ -62,45 +90,68 @@
           if(saving||running)return;saving=true;error.textContent='';const controls=[...dialog.querySelectorAll('button,select')];controls.forEach(el=>el.disabled=true);
           try{
             await request(held?'/api/review-sets/scan-assign':'/api/sets/scan-assign',{job_id:job.id,media_id:row.media_id,set_id:result.set_id});
-            job.assigned_ids.push(row.media_id);await root.naiOutfitRefreshLibrary();expanded=false;
-          }catch(e){error.textContent=e.message;}finally{saving=false;controls.forEach(el=>el.disabled=false);paint();}
+            job.assigned_ids.push(row.media_id);expanded=false;await root.naiOutfitRefreshLibrary();
+          }catch(e){error.textContent=e.message;}finally{
+            saving=false;controls.forEach(el=>el.disabled=false);
+            if(job.assigned_ids.includes(row.media_id))rebuild(false);else paint();
+          }
         };
       }
       if(!row.results.length)suggestions.append(make('p','','No searchable Set examples are available.'));
       if(!expanded&&row.results.length>3){const more=make('button','','Show all five suggestions');more.onclick=()=>{expanded=true;paint();};source.append(more);}
     }
-    destination.onchange=()=>{if(job)paint();};
+    destination.onchange=()=>{session.destination=destination.value;if(views)paint();};
     filter.onchange=()=>{index=0;expanded=false;paint();};prev.onclick=()=>{index--;expanded=false;error.textContent='';paint();};next.onclick=()=>{index++;expanded=false;error.textContent='';paint();};
-    async function follow(initial){
-      running=true;mode.disabled=true;start.disabled=true;stop.hidden=false;progress.hidden=false;filter.hidden=prev.hidden=next.hidden=true;review.replaceChildren();position.textContent='';
+    async function follow(fresh=false){
+      if(closed||running||saving||!ready)return;
+      running=true;mode.disabled=start.disabled=true;error.textContent='';
+      progress.hidden=false;progress.removeAttribute('value');
+      status.textContent=fresh?'Starting Set scan…':'Checking Set scan…';
+      filter.hidden=prev.hidden=next.hidden=true;review.replaceChildren();delete review.dataset.mediaId;
+      position.textContent='';views=job=null;
+      const since=Date.now();
+      const timer=setInterval(()=>{
+        if(closed){clearInterval(timer);return;}
+        position.textContent='Elapsed · '+Math.floor((Date.now()-since)/1000)+'s';
+      },1000);
+      const poll=()=>request('/api/sets/match-status?id='+encodeURIComponent(session.id));
       try{
-        job=initial;
+        // A close during startup must not orphan the request or start it twice.
+        if(fresh){
+          session.starting=request('/api/sets/scan',{character_id:owner,matching_mode:mode.value,...(targetSetId?{target_set_id:targetSetId}:{})})
+            .then(result=>{session.id=result.id;session.cursor=null;return result;})
+            .finally(()=>{delete session.starting;});
+        }
+        job=await (session.starting||poll());
+        if(closed)return;
+        index=0;expanded=false;filter.replaceChildren();
         while(!closed){
-          session.job=job;status.textContent=(job.matching_mode==='photoshoot'?'Photoshoot · ':'Outfit · ')+job.phase+(job.running&&job.total?' · '+job.done+' / '+job.total:'');
+          if(job.id!==session.id||job.character_id!==owner||job.matching_mode!==savedMode)throw Error('Scan changed. Start a new scan.');
+          stop.hidden=!job.running;
+          status.textContent=(job.matching_mode==='photoshoot'?'Photoshoot · ':'Outfit · ')+job.phase+(job.running&&job.total?' · '+job.done+' / '+job.total:'');
           if(job.cached_images!==undefined)status.textContent+=' · '+job.cached_images+' cached, '+job.new_images+' newly indexed';
           if(job.total){progress.max=job.total;progress.value=job.done;}else progress.removeAttribute('value');
           if(!job.running){
             if(job.error)throw Error(job.error);
             status.textContent+=' · '+(job.elapsed_seconds||0).toFixed(1)+'s';
             if(job.issues?.length||job.unsearchable_sets){error.textContent='Some images could not be checked. These results are incomplete.';status.textContent+='\nIncomplete coverage: '+(job.issues?.length||0)+' image issues; '+(job.unsearchable_sets||0)+' Sets without searchable images.';}
-            if(!job.cancelled&&job.scan_results?.length)paint();
+            position.textContent='';
+            if(!job.cancelled&&job.scan_results?.length)rebuild(true);
             break;
           }
-          await new Promise(resolve=>setTimeout(resolve,800));if(!closed)job=await request('/api/sets/match-status?id='+encodeURIComponent(job.id));
+          await new Promise(resolve=>setTimeout(resolve,800));if(!closed)job=await poll();
         }
-      }catch(e){if(!closed)error.textContent=e.message;}finally{running=false;if(!closed){mode.disabled=!ready;start.disabled=!ready;start.textContent='Run new scan';stop.hidden=true;progress.hidden=true;}}
+      }catch(e){
+        if(!closed){position.textContent=status.textContent='';error.textContent=e.message;}
+      }finally{
+        clearInterval(timer);running=false;
+        if(!closed){mode.disabled=start.disabled=false;start.textContent=session.id?'Run new scan':'Start scan';stop.hidden=progress.hidden=true;}
+      }
     }
-    start.onclick=async()=>{
-      if(running||saving||!ready)return;running=true;mode.disabled=start.disabled=true;error.textContent='';
-      progress.hidden=false;
-      progress.removeAttribute('value');
-      status.textContent='Starting Set scan…';
-      try{const fresh=await request('/api/sets/scan',{character_id:owner,matching_mode:mode.value,...(targetSetId?{target_set_id:targetSetId}:{})});session.id=fresh.id;index=0;expanded=false;await follow(fresh);}
-      catch(e){progress.hidden=true;status.textContent='';error.textContent=e.message;running=false;mode.disabled=start.disabled=false;}
-    };
+    start.onclick=()=>follow(true);
     stop.onclick=async()=>{stop.disabled=true;try{await request('/api/sets/match-cancel',{id:session.id});status.textContent='Stopping after the current image…';}catch(e){error.textContent=e.message;}finally{stop.disabled=false;}};
     async function resume(){
-      if(session.id){try{await follow(await request('/api/sets/match-status?id='+encodeURIComponent(session.id)));}catch(e){session.id=null;error.textContent=e.message;}}
+      if(session.id||session.starting)await follow();
       else{start.textContent='Start scan';status.textContent=mode.value==='photoshoot'?'Ready. First use downloads a 331 MB scene model and builds the scene cache. All remaining images are shown by default; each assignment needs your approval.':'Ready. The scan changes nothing until you click Add to a Set.';}
     }
     try{const pref=await root.naiMatchingPreferences(owner);if(closed)return;selectSession(pref.mode);ready=true;mode.disabled=start.disabled=false;await resume();}catch(e){status.textContent='';error.textContent=e.message;}finally{if(!running)progress.hidden=true;}

@@ -419,6 +419,197 @@ def outfit_details(db, key, frames, encoder, detector, org, picked=None):
     return features,video_outfits.summarize(votes)
 
 
+def comparison_key(org, groups, items, singles, known, missing, mode):
+    """Match only the same ordered, verified gallery and scoring inputs."""
+    digest = hashlib.sha256()
+    def include(value):
+        digest.update(json.dumps(value, separators=(',',':')).encode())
+    include((RECIPE, org.recipe, mode, missing, singles))
+    for group in groups:
+        include([group.get(k) for k in ('id','library_id','name','colors','under_review','members')])
+    for ident, item in items.items():
+        check(org)
+        include((ident,item['sha'],item['path'],item['stamp'],item.get('receipt'),sorted(post_keys(item)),ident in known))
+        if ident in known:
+            digest.update(known[ident].tobytes())
+    return digest.digest()
+
+
+def completed_rows(org, scan, prior, candidates):
+    kept = {}
+    if not scan.get('gallery') or scan['gallery'] != prior.get('gallery'):
+        return kept
+    try:
+        if stat_key(org.engine.state_dir/'video-samples.sqlite3') != prior.get('sample_stamp'):
+            return kept
+    except OSError:
+        return kept
+    for ident, path in candidates.items():
+        check(org)
+        row = prior['results'].get(ident)
+        if (not row or row.get('error') or row.get('manual_error') or prior['clips'][ident] != path
+                or scan['sources'][ident] != prior['sources'][ident]):
+            continue
+        try:
+            if linked(path) or stat_key(path) != row['stamp']:
+                continue
+        except OSError:
+            continue
+        kept[ident] = row
+    return kept
+
+
+def receipt_gaps(org, groups):
+    """Only empty, fully applied drafts in this job with no inventory Set."""
+    job = org.bulk.current
+    cfg = job.get('config',{})
+    if (job.get('organizer_scope') != org.scope or not cfg.get('character_id')
+            or not cfg.get('library_instance')):
+        return {}
+    targets = {g['id']:g['library_id'] for g in groups if g.get('library_id')
+               and not g['members'] and g['library_id'] not in job.get('library_sets',{})}
+    if not targets:
+        return {}
+    saved = org.sets(include_discarded=True)
+    result = {}
+    for key,sid in targets.items():
+        group = saved.get(key,{})
+        if (group.get('library_id') != sid or not group.get('saved') or not group.get('applied_at')
+                or sid in org.retired_discards
+                or any(group.get(k) for k in ('applied_partial','in_purgatory','library_review_id',
+                                              'under_review','purgatory_edited','auto_pending'))):
+            continue
+        result[key] = group
+    return result
+
+
+def receipt_photos(org, gaps):
+    """Read-only scan references. A saved member alone cannot establish live membership."""
+    if not gaps:
+        return {}
+    job = org.bulk.current
+    cfg = job['config']
+    owner, instance = cfg['character_id'], cfg['library_instance']
+    placement = org.library_placement or {}
+    if (placement.get('key') != (org.scope,owner,instance) or placement.get('instance') != instance
+            or not placement.get('rapid_verified') or not placement.get('stable_library_id')):
+        return {}
+    excluded = set(placement['held_hashes']) | set(org.catalog) | set(org.keeper_aliases)
+    for ident in org.catalog:
+        excluded.update(org.hashes(ident))
+    for saved in org.sets(include_discarded=True).values():
+        if saved.get('under_review') or saved.get('in_purgatory') or saved.get('library_review_id'):
+            excluded.update(saved['members'])
+    for hashes in org.parked.values():
+        excluded.update(hashes)
+    with org.db() as db:
+        last = org._transfer_record(db)
+        if last and (last.get('owner') != owner or last.get('instance') != instance):
+            return {}
+        excluded.update(r[0] for r in db.execute('SELECT hash FROM discarded'))
+        excluded.update(r[0] for r in db.execute('SELECT id FROM rejected WHERE scope=?',(org.scope,)))
+        for digest,raw in db.execute('SELECT sha,data FROM individual_imports WHERE scope=?',(org.scope,)):
+            if json.loads(raw).get('options',{}).get('destination') in ('review','purgatory'):
+                excluded.add(digest)
+    wanted = {}
+    for key,g in gaps.items():
+        removed = set(g.get('removed_members',()))
+        for digest in g['members']:
+            if not isinstance(digest,str) or digest in removed or digest in excluded:
+                continue
+            if (re.fullmatch('[a-f0-9]{64}',digest) and 'auto-hold:'+digest not in excluded
+                    and g['library_id'] in placement['set_ids_by_sha'].get(digest,())):
+                wanted.setdefault(digest,[]).append(key)
+    if not wanted:
+        return {}
+    client = org.engine.library
+    catalog = client.catalog(owner)
+    store = catalog['stable_library_id']
+    revision = catalog['revision']
+    if (revision is None or revision != placement.get('catalog_revision') or store != placement['stable_library_id']
+            or catalog['library_id'] != placement['library_id']):
+        return {}
+    library = client.request('/api/library')
+    if (library['revision'] != revision or client.request('/api/tracking/status')['instance'] != instance
+            or Path(client.request('/api/health')['library_root']).resolve()!=Path(catalog['root'])):
+        return {}
+    groups = {g['id']:g for g in library['sets'] if g.get('character_id')==owner and g.get('kind','set')=='set'
+              and not g.get('in_purgatory') and not g.get('under_review')}
+    media = {r['id']:r for r in library['media'] if r.get('character_id')==owner
+             and r.get('media_type')=='image' and r.get('sha256') in wanted}
+    media_root = Path(catalog['root'])/'media'
+    refs, seen = {}, set()
+    for row in catalog['files']:
+        digest = row.get('sha')
+        if digest not in wanted:
+            continue
+        if digest in seen:
+            refs.pop(digest,None)
+            continue
+        seen.add(digest)
+        mid = row.get('id')
+        photo = media.get(mid)
+        if (not mid or not photo or not row.get('path') or row.get('character_id')!=owner or photo.get('sha256')!=digest
+                or placement['digests_by_id'].get(mid)!=digest or not photo.get('stored_rel')
+                or any(r.get(flag) for r in (photo,row) for flag in
+                       ('in_review','in_purgatory','set_under_review','flagged_for_removal'))):
+            continue
+        targets = []
+        for key in wanted[digest]:
+            sid = gaps[key]['library_id']
+            if sid in row.get('set_ids',()) and mid in groups.get(sid,{}).get('media_ids',()):
+                targets.append((key,sid))
+        if not targets:
+            continue
+        path = Path(catalog['root'])/photo['stored_rel']
+        try:
+            if (not path.is_relative_to(media_root) or path!=Path(row['path']) or path.resolve()!=path
+                    or linked(path) or not path.is_file()):
+                continue
+            refs[digest] = dict(id=digest,sha=digest,path=str(path),stamp=stat_key(path),
+                                receipt=(owner,instance,store,mid,sorted(targets)))
+        except OSError:
+            continue
+    return {i:refs[i] for i in wanted if i in refs}
+
+
+def verified_reference(item, *, fresh=False):
+    from library_discards import verified
+    path = Path(item['path'])
+    if path.resolve()!=path or linked(path) or stat_key(path)!=item['stamp']:
+        return False
+    if fresh:
+        return sha256(path)==item['sha'] and stat_key(path)==item['stamp']
+    return verified(path,item['stamp'],item['sha'])
+
+
+def add_references(org, scan, groups, items, known):
+    refs = receipt_photos(org,scan.pop('gaps'))
+    by_id = {g['id']:g for g in groups}
+    with org.bulk.db() as db:
+        for n,(digest,item) in enumerate(refs.items(),1):
+            check(org)
+            with org.lock:
+                scan['phase'] = org.job['phase'] = f'Checking Library photos · {n} of {len(refs)}'
+            try:
+                if not verified_reference(item):
+                    continue
+            except OSError:
+                continue
+            items[digest] = item
+            scan['references'][digest] = item
+            scan['missing'] -= 1
+            for key,_ in item['receipt'][-1]:
+                by_id[key]['members'].append(digest)
+            cached = db.execute('SELECT data FROM vectors WHERE sha=? AND recipe=?',(digest,org.recipe)).fetchone()
+            if cached and cached[0] and len(cached[0])==2304*4:
+                try:
+                    known[digest] = weighted(np.frombuffer(cached[0],dtype=np.float32))
+                except ValueError:
+                    pass
+    scan['photos'] = len(items)
+
+
 def start(org, body, helpers):
     with org.lock, org.bulk.lock:
         org.bind()
@@ -439,7 +630,17 @@ def start(org, body, helpers):
                 raise ValueError('Choose one video and a valid timestamp.')
         from bulk.sources import source_of
         sources = {}
-        for i,path in clips.items():
+        prior = getattr(org,'video_scan',None)
+        if not (prior and prior['library_only']==(body.get('library_only') is True)
+                and prior.get('include_transferred')==(body.get('library_only') is True and body.get('include_transferred') is True)
+                and prior['scope']==org.scope and prior['job']==org.bound[0]):
+            prior = None
+        # A manual frame should retain other current results without rescanning those clips.
+        carry = {}
+        if len(clips)==1 and prior:
+            carry = {k:p for k,p in prior['clips'].items() if k not in clips
+                     and k in prior['results'] and p==org.video_files.get(k)}
+        for i,path in {**carry,**clips}.items():
             item = org.intake_videos.get(str(path)) or getattr(org,'library_videos',{}).get(i)
             if not item:
                 src = source_of(str(path),move=org.engine.source_move)
@@ -461,7 +662,9 @@ def start(org, body, helpers):
         singles = available_singles(org,all_groups,library_only)
         items = {i: org.catalog[i] for g in groups for i in g['members']}
         items.update({i:org.catalog[i] for i in singles})
-        if not items:
+        extended = library_only and body.get('include_transferred') is True
+        gaps = receipt_gaps(org,groups) if extended else {}
+        if not items and not gaps:
             raise ValueError('No eligible photos. Refresh this collection’s inventory first.')
         known = {i: org.vector_by_id[i] for i in items if i in org.vector_by_id}
         model_root = Path(org.bulk.current.get('model_root') or org.engine.state_dir/'bulk-models')
@@ -470,28 +673,21 @@ def start(org, body, helpers):
             eligible = {sha for sha,main in placement['main'].items() if main or sha in live}
             eligible.difference_update(placement.get('held_hashes',()))
             outside = len(eligible-{r['sha'] for r in org.catalog.values()})
-        scan = dict(token=uuid.uuid4().hex, scope=org.scope, job=org.bound[0], results={}, clips=clips,
+        scan = dict(gaps=gaps, references={}, include_transferred=extended,
+                    token=uuid.uuid4().hex, scope=org.scope, job=org.bound[0], results={}, clips=clips,
                     phase='Preparing Set photos', running=True, total=len(clips), reused=0,
                     photos=len(items), missing=outside, samples=0, library_only=library_only)
-        # A hand-picked comparison must not throw away a completed batch.
-        prior = getattr(org,'video_scan',None)
-        if len(clips)==1 and prior and prior.get('library_only')==library_only and prior['scope']==org.scope and prior['job']==org.bound[0]:
-            for key,row in prior['results'].items():
-                if key not in clips and prior['clips'][key]==org.video_files.get(key):
-                    scan['results'][key] = row
-                    scan['samples'] += row.get('sampled',0)
-            scan['clips'] = {i:org.video_files[i] for i in [*scan['results'],*clips]}
-            scan['total'] = len(scan['clips'])
+        scan.update(paused=False, resumed=0, sources=sources)
         scan['at'] = at
         org.video_scan = scan
         org.cancel.clear()
         org.job = dict(phase=scan['phase'], running=True, done=0, total=len(clips), issues=[], eta_seconds=None)
-        org.thread = threading.Thread(target=run, args=(org,scan,helpers,model_root,groups,items,known,sources,singles), daemon=True)
+        org.thread = threading.Thread(target=run, args=(org,scan,helpers,model_root,groups,items,known,sources,singles,prior,carry), daemon=True)
         org.thread.start()
         return status(org,body)
 
 
-def run(org, scan, helpers, model_root, groups, items, known, sources, singles):
+def run(org, scan, helpers, model_root, groups, items, known, sources, singles, prior, carry):
     def update(phase, **fields):
         with org.lock:
             scan.update(phase=phase, **fields)
@@ -514,9 +710,14 @@ def run(org, scan, helpers, model_root, groups, items, known, sources, singles):
     todo = []
     try:
         tool = helpers()['local_video_tool'](org.engine.state_dir/'video-tools')
+        if scan['gaps']:
+            update('Checking current Library membership')
+            add_references(org,scan,groups,items,known)
         # Cached vectors alone do not mean a photo is still available to inspect.
-        for ident in list(known):
+        for n,ident in enumerate(list(known)):
             check(org)
+            if n % 64 == 0:
+                update(f'Checking saved photos · {n+1} of {len(known)}')
             item = items[ident]
             path = Path(item['path'])
             try:
@@ -559,11 +760,29 @@ def run(org, scan, helpers, model_root, groups, items, known, sources, singles):
             for post in post_keys(items[i]):
                 by_post.setdefault(post,set()).add(i)
         detector = video_outfits.Clothing(helpers())
+        # Resume only an interrupted automatic batch. A completed batch or
+        # an explicit single-video request can always be run afresh.
+        mode = '-pose' if detector.worker else '-center'
+        if not todo:
+            scan['gallery'] = comparison_key(org,groups,items,singles,known,scan['missing'],mode)
+        resume = prior and prior.get('paused') and len(scan['clips'])>1 and prior['at'] is None
+        if resume or carry:
+            kept = completed_rows(org, scan, prior, scan['clips'] if resume else carry)
+            with org.lock:
+                scan['results'].update(kept)
+                if carry:
+                    scan['clips'] = {**{k:carry[k] for k in kept}, **scan['clips']}
+                scan['total'] = len(scan['clips'])
+                scan['samples'] = sum(r['sampled'] for r in kept.values())
+                scan['resumed'] = len(kept)
+                scan['reused'] = len(kept)
+                org.job.update(done=len(kept),total=scan['total'])
+        prior = None
         with closing(sqlite3.connect(org.engine.state_dir/'video-samples.sqlite3')) as db:
             db.execute('CREATE TABLE IF NOT EXISTS clothing(clip TEXT,seconds REAL,colors TEXT,vector BLOB,PRIMARY KEY(clip,seconds))')
             db.execute('CREATE TABLE IF NOT EXISTS samples(clip TEXT,seconds REAL,vector BLOB,image BLOB,PRIMARY KEY(clip,seconds))')
             details = None
-            if singles and scan['library_only']:
+            if singles and scan['library_only'] and len(scan['results'])<scan['total']:
                 crops,hues=[],[]
                 for j,i in enumerate(singles):
                     check(org)
@@ -579,11 +798,11 @@ def run(org, scan, helpers, model_root, groups, items, known, sources, singles):
                         crops.append(known[i][:768]/np.sqrt(np.float32(.45)))
                         hues.append([])
                 details=(np.stack(crops),hues)
-            for index, (ident,path) in enumerate(scan['clips'].items()):
+            for ident,path in scan['clips'].items():
                 if ident in scan['results']:
                     continue
                 check(org)
-                update('Comparing your frame' if scan['at'] is not None else f'Checking video {index+1} of {scan["total"]}')
+                update('Comparing your frame' if scan['at'] is not None else f'Checking video {len(scan["results"])+1} of {scan["total"]}')
                 try:
                     if linked(path) or not path.is_file():
                         raise ValueError('Missing or linked video.')
@@ -591,6 +810,7 @@ def run(org, scan, helpers, model_root, groups, items, known, sources, singles):
                     key, frames, reused = scan_clip(org,db,tool,path,stamp,encode,detector,crop_feature)
                     post_ids = {i for post in sources[ident] for i in by_post.get(post,()) if len(by_post.get(post,()))<=40}
                     focused,colors = outfit_details(db,key,frames,crop_feature,detector,org)
+                    check(org)
                     choices, more = compare(groups,ids,matrix,frames,index_data,post_ids,focused=focused,colors=colors) if ids else ([],None)
                     choices.extend(individual_choices(singles,single_index,frames,focused,post_ids,False,details,colors))
                     result = dict(id=ident, stamp=stamp, key=key, choices=choices, sampled=len(frames),
@@ -630,16 +850,20 @@ def run(org, scan, helpers, model_root, groups, items, known, sources, singles):
                     scan['samples'] += result.get('sampled',0)
         update('Video scan complete')
     except InterruptedError:
-        update('Paused · scan again to reuse completed analysis')
+        update('Paused · scan again to continue',paused=scan['at'] is None and len(scan['clips'])>1)
     except Exception as exc:
         update('Scan stopped · '+str(exc))
     finally:
         if detector:
             detector.close()
+        try:
+            scan['sample_stamp'] = stat_key(org.engine.state_dir/'video-samples.sqlite3')
+        except OSError:
+            pass
         with org.lock, org.bulk.lock:
             scan['running'] = org.job['running'] = False
             org.job['done'] = len(scan['results'])
-            if todo:
+            if any(i not in scan['references'] for i in todo):
                 org.load_vectors()
 
 
@@ -659,7 +883,8 @@ def status(org,body):
         scan = current(org,body)
         start_at = max(0,int(body.get('offset',0)))
         rows = list(scan['results'].values())
-        return {k:scan[k] for k in ('token','total','running','phase','reused','photos','missing','samples','library_only')} | {
+        return {k:scan[k] for k in ('token','total','running','phase','reused','photos','missing','samples','library_only','paused','resumed')} | {
+            'include_transferred':scan['include_transferred'],'reference_ids':list(scan['references']),
             'done':len(rows),'rows':[{k:v for k,v in r.items() if k not in ('stamp','key','manual_key','more','manual_more')} for r in rows[start_at:start_at+16]]}
 
 
@@ -684,6 +909,17 @@ def evidence(org, body):
 def preview(org,body):
     with org.lock:
         result, choice, frame, _ = evidence(org,body)
+        if 'reference' in body:
+            import io
+            from engine import load_image
+            digest = body['reference']
+            ref = org.video_scan['references'].get(digest)
+            if (not ref or digest not in frame['photos'] or not verified_reference(ref)):
+                raise ValueError('Library reference changed. Scan again.')
+            image,_,_ = load_image(Path(ref['path']),min(1500,max(240,int(body.get('size',360)))))
+            data = io.BytesIO()
+            image.save(data,format='JPEG',quality=90)
+            return data.getvalue()
         key = result['manual_key'] if choice.get('manual') else result['key']
     with closing(sqlite3.connect(org.engine.state_dir/'video-samples.sqlite3')) as db:
         row = db.execute('SELECT image FROM samples WHERE clip=? AND seconds=?',(key,frame['seconds'])).fetchone()
@@ -801,11 +1037,23 @@ def approve(org,db,state,body,record):
         target=uuid.uuid4().hex
         group=dict(id=target,name=name,members=list(picked),colors=set_name_colors(name),favorite=False,
                    categories=[],library_id=None,created=time.time())
-    elif (not group or group['name'] != choice['name'] or group.get('library_id')!=choice['library_id']
-            or not set(frame['photos']).issubset(photos(org,group))):
+    elif (not group or group['name'] != choice['name'] or group.get('library_id')!=choice['library_id']):
         raise ValueError('The matching Set changed. Run the scan again.')
+    refs = org.video_scan['references']
+    if not choice.get('photo'):
+        if any(i in refs for i in picked):
+            org.refresh_library_placement(force=True,include_rapid=True,include_set_names=True)
+            live = receipt_photos(org,receipt_gaps(org,[dict(group,members=photos(org,group))]))
+            for i in picked:
+                if (i not in live or target not in {key for key,_ in live[i]['receipt'][-1]}
+                        or live[i] != refs[i] or not verified_reference(live[i],fresh=True)):
+                    raise ValueError('The Library Set changed. Scan this video again.')
+        elif not set(picked).issubset(photos(org,group)):
+            raise ValueError('The matching Set changed. Run the scan again.')
+    matched = []
     for ident in picked:
-        photo = org.catalog[ident]
+        photo = refs.get(ident) or org.catalog[ident]
+        matched.append(photo['sha'])
         if stat_key(Path(photo['path'])) != photo['stamp']:
             raise ValueError('A matching photo changed. Refresh the inventory.')
     ident = record['id']
@@ -831,7 +1079,7 @@ def approve(org,db,state,body,record):
     tracking.journal().event(db,'decision.video_set_match',org.scope,dict(
         video_sha=record['sha'], target=target, library_id=group.get('library_id'), recipe=RECIPE,
         model=org.recipe, reference_seconds=record['frame_seconds'], evidence=frame,manual_timestamp=bool(choice.get('manual')),
-        source_photos=choice['source_photos'], matched_hashes=[org.catalog[i]['sha'] for i in picked]))
+        source_photos=choice['source_photos'], matched_hashes=matched))
 
 
 def undo(org,db,action):
