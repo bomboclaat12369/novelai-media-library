@@ -16,6 +16,13 @@ class LibraryDiscardTests(unittest.TestCase):
         self.addCleanup(root.cleanup)
         self.engine,self.bulk,self.org,self.ids=fixture(root.name)
         store=self.store=runtime_helpers()['LibraryStore'](Path(root.name)/'Library')
+        # Finish any outstanding imports before removing the temporary Library.
+        def stop_previews():
+            if store._thumbnail_worker:
+                store._thumbnail_queue.put(None)
+                store._thumbnail_worker.join(timeout=10)
+                self.assertFalse(store._thumbnail_worker.is_alive())
+        self.addCleanup(stop_previews)
         owner=self.owner=store.add_character('Fixture')['id']
         instance=store.tracking.diagnostics()['instance']
         self.bulk.current['config'].update(character_id=owner,library_instance=instance)
