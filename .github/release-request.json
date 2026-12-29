@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "id": "review-photos-and-kept-copies-2.9.93",
+  "id": "refresh-copy-checks-2.9.93",
   "components": [
     "standalone",
     "runtime",

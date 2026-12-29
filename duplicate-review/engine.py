@@ -1415,6 +1415,9 @@ class Engine:
                 raise ValueError('Library-only cleanup requires manual choices to preserve assignments.')
             if scope not in ('all', 'folder'):
                 raise ValueError('Choose a valid folder scope.')
+            # A saved separation can change between runs without a new scan.
+            # Rebuild the review graph before taking this verification snapshot.
+            self.groups_cache = None
             self.groups()
             groups = [list(g['files']) for g in self.groups_cache['groups']]
             with self.db() as db:
