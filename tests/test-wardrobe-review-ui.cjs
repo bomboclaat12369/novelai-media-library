@@ -175,7 +175,10 @@ async function galleryChecks(browser){
   window.fetch=async(path,{body})=>{
    if(path!=='/api/wardrobe/queue'||JSON.parse(body).action!=='list')throw Error('Unexpected gallery action');
    await new Promise(resolve=>reads.push(resolve));
-   return Response.json({items,revision:'r',previous_revision:'r'});
+   return Response.json({items,revision:'r',previous_revision:'r',past_outfits:[
+    {character_id:'one',media_id:'ref',sha256:photos[1].sha256,kind:'study'},
+    {character_id:'one',media_id:'former',sha256:photos[2].sha256,kind:'completed'}
+   ]});
   };
  });
  await page.addScriptTag({path:'ui-src/library-wardrobe.js'});
@@ -184,6 +187,8 @@ async function galleryChecks(browser){
  await page.evaluate(()=>{show('one');show('one');reads[0]()});
  await flags.first().waitFor();
  assert.deepEqual(await ids(),['set','moved','ref','former']);
+ assert.equal(await flags.first().getAttribute('aria-label'),'Outfit · Complete');
+ assert.equal(await flags.nth(2).getAttribute('aria-label'),'Outfit · Complete');
  assert.match(await flags.nth(1).getAttribute('aria-label'),/Earlier.*Draft/);
  assert.equal(await page.evaluate(()=>reads.length),1);
  await page.evaluate(()=>{show('two');show('one')});
@@ -196,29 +201,26 @@ async function galleryChecks(browser){
   window.actions=[];
   window.fetch=async(path,{body})=>{
    actions.push(JSON.parse(body));
-   return Response.json({items:[],revision:'r',previous_revision:'r'});
+   return Response.json({items:[],revision:'r',previous_revision:'r',past_outfits:[
+    {character_id:'one',media_id:'ref',sha256:'1'.repeat(64),kind:'completed'},
+    {character_id:'one',media_id:'former',sha256:'2'.repeat(64),kind:'study'},
+    {character_id:'one',media_id:'old',sha256:'4'.repeat(64),kind:'completed'},
+    {character_id:'two',media_id:'blocked',sha256:'3'.repeat(64),kind:'completed'}
+   ]});
   };
   show('one');
  });
- await page.locator('#naiOutfitQueue').click();
- const q=id=>page.locator('#naiOutfitDialog').locator('#'+id);
- const file={schema:'outfit-marks-1',items:[
-  {character_id:'one',media_id:'ref',sha256:'1'.repeat(64),kind:'completed'},
-  {character_id:'one',media_id:'former',sha256:'2'.repeat(64),kind:'study'},
-  {character_id:'one',media_id:'old',sha256:'4'.repeat(64),kind:'completed'},
-  {character_id:'two',media_id:'blocked',sha256:'3'.repeat(64),kind:'completed'}
- ]};
- const pick=async data=>{
-  const [chooser]=await Promise.all([page.waitForEvent('filechooser'),q('showPast').click()]);
-  await chooser.setFiles({name:'marks.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(data))});
- };
- await pick(file);await q('pastCount').getByText(/2 matching/).waitFor();
+ await flags.first().waitFor();
  assert.deepEqual(await ids(),['set','moved','ref','former']);
  assert.deepEqual(await flags.evaluateAll(ns=>ns.map(n=>n.getAttribute('aria-label'))),
   ['Past outfit','Past study','Past outfit','Past study']);
- await pick({...file,extra:'not allowed'});await q('pastCount').getByText(/Cannot load/).waitFor();
+ await page.locator('#naiOutfitQueue').click();
+ const q=id=>page.locator('#naiOutfitDialog').locator('#'+id);
+ await q('pastCount').getByText(/2 photos marked automatically/).waitFor();
+ assert.equal(await q('showPast').count(),0);
+ await q('attempt').selectOption('result');
+ assert.equal(await q('list').locator('.source').count(),0);
  assert.equal(await flags.count(),4);
- await q('clearPast').click();assert.equal(await flags.count(),0);
  assert.deepEqual(await page.evaluate(()=>actions),Array(2).fill({action:'list',character_id:'one'}));
  await page.close();
  console.log('Outfit flags follow exact references, Set membership and current profile.');

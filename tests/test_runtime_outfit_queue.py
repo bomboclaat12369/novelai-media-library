@@ -48,6 +48,101 @@ class OutfitQueueTests(unittest.TestCase):
         self.assertEqual(self.store.db_path.read_bytes(), before)
         self.assertEqual(self.store.revision, revision)
 
+    def past_document(self):
+        digest = hashlib.sha256(self.store.data['_tracking_store'].encode()).hexdigest()
+        return dict(schema='outfit-marks-1', store=digest, items=[
+            dict(character_id=self.owner, media_id=mid, sha256=self.hashes[mid], kind=kind)
+            for mid, kind in [(self.c, 'completed'), (self.loose, 'study')]])
+
+    def past_file(self):
+        path = self.store._wardrobe_file('past-outfits.json')
+        path.parent.mkdir(exist_ok=True)
+        return path
+
+    def past(self):
+        return self.store.outfit_queue(dict(action='list', character_id=self.owner))['past_outfits']
+
+    def test_past_outfits_separate_owner_bound_read_only_and_reopen(self):
+        other = self.store.add_character('Second')['id']
+        mid = self.photo(other, 7)
+        doc = self.past_document()
+        second = dict(character_id=other, media_id=mid, sha256=self.hashes[mid], kind='study')
+        doc['items'].append(second)
+        before = self.store.db_path.read_bytes(), self.store.revision, self.store.tracking.export()
+        self.assertEqual(self.past(), [])
+        path = self.past_file()
+        path.write_text(json.dumps(doc), encoding='utf-8')
+        with patch.object(self.store, '_hash_file', side_effect=AssertionError('original hash')), \
+             patch.object(self.store, 'media_path', side_effect=AssertionError('original read')):
+            self.assertEqual(self.past(), doc['items'][:2])
+            self.assertEqual(self.store.outfit_queue(dict(action='list', character_id=other))['past_outfits'], [second])
+        self.assertEqual(self.rows(), [])
+        self.assertNotIn('past_outfits', self.store.public_library())
+        self.assertEqual(before, (self.store.db_path.read_bytes(), self.store.revision, self.store.tracking.export()))
+        self.store = runtime['LibraryStore'](self.store.root)
+        self.assertEqual(self.past(), doc['items'][:2])
+        queued = self.store.outfit_queue(self.request(self.b, sid=self.sid))
+        self.assertEqual(queued['past_outfits'], doc['items'][:2])
+        row, = queued['items']
+        self.assertEqual(row['media_ids'], [self.b])
+        self.assertEqual([event['status'] for event in row['history']], ['queued'])
+        result = self.store.outfit_queue(dict(action='cancel', character_id=self.owner, id=row['id'], expected=1))
+        self.assertEqual(result['past_outfits'], doc['items'][:2])
+        self.assertEqual(json.loads(path.read_bytes()), doc)
+
+    def test_past_outfits_recheck_membership_digest_and_holds(self):
+        doc = self.past_document()
+        first, solo = doc['items']
+        path = self.past_file()
+        path.write_text(json.dumps(doc), encoding='utf-8')
+        self.store.update_set(self.sid, add_media_ids=[self.loose])
+        self.assertEqual(self.past(), [first, solo])
+        self.store.update_set(self.sid, in_purgatory=True)
+        self.assertEqual(self.past(), [])
+        self.store.update_set(self.sid, in_purgatory=False)
+        self.store.set_purgatory(self.loose, True)
+        self.assertEqual(self.past(), [first])
+        self.store.set_purgatory(self.loose, False)
+        self.store.set_needs_replacement(self.c, True)
+        self.assertEqual(self.past(), [solo])
+        self.store.set_needs_replacement(self.c, False)
+        self.store.update_set(self.sid, remove_media_ids=[self.loose])
+        self.store.create_set(self.owner, 'Pending', [self.loose], under_review=True)
+        self.assertEqual(self.past(), [first])
+        self.store.media_item(self.c)['sha256'] = 'a'*64
+        self.assertEqual(self.past(), [])
+
+    def test_invalid_optional_file_never_changes_or_blocks_jobs(self):
+        path = self.past_file()
+        doc = self.past_document()
+        first = doc['items'][0]
+        row, = self.store.outfit_queue(self.request(self.a, sid=self.sid))['items']
+        for bad in (dict(doc, store='0'*64), dict(doc, extra='unknown'),dict(doc, schema='other'),
+                    dict(doc, items=[first, None]), dict(doc, items=[first]*4001),
+                    dict(doc, items=[first, dict(first, kind='approved')]),
+                    dict(doc, items=[first, dict(first, path='other')])):
+            path.write_text(json.dumps(bad), encoding='utf-8')
+            self.assertEqual(self.past(), [])
+        for raw in (b'{', b'\xff', b'['*2000, b' '*1048577):
+            path.write_bytes(raw)
+            self.assertEqual(self.past(), [])
+        alternate = path.with_name('other.json')
+        alternate.write_text(json.dumps(doc), encoding='utf-8')
+        got = self.store.outfit_queue(dict(action='list', character_id=self.owner, path=str(alternate)))
+        self.assertEqual(got['past_outfits'], [])
+        self.assertEqual(got['items'], [row])
+        path.write_bytes(alternate.read_bytes())
+        # Sandbox volumes may forbid creating links. Exercise both Windows metadata gates.
+        real_stat = Path.lstat
+        for links, attrs in [(2, 0), (1, 0x400)]:
+            def attributes(p):
+                st = real_stat(p)
+                return SimpleNamespace(st_mode=st.st_mode, st_nlink=links, st_file_attributes=attrs,
+                                       st_size=st.st_size) if p == path else st
+            with patch.object(Path, 'lstat', attributes):
+                self.assertEqual(self.past(), [])
+        self.assertEqual(self.rows(), [row])
+
     def test_exact_ordered_subset_and_loose_photo_survive_reopen(self):
         self.assertEqual(self.rows(), [])
         revision = self.store.revision

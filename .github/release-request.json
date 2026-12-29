@@ -1,8 +1,11 @@
 {
   "schema": 1,
-  "id": "gallery-outfit-marks-2.9.89",
+  "id": "automatic-outfit-labels-2.9.90",
   "components": [
-    "standalone"
+    "standalone",
+    "runtime",
+    "workbench"
   ],
-  "publish": true
+  "publish": true,
+  "workbench_notes": "Includes the Library Companion update for automatic past outfit labels. Matching and saved Sets are unchanged."
 }

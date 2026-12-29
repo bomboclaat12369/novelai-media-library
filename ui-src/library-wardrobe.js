@@ -753,9 +753,7 @@ function wardrobe(doc,api) {
     .more{margin:10px auto;display:block}.empty{padding:16px;color:var(--muted)}
     footer{border-top:1px solid var(--line);background:#1e1d1a}
     #notice{font-size:13px;overflow-wrap:anywhere}
-    #pastOutfits{padding:0 20px 12px;gap:8px;font-size:12px}
-    #pastOutfits button{font-size:12px;padding:5px 9px}
-    #pastCount{color:var(--gold);flex:1;min-width:130px}
+    #pastCount{color:var(--gold)}
     #progress{accent-color:var(--gold);width:100%;height:5px;display:block;margin-top:4px}
     #zoom{max-width:97vw;max-height:97dvh;border:1px solid var(--line);border-radius:10px;padding:6px;background:#12110f;cursor:zoom-out}
     #zoom::backdrop{background:#000c}#zoom img{max-width:92vw;max-height:88dvh;object-fit:contain;display:block}#zoom small{display:block;text-align:center;padding:4px}
@@ -771,16 +769,9 @@ function wardrobe(doc,api) {
   <div class="queue">
     <header class="bar">
       <div class="grow"><h1>Outfit queue <small id="person"></small></h1>
-        <p>Save references locally. Nothing is generated or sent.</p></div>
+        <p>Save references locally. Nothing is generated or sent. <span id="pastCount" role="status"></span></p></div>
       <button id="refresh">Refresh</button><button id="exit" aria-label="Close outfit queue" title="Close">×</button>
     </header>
-    <div class="bar" id="pastOutfits">
-      <button id="showPast" disabled>Show past outfits</button>
-      <input type="file" accept=".json,application/json" id="pastFile" hidden>
-      <small>Choose a local JSON file. Gallery labels only, until you reload this tab.</small>
-      <span id="pastCount" role="status"></span>
-      <button id="clearPast" hidden>Clear past labels</button>
-    </div>
     <nav aria-label="Outfit status" id="states"></nav>
     <main id="work" data-detail="false">
       <aside>
@@ -844,25 +835,10 @@ function wardrobe(doc,api) {
   const photoUrl=(id,size)=>root.naiVersionMediaUrl(new URL('/api/media/'+encodeURIComponent(id)+'/'+size,location.href));
 
   const currentResult=row=>!row.stale&&(row.status==='review'||row.status==='completed');
-  let pastMarks=[];
-  async function readPast(file){
-    if(!file.size||file.size>1048576)throw Error();
-    const data=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(await file.arrayBuffer()));
-    if(data?.schema!=='outfit-marks-1'||Object.keys(data).length!==2||
-       !Array.isArray(data.items)||!data.items.length||data.items.length>4000)throw Error();
-    const validId=v=>typeof v==='string'&&/^[a-zA-Z0-9_-]{1,128}$/.test(v);
-    for(const item of data.items){
-      if(!validId(item?.character_id)||!validId(item.media_id)||Object.keys(item).length!==4||
-         typeof item.sha256!=='string'||!/^[a-f0-9]{64}$/.test(item.sha256)||
-         !['completed','study'].includes(item.kind))throw Error();
-      Object.freeze(item);
-    }
-    return Object.freeze(data.items);
-  }
-
   // Read-only gallery indicators. Only the latest selection has per-photo hashes.
   // Never attach a historical event using its media_ids alone.
-  function outfitFlags(lib,owner,items,held){
+  function outfitFlags(lib,owner,data,held){
+    const {items,past_outfits:pastMarks=[]}=data;
     const photos=new Map(),sets=new Map(),hidden=new Set(held.flatMap(g=>g.media_ids));
     const mark=(map,id,value)=>map.set(id,(map.get(id)||0)|value);
     for(const entry of items){
@@ -891,7 +867,7 @@ function wardrobe(doc,api) {
     // Local marks are display evidence only. Never merge them into sourceRows or a request.
     const matched=new Set();
     for(const item of pastMarks){
-      if(item.character_id!==owner||hidden.has(item.media_id))continue;
+      if(item.character_id!==owner||hidden.has(item.media_id)||!['completed','study'].includes(item.kind))continue;
       const m=root.naiFindMedia(item.media_id,lib);
       if(!available(m)||!m.stored_rel||m.id!==item.media_id||m.character_id!==owner||m.sha256!==item.sha256)continue;
       const groups=root.naiPhotoSets(m.id,lib);
@@ -958,7 +934,7 @@ function wardrobe(doc,api) {
     }
     function accept(s,data,held){
       if(!matches(s)||data.revision!==s.revision||data.previous_revision!==s.revision)return;
-      s.flags=outfitFlags(s.lib,s.owner,data.items,held);
+      s.flags=outfitFlags(s.lib,s.owner,data,held);
       repaint();
     }
     async function load(s){
@@ -966,8 +942,8 @@ function wardrobe(doc,api) {
         const data=await request('queue',{action:'list',character_id:s.owner});
         if(!matches(s)||data.revision!==s.revision)return;
         // The server already validates current results against the review list.
-        // Moved references and file labels also need the current holds.
-        const check=pastMarks.length||data.items.some(i=>i.stale&&(i.status==='review'||i.status==='completed'));
+        // Recheck holds separately only for moved queue references.
+        const check=data.items.some(i=>i.stale&&(i.status==='review'||i.status==='completed'));
         const held=check?(await root.naiOutfitRequest('/api/review-sets?character_id='+encodeURIComponent(s.owner))).sets:[];
         accept(s,data,held);
       }catch{/* A missing companion or failed read leaves the gallery unmarked. */}
@@ -991,21 +967,11 @@ function wardrobe(doc,api) {
     };
     person.addEventListener('change',sync);
     sync();
-    return {
-      update(lib,owner,data,held){
-        if(lib!==root.naiGetLibrary()||owner!==person.value||lib.revision!==data.revision)return;
-        state={owner,lib,revision:lib.revision,flags:outfitFlags(lib,owner,data.items,held)};
-        repaint();
-        return state.flags.count;
-      },
-      clearPast(){
-        // Clearing must work even if the queue is temporarily unreachable.
-        pastMarks=[];
-        if(!state?.flags)return;
-        for(const map of [state.flags.photos,state.flags.sets])
-          for(const [id,bits] of map)map.set(id,bits&15);
-        repaint();
-      }
+    return (lib,owner,data,held)=>{
+      if(lib!==root.naiGetLibrary()||owner!==person.value||lib.revision!==data.revision)return;
+      state={owner,lib,revision:lib.revision,flags:outfitFlags(lib,owner,data,held)};
+      repaint();
+      return state.flags.count;
     };
   }
   const gallery=galleryOutfits();
@@ -1037,42 +1003,6 @@ function wardrobe(doc,api) {
       el('notice').classList.toggle('warn',error);
     };
     el('person').textContent=person.name;
-    let snapshot;
-    function updatePast(){
-      el('clearPast').hidden=!pastMarks.length;
-      const count=snapshot&&gallery?.update(lib,owner,snapshot,heldSets);
-      el('pastCount').textContent=!pastMarks.length?'':count===undefined?'Refresh to check this profile.':
-        pastMarks.length+' loaded · '+count+' matching '+(count===1?'photo':'photos')+' here';
-    }
-    el('showPast').onclick=()=>el('pastFile').click();
-    el('pastFile').onchange=async()=>{
-      const file=el('pastFile').files[0],start=snapshot;
-      el('pastFile').value='';
-      if(!file||!start||busy||stale)return;
-      el('showPast').disabled=el('clearPast').disabled=true;
-      try{
-        const checked=await readPast(file);
-        if(!modal.open)return;
-        if(start!==snapshot||busy||stale||lib!==root.naiGetLibrary()||start.revision!==lib.revision||
-           root.getElementById('characterSelect').value!==owner){
-          el('pastCount').textContent='Profile changed. Refresh and choose the file again.';
-          return;
-        }
-        pastMarks=checked;
-        updatePast();
-      }catch{
-        el('pastCount').textContent='Cannot load file. Use outfit-marks-1 JSON (1–4,000 entries, up to 1 MiB).'+
-          (pastMarks.length?' Previous labels kept.':'');
-      }finally{
-        el('showPast').disabled=busy||stale;
-        el('clearPast').disabled=false;
-      }
-    };
-    el('clearPast').onclick=()=>{
-      gallery.clearPast();
-      el('clearPast').hidden=true;
-      el('pastCount').textContent='Past labels cleared.';
-    };
     const drafts=new Map(),photos=new Map();
     let sources=[],current,mode='pick',filter='',busy=false,stale=false,saving=false,listLimit=60;
     const compact=matchMedia('(max-width:720px)');
@@ -1379,6 +1309,7 @@ function wardrobe(doc,api) {
       const writing=body.action!=='list';
       const focus=current?.key||sourceKey(start.sid,start.ids?.[0]);
       const began=Date.now();
+      el('pastCount').textContent='';
       busy=true;saving=writing;
       const progress=()=>hint((writing?'Saving request':'Checking references')+' · '+Math.floor((Date.now()-began)/1000)+'s');
       const timer=setInterval(progress,1000);
@@ -1415,8 +1346,8 @@ function wardrobe(doc,api) {
         }
         stale=false;
         sourceRows(data.items,heldSets);
-        snapshot=data;
-        updatePast();
+        const past=gallery?.(lib,owner,data,heldSets);
+        el('pastCount').textContent=past?('Past outfits and studies · '+past+' '+(past===1?'photo':'photos')+' marked automatically'):'';
         current=sources.find(row=>row.key===focus);
         let message=writing?(body.action==='cancel'?'Request cancelled.':'Saved to the local queue.'):'';
         if(!writing&&start.ids?.length){
@@ -1446,8 +1377,6 @@ function wardrobe(doc,api) {
       }finally{
         clearInterval(timer);
         busy=saving=false;
-        el('showPast').disabled=stale||!gallery;
-        el('clearPast').hidden=!pastMarks.length;
         el('progress').hidden=true;
         el('work').inert=el('states').inert=stale;
         el('refresh').disabled=el('exit').disabled=false;

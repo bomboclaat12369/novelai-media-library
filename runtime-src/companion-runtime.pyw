@@ -9,6 +9,7 @@ import json
 import math
 import mimetypes
 import os
+import stat
 import queue
 import random
 import re
@@ -7086,6 +7087,64 @@ class LibraryStore:
                 or (receipt['variant'] != 'change' and any(r.get('variant') == receipt['variant'] for r in attempts))):
             raise ValueError('Check the outfit attempt and its preceding decision.')
 
+    def _past_outfits(self, owner, members, held):
+        """Optional display hints only. Never infer a request, approval or permission."""
+        def unique(pairs):
+            result = dict(pairs)
+            if len(result) != len(pairs):
+                raise ValueError('Duplicate field')
+            return result
+
+        try:
+            # Check the fixed parent chain before resolving anything through it.
+            path = self.root
+            for part in ('media', '.wardrobe', 'past-outfits.json'):
+                path = path / part
+                info = path.lstat()
+                if stat.S_ISLNK(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400:
+                    return []
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > 1048576:
+                return []
+            with self._wardrobe_file('past-outfits.json').open('rb') as stream:
+                if not os.path.samestat(info, os.fstat(stream.fileno())):
+                    return []
+                raw = stream.read(1048577)
+            if len(raw) != info.st_size:
+                return []
+            data = json.loads(raw.decode('utf-8-sig'), object_pairs_hook=unique)
+        except (OSError, ValueError, RuntimeError):
+            return []
+
+        if (not isinstance(data, dict) or set(data) != {'schema', 'store', 'items'}
+                or data['schema'] != 'outfit-marks-1'
+                or data['store'] != hashlib.sha256(self.data['_tracking_store'].encode()).hexdigest()
+                or not isinstance(data['items'], list) or len(data['items']) > 4000):
+            return []
+        active = {mid for g in self.data.get('sets', []) if g.get('character_id') == owner
+                  and g.get('kind', 'set') == 'set' and not g.get('in_purgatory') and not g.get('under_review')
+                  for mid in g.get('media_ids', [])}
+        matches = []
+        for row in data['items']:
+            if (not isinstance(row, dict) or set(row) != {'character_id', 'media_id', 'sha256', 'kind'}
+                    or not all(isinstance(row[k], str) and re.fullmatch('[a-zA-Z0-9_-]{1,128}', row[k])
+                               for k in ('character_id', 'media_id'))
+                    or not isinstance(row['sha256'], str) or not re.fullmatch('[a-f0-9]{64}', row['sha256'])
+                    or row['kind'] not in ('completed', 'study')):
+                return []
+            mid = row['media_id']
+            if row['character_id'] != owner or mid in held:
+                continue
+            m = self.media_item(mid)
+            if (not m or m.get('character_id') != owner or m.get('media_type') != 'image'
+                    or m.get('sha256') != row['sha256'] or not m.get('stored_rel')
+                    or (m.get('source') or {}).get('organizer_pending')
+                    or any(m.get(k) for k in ('in_review', 'in_purgatory', 'flagged_for_removal',
+                                               'reference_old', 'needs_replacement'))):
+                continue
+            if mid in active or (mid not in members and self._in_main(m)):
+                matches.append(row)
+        return matches
+
     @TrackingJournal.action('manual')
     def outfit_queue(self, body):
         """One current choice per Set or standalone photo. Keep every revision in the outbox."""
@@ -7128,7 +7187,8 @@ class LibraryStore:
                         item['status'] = next(s for s in ('review','working','revision','completed','blocked')
                                               if s in pair.values())
                     items.append(dict(item, history=history, stale=stale))
-                return dict(items=items, previous_revision=previous, revision=self.revision)
+                return dict(items=items, previous_revision=previous, revision=self.revision,
+                            past_outfits=self._past_outfits(owner, members, held))
 
             if action == 'list':
                 return result()
