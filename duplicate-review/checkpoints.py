@@ -208,7 +208,12 @@ class Checkpoints:
     def companion_preview(self,directory,m,probe=None):
         health=self.engine.library.request('/api/health')
         root=Path(health['library_root']).resolve()
-        if root!=Path(m['library_root']).resolve():raise ValueError('This checkpoint belongs to a different library folder.')
+        saved=Path(m['library_root'])
+        move=self.engine.source_move
+        history=move.roots.get('library',()) if move else ()
+        if saved in history:
+            saved=history[-1]
+        if root!=saved.resolve():raise ValueError('This checkpoint belongs to a different library folder.')
         installed=root/'backups'/('checkpoint-'+m['id']+'.zip')
         digest=m['hashes']['library-checkpoint.zip']
         if not installed.exists():verified_copy(directory/'library-checkpoint.zip',installed,digest)

@@ -81,7 +81,10 @@ def inventory(state, collections, sections, extra, library_fallback=None):
         add(Path(roaming)/'gallery-dl','Suite applications and data','Downloader configuration',optional=True)
     relocation=state/'source-relocation.json'
     if relocation.exists():
-        moved=read(relocation,{}).get('to')
+        record=read(relocation,{})
+        moved=record.get('to')
+        if record.get('schema')==2 and record.get('roots',{}).get('sources'):
+            moved=record['roots']['sources'][-1]
         add(moved,'Source folders','Migrated source collection')
     for row in extra:
         add(row['path'],row['area'],row.get('note') or 'Additional scan location',row.get('owner') or None)

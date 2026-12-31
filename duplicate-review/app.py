@@ -42,7 +42,7 @@ class WorkbenchHTTPServer(ThreadingHTTPServer):
     request_queue_size = 96
 
 
-def make_server(engine, port=0, token=None):
+def make_server(engine, port=0, token=None, *, update_state=None):
     token = token or secrets.token_urlsafe(32)
     html = (Path(__file__).parent / 'ui.html').read_text(encoding='utf-8')
     html = html.replace('__HISTORY_REVIEW__', (Path(__file__).parent / 'history-review.js').read_text(encoding='utf-8'))
@@ -66,7 +66,7 @@ def make_server(engine, port=0, token=None):
     from storage_report import StorageReport
     storage = StorageReport(engine, bulk)
     storage_html = (Path(__file__).parent / 'storage.html').read_text(encoding='utf-8')
-    updater = Updater(engine.state_dir, VERSION)
+    updater = Updater(update_state or engine.state_dir, VERSION)
     operation_lock = threading.RLock()
     download_preview_lock = threading.Lock()
     from download_pilot import DownloadPilot
@@ -809,6 +809,8 @@ def main():
     parser.add_argument('--no-browser', action='store_true')
     args = parser.parse_args()
     state = Path(args.state_dir) if args.state_dir else Path(os.environ.get('LOCALAPPDATA', Path.home()/'.local/share'))/'LocalDuplicateReview'
+    from source_relocation import locations
+    state, data_root = locations(state)
     state.mkdir(parents=True, exist_ok=True)
     # One app per data directory: prevents two windows moving the same files.
     lock = open(state/'app.lock', 'a+b')
@@ -831,8 +833,10 @@ def main():
             pass
         print('Media Workbench is already running. Use its existing window.')
         return
-    engine = Engine(state)
-    server = make_server(engine, args.port)
+    if locations(state)!=(state,data_root):
+        raise ValueError("Workbench data location changed while starting.")
+    engine = Engine(data_root)
+    server = make_server(engine, args.port, update_state=state)
     # One background check on launch; no periodic network traffic while idle.
     server.updater.start()
     url = f'http://127.0.0.1:{server.server_port}/organizer'

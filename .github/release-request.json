@@ -1,8 +1,9 @@
 {
   "schema": 1,
-  "id": "outfit-queue-refresh-2.9.97",
+  "id": "workbench-storage-history-2.0.189",
   "components": [
-    "standalone"
+    "workbench"
   ],
-  "publish": true
+  "publish": true,
+  "workbench_notes": "Workbench remembers earlier folder locations after a verified data move. Checkpoint recovery, Undo, library links and download history follow the new locations. Installing this update does not move any files."
 }
