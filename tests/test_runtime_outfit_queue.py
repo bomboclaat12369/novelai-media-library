@@ -432,6 +432,64 @@ class OutfitQueueTests(unittest.TestCase):
         self.rejected(self.stage_status(self.request(self.b, sid=self.sid), 'review'))
         self.assertEqual(self.rows(), [review])
 
+    def test_blocked_set_requeues_only_a_changed_design_and_preserves_history(self):
+        request = dict(self.request(self.c, self.a, sid=self.sid), instructions='Keep the hat')
+        first, = self.store.outfit_queue(request)['items']
+        working = self.record_status(first, 'working')
+        blocked = self.record_status(working, 'blocked')
+        before = json.loads(json.dumps(self.store.data['_outfit_queue']))
+        edit = dict(request, expected=blocked['version'])
+        for note in ('', '  \n', 'Keep the hat', ' KEEP   THE HAT  ', 'x'*1001):
+            self.rejected(dict(edit, instructions=note))
+        self.rejected(self.request(self.a, sid=self.sid, expected=blocked['version']))
+        revised = dict(edit, instructions='Replace the hat with a scarf')
+        item, = self.store.outfit_queue(revised)['items']
+        self.assertTrue(blocked['change_required'])
+        self.assertEqual((item['id'], item['version'], item['status']), (first['id'], 4, 'queued'))
+        self.assertEqual(item['history'][:-1], blocked['history'])
+        self.assertEqual(item['media_ids'], first['media_ids'])
+        self.assertEqual(item['instructions'], revised['instructions'])
+        self.rejected(revised)
+        self.rejected(self.stage_status(item, 'working'))
+        for note in ('', request['instructions']):
+            self.rejected(dict(edit, expected=4, instructions=note))
+        self.store = runtime['LibraryStore'](self.store.root)
+        self.assertEqual(self.rows(), [item])
+        self.assertTrue(all(self.store.data['_outfit_queue'][k] == v for k, v in before.items()))
+        self.assertNotIn(revised['instructions'], json.dumps(self.store.public_library()))
+        working = self.record_status(item, 'working', 'change')
+        self.rejected(dict(revised, expected=working['version'], instructions='Add a jacket'))
+        review = self.record_status(working, 'review', 'change')
+        self.assertEqual(review['instructions'], revised['instructions'])
+        self.assertEqual(review['history'][2]['status'], 'blocked')
+
+    def test_blocked_solo_requires_new_instructions_even_after_cancel_or_second_block(self):
+        request = self.request(self.loose)
+        item, = self.store.outfit_queue(request)['items']
+        blocked = self.record_status(item, 'blocked')
+        request.update(instructions='Add sleeves', expected=blocked['version'])
+        queued, = self.store.outfit_queue(request)['items']
+        cancelled, = self.store.outfit_queue(dict(action='cancel', character_id=self.owner,
+                                                   id=item['id'], expected=queued['version']))['items']
+        self.rejected(self.request(self.loose, expected=cancelled['version']))
+        queued, = self.store.outfit_queue(dict(request, expected=cancelled['version']))['items']
+        blocked = self.record_status(queued, 'blocked', 'change')
+        self.rejected(dict(request, expected=blocked['version']))
+        changed = dict(request, instructions='Wear a coat', expected=blocked['version'])
+        with patch.object(self.store, '_hash_file', return_value='f'*64):
+            self.rejected(changed)
+        current, = self.store.outfit_queue(changed)['items']
+        self.assertEqual(current['status'], 'queued')
+        self.assertEqual([e['status'] for e in current['history']].count('blocked'), 2)
+
+    def test_blocked_change_does_not_unlock_sibling_under_review(self):
+        queued, = self.store.outfit_queue(self.request(self.loose))['items']
+        blocked = self.record_status(queued, 'blocked')
+        review = self.record_status(blocked, 'review', 'A')
+        latest, = self.store.outfit_queue(self.stage_status(review, 'blocked', 'change'))['items']
+        self.assertEqual(latest['status'], 'review')
+        self.rejected(dict(self.request(self.loose, expected=latest['version']), instructions='Add sleeves'))
+
     def test_blocked_original_is_retained_when_studio_reports_variant_a(self):
         queued, = self.store.outfit_queue(self.request(self.loose))['items']
         self.rejected(self.stage_status(queued, 'review', 'A'))
@@ -444,5 +502,6 @@ class OutfitQueueTests(unittest.TestCase):
         self.assertEqual(other['status'], 'review')
         self.assertEqual(other['history'][-1]['status'], 'blocked')
         self.assertEqual(other['history'][-1]['variant'], 'B')
+        self.rejected(dict(self.request(self.loose, expected=other['version']), instructions='Add sleeves'))
         self.rejected(self.stage_status(other, 'review', 'B'))
         self.record_status(other, 'completed', 'A')

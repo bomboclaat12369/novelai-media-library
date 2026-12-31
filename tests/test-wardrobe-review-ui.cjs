@@ -309,7 +309,8 @@ async function instructionChecks(page,q){
    const request=JSON.parse(body);
    if(request.action!=='list'){
     writes.push(request);
-    saved.instructions=request.instructions;saved.version++;
+    saved.instructions=request.instructions;saved.version++;saved.status='queued';
+    saved.history.push({status:'queued',media_ids:request.media_ids,version:saved.version});
    }
    return Response.json({items:[saved],instructions_limit:1000,
     previous_revision:lib.revision,revision:request.action==='list'?lib.revision:lib.revision+'n'});
@@ -354,6 +355,34 @@ async function instructionChecks(page,q){
  await q('#refresh').click();await q('#progress').waitFor({state:'hidden'});
  assert.equal(await field.inputValue(),'Keep this');
  assert.ok(!await field.isEditable());
+ await page.evaluate(()=>{saved.status='blocked';saved.history.push({status:'blocked',media_ids:saved.media_ids})});
+ const refresh=async()=>{await q('#refresh').click();await q('#progress').waitFor({state:'hidden'})};
+ await refresh();
+ assert.ok(!await field.isEditable(),'Old Companion still locks blocked cards');
+ await page.evaluate(()=>{saved.change_required=true});
+ await refresh();
+ assert.ok(await field.isEditable(),'Change the instructions on a blocked card');
+ assert.ok(await q('#next').isDisabled());
+ for(const text of ['  ', ' KEEP   this ', '']){
+  await field.fill(text);assert.ok(await q('#next').isDisabled());
+ }
+ await field.fill('Use a long coat');
+ await q('#next').click();
+ assert.equal(await q('#next').textContent(),'Queue revision');
+ assert.equal(await page.evaluate(()=>writes.length),2);
+ await q('#next').click();
+ await q('#cancel').waitFor();
+ const change=await page.evaluate(()=>writes[2]);
+ assert.equal(change.expected,3);
+ assert.equal(change.instructions,'Use a long coat');
+ assert.deepEqual(change.media_ids,['right','left']);
+ await q('#exit').click();await open();
+ assert.equal(await field.inputValue(),change.instructions);
+ assert.match(await q('#past').textContent(),/Blocked/);
+ await field.fill('');
+ assert.ok(await q('#next').isDisabled());
+ await field.fill(change.instructions);
+ assert.equal(await page.evaluate(()=>writes.length),3);
  await q('#exit').click();
 }
 

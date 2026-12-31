@@ -1,10 +1,11 @@
 {
   "schema": 1,
-  "id": "companion-storage-locations-2.7.122",
+  "id": "outfit-revisions-2.9.98",
   "components": [
+    "standalone",
     "runtime",
     "workbench"
   ],
   "publish": true,
-  "workbench_notes": "The shared Companion follows a verified Library and Workbench move when opening a catalog and checking photo dates. Existing installations keep their current folders."
+  "workbench_notes": "The shared Companion lets you queue a revised outfit from a blocked request in Media Library. Describe the design change, review the selected photos and choose Queue revision. The previous attempt stays in History."
 }

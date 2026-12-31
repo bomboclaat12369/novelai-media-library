@@ -800,7 +800,7 @@ function wardrobe(doc,api) {
           <p id="problem" class="warn"></p>
           <p id="photoLimit" hidden>The editor fits four photos plus the model. Choose four to avoid a separate review.</p>
           <div id="notes" hidden>
-            <div class="bar"><label class="grow" for="instructions">Outfit instructions (optional)</label><span id="noteCount"></span></div>
+            <div class="bar"><label id="noteLabel" class="grow" for="instructions">Outfit instructions (optional)</label><span id="noteCount"></span></div>
             <textarea id="instructions" rows="2" dir="auto" placeholder="Don’t include the hat" aria-describedby="noteCount" autocomplete="off"></textarea>
           </div>
           <div class="bar" id="choose"><strong class="grow" id="picked"></strong><button id="all">Select all</button><button id="clear">Clear</button></div>
@@ -1084,7 +1084,8 @@ function wardrobe(doc,api) {
           const eligible=new Set(row.refs);
           row.stale=entry.stale||entry.media_ids.some(id=>!eligible.has(id)||entry.hashes[id]!==photos.get(id).sha256);
           if(!row.stale)row.saved=entry.media_ids;
-          row.locked ||= !['queued','revision'].includes(entry.status);
+          const canRevise=entry.status==='blocked'&&entry.change_required===true&&instructionLimit>0;
+          row.locked ||= !canRevise&&!['queued','revision'].includes(entry.status);
         }
       }
       sources=[...byKey.values()];
@@ -1185,6 +1186,7 @@ function wardrobe(doc,api) {
     const savedNote=row=>row.entry?.status==='cancelled'?'':row.entry?.instructions||'';
     const selected=()=>drafts.get(current.key)?.ids??baseline(current);
     const instructions=()=>drafts.get(current.key)?.instructions??savedNote(current);
+    const noteKey=text=>text.trim().toLowerCase().replace(/\s+/g,' ');
     const unchanged=()=>current.status==='queued'&&!current.stale&&!drafts.has(current.key);
     function remember(row,ids,instructions){
       drafts.set(row.key,{ids,instructions,id:row.entry?.id,version:row.entry?.version,
@@ -1220,6 +1222,11 @@ function wardrobe(doc,api) {
       const pick=mode==='pick',active=showing()&&!busy&&!stale;
       const enabled=active&&!current.locked;
       const field=el('instructions'),length=Array.from(field.value).length,over=length>instructionLimit;
+      const required=!!current?.entry?.change_required&&!current.locked;
+      const needsChange=required&&(!noteKey(field.value)||
+        (current.status==='blocked'&&noteKey(field.value)===noteKey(savedNote(current))));
+      field.required=required;
+      el('noteLabel').textContent=required?'Outfit changes (required)':'Outfit instructions (optional)';
       field.readOnly=!enabled;
       field.setAttribute('aria-invalid',String(over));
       el('noteCount').classList.toggle('warn',over);
@@ -1235,8 +1242,8 @@ function wardrobe(doc,api) {
       el('all').disabled=count===current.refs.length;
       el('picked').textContent=count+' of '+current.refs.length+' selected';
       el('next').textContent=pick?'Review selection':unchanged()?'Done':
-        current.status==='queued'?'Update queue':current.status==='revision'?'Queue revision':'Add to queue';
-      el('next').disabled=!count||over;
+        current.status==='queued'?'Update queue':current.status==='revision'||required?'Queue revision':'Add to queue';
+      el('next').disabled=!count||over||needsChange;
     }
     function paint(){
       if(current){
@@ -1294,7 +1301,8 @@ function wardrobe(doc,api) {
       const problem=el('problem');
       problem.textContent=row.stale?'The saved references changed or became unavailable. '+(row.locked?'The request cannot be edited.':'Select the current photos again.'):
         !count?'No eligible photos. Check the source and its reference flags in the Library.':
-        row.status==='blocked'?'Blocked requests cannot be resubmitted here.':
+        row.status==='blocked'?(row.locked?'Update Companion to request a changed outfit.':
+          'Describe what to change. You can keep the selected photos. The blocked attempt stays in History.'):
         row.status==='revision'?'Choose references for the next attempt.':'';
       problem.hidden=!problem.textContent;
       box.classList.toggle('large',large);
@@ -1373,6 +1381,7 @@ function wardrobe(doc,api) {
     }
     async function submit(body){
       const writing=body.action!=='list';
+      const revising=body.action==='queue'&&current?.status==='blocked';
       const focus=current?.key||sourceKey(start.sid,start.ids?.[0]);
       const began=Date.now();
       el('pastCount').textContent='';
@@ -1435,6 +1444,10 @@ function wardrobe(doc,api) {
         el('pastCount').textContent=past?('Past outfits and studies · '+past+' '+(past===1?'photo':'photos')+' marked automatically'):'';
         current=sources.find(row=>row.key===focus);
         let message=writing?(body.action==='cancel'?'Request cancelled.':'Saved to the local queue.'):'';
+        if(revising){
+          if(filter==='blocked')filter='';
+          message='Revision saved. The blocked attempt is still in History.';
+        }
         if(!writing&&start.ids?.length){
           const row=current;
           if(row&&!row.locked&&start.ids.every(id=>row.refs.includes(id))){

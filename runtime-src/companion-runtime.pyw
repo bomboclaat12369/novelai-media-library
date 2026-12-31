@@ -7695,17 +7695,20 @@ class LibraryStore:
 
             instruction_limit = 1000
 
+            def note_key(text):
+                return ' '.join(text.lower().split())
+
             def current_status(rows):
-                # A paired request may still have an active sibling. Use the displayed state for edits too.
-                if rows[-1].get('variant') not in ('A', 'B'):
+                # A block can arrive while a different design is still active. Use the
+                # latest status per attempt for both the displayed state and edit permission.
+                if rows[-1]['status'] != 'blocked' and rows[-1].get('variant') not in ('A', 'B'):
                     return rows[-1]['status']
-                pair = {}
+                latest = {}
                 for r in reversed(rows):
                     if r['status'] == 'queued':
                         break
-                    if r.get('variant') in ('A', 'B'):
-                        pair.setdefault(r['variant'], r['status'])
-                return next(s for s in ('review','working','revision','completed','blocked') if s in pair.values())
+                    latest.setdefault(r.get('attempt') or r.get('variant'), r['status'])
+                return next(s for s in ('review','working','revision','completed','blocked') if s in latest.values())
 
             def result():
                 items = []
@@ -7721,6 +7724,8 @@ class LibraryStore:
                     item = {k:latest[k] for k in ('id','version','status','updated_at','character_id',
                                                   'set_id','media_ids','hashes')}
                     item['status'] = current_status(rows)
+                    # Only an updated Companion can accept a design change after a block.
+                    item['change_required'] = any(r['status'] == 'blocked' for r in rows)
                     items.append(dict(item, history=history, stale=stale, instructions=latest.get('instructions','')))
                 return dict(items=items, instructions_limit=instruction_limit, previous_revision=previous, revision=self.revision,
                             past_outfits=self._past_outfits(owner, members, held))
@@ -7764,9 +7769,18 @@ class LibraryStore:
                 status = body['status']
                 evidence = {k:body.get(k) for k in ('variant','attempt','evidence','output','approval','completion')}
             elif old:
-                allowed = ('queued',) if action == 'cancel' else ('queued', 'revision', 'cancelled')
-                if current_status(versions[old['id']]) not in allowed:
+                rows = versions[old['id']]
+                allowed = ('queued',) if action == 'cancel' else ('queued', 'revision', 'cancelled', 'blocked')
+                if current_status(rows) not in allowed:
                     raise ValueError('This request is no longer editable. Check its status.')
+                # A revision is a new queue version. Keep the original attempt closed even
+                # after editing the new request, cancelling it, or changing its photo order.
+                if action == 'queue':
+                    blocked = {note_key(r.get('instructions', '')) for r in rows if r['status'] == 'blocked'}
+                    key = note_key(instructions)
+                    if blocked and (not key or key in blocked or
+                                    (old['status'] == 'cancelled' and 'instructions' not in body)):
+                        raise ValueError('Describe a different outfit in the instructions. This design was blocked.')
                 if status == old['status'] and instructions == prior and all(old[k] == v for k, v in choice.items()):
                     return result()
             ident = old['id'] if old else uuid.uuid4().hex
