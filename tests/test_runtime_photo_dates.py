@@ -1,10 +1,91 @@
 """Date provenance and eligibility, using disposable images and duplicate decisions."""
 import io
+import hashlib
+import json
+import os
+from pathlib import Path
+import tempfile
+import threading
 import unittest
+from unittest.mock import patch
 from PIL import Image
 import test_runtime_stability as fixtures
 
 runtime = fixtures.RUNTIME
+
+
+class RelocationTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name).resolve()
+        local = patch.dict(os.environ, LOCALAPPDATA=str(root))
+        local.start()
+        self.addCleanup(local.stop)
+        self.control = root/'LocalDuplicateReview'
+        self.old,self.lib,self.state = root/'old',root/'library',root/'data'
+        self.control.mkdir()
+        self.pointer = self.control/'source-relocation.json'
+        self.profile = self.state/'source-relocation.json'
+        self.raw = dict(schema=2,control=str(self.control),
+                        roots=dict(state=[str(self.control),str(self.state)],library=[str(self.old),str(self.lib)]))
+
+    def install(self):
+        for folder,names in [(self.state,('review','organizer','bulk-preparation')), (self.lib,('tracking',))]:
+            folder.mkdir()
+            for name in names:
+                (folder/(name+'.sqlite3')).touch()
+        (self.lib/'library.json').write_text('{}')
+        self.seal()
+
+    def seal(self):
+        self.profile.write_text(json.dumps(self.raw))
+        digest=hashlib.sha256(self.profile.read_bytes()).hexdigest()
+        self.pointer.write_text(json.dumps(dict(schema=2,data_root=str(self.state),profile_sha256=digest)))
+
+    def test_first_and_prior_moves(self):
+        resolve = runtime['local_store_locations']
+        for value in (None,{'schema':1},{'schema':2,'roots':{'sources':['a','b','c']}}):
+            if value:self.pointer.write_text(json.dumps(value))
+            self.assertEqual(resolve(self.old),(self.old,self.control))
+        self.install()
+        self.assertEqual(resolve(self.old),(self.lib,self.state))
+        self.assertEqual(resolve(self.lib),(self.lib,self.state))
+        self.assertEqual(resolve(self.old/'other'),(self.old/'other',self.state))
+        self.assertFalse(self.old.exists())
+        (self.control/'source-move-pending.json').touch()
+        self.assertRaises(ValueError,resolve,self.old)
+
+    def test_missing_or_changed_store_cannot_start_empty(self):
+        resolve = runtime['local_store_locations']
+        self.install()
+        self.profile.write_bytes(self.profile.read_bytes()+b' ')
+        self.assertRaises(ValueError,resolve,self.old)
+        self.raw['control']=str(self.lib)
+        self.seal()
+        self.assertRaises(ValueError,resolve,self.old)
+        self.raw['control']=str(self.control)
+        self.seal()
+        for path in [self.state/'review.sqlite3',self.lib/'tracking.sqlite3',self.lib/'library.json']:
+            path.unlink()
+            self.assertRaises(FileNotFoundError,resolve,self.old)
+            self.assertFalse(path.exists())
+            path.touch()
+        self.state.rename(self.state.with_name('offline'))
+        self.assertRaises(FileNotFoundError,resolve,self.old)
+        self.assertFalse(self.state.exists())
+
+    def test_photo_dates_send_active_state_to_evidence_reader(self):
+        self.install()
+        store=object.__new__(runtime['LibraryStore'])
+        store.root=self.lib
+        store.lock=threading.RLock()
+        store.data={'characters':[{'id':'generated'}]}
+        store.revision='current'
+        with patch.dict(store.photo_dates.__globals__,library_photo_dates=lambda data,owner,root,workspace:dict(locations=(root,workspace))):
+            self.assertEqual(store.photo_dates('generated')['locations'],(self.lib,self.state))
+            store.root=self.old
+            self.assertRaises(ValueError,store.photo_dates,'generated')
 
 
 class PhotoDateTests(unittest.TestCase):

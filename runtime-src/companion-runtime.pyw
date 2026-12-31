@@ -123,6 +123,65 @@ def organizer_set_change_iso(group):
     return None
 
 
+def local_store_locations(requested: Path) -> tuple[Path, Path]:
+    """Resolve an explicitly configured Workbench move before creating a catalog or reading history."""
+    control = Path(os.environ.get('LOCALAPPDATA') or Path.home()/'AppData/Local')/'LocalDuplicateReview'
+    marker = control/'source-relocation.json'
+    if os.path.lexists(control/'source-move-pending.json'):
+        raise ValueError('Finish the Workbench move before opening the Library.')
+    try:
+        marker.lstat()
+    except FileNotFoundError:
+        return requested, control
+
+    def plain(path, folder=False):
+        for item in (path, *path.parents):
+            info = item.lstat()
+            expected = stat.S_ISDIR if folder or item != path else stat.S_ISREG
+            if not expected(info.st_mode) or getattr(info,'st_file_attributes',0) & 0x400:
+                raise ValueError('Check the relocated folder and its contents.')
+
+    def location(value):
+        path = Path(value)
+        if (not path.is_absolute() or not path.name or '..' in path.parts
+                or os.name == 'nt' and (len(path.drive)!=2 or ':' in str(path)[2:])):
+            raise ValueError('Invalid relocation folder.')
+        return path
+
+    plain(marker)
+    pointer = json.loads(marker.read_bytes())
+    if pointer.get('schema') == 1:
+        return requested, control
+    if pointer.get('schema') != 2:
+        raise ValueError('Unrecognized Workbench storage settings.')
+    if 'data_root' not in pointer:
+        if set(pointer.get('roots', {})) != {'sources'}:
+            raise ValueError('Check the Workbench storage settings before opening the Library.')
+        return requested, control
+    state = location(pointer['data_root'])
+    plain(state, True)
+    if os.path.lexists(state/'source-move-pending.json'):
+        raise ValueError('Finish the Workbench move before opening the Library.')
+    profile = state/'source-relocation.json'
+    plain(profile)
+    raw = profile.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != pointer.get('profile_sha256'):
+        raise ValueError('Workbench locations have changed. Check the move before continuing.')
+    data = json.loads(raw)
+    chain = data['roots']['state']
+    if (data.get('schema') != 2 or location(data['control']) != control or state == control
+            or location(chain[0]) != control or location(chain[-1]) != state):
+        raise ValueError('Wrong Workbench location history.')
+    for name in ('bulk-preparation.sqlite3','organizer.sqlite3','review.sqlite3'):
+        plain(state/name)
+    libraries = [location(name) for name in data['roots'].get('library', [])]
+    if requested in libraries:
+        requested = libraries[-1]
+        for name in ('library.json','tracking.sqlite3'):
+            plain(requested/name)
+    return requested, state
+
+
 def default_library_root() -> Path:
     home = Path.home()
     docs = home / "Documents"
@@ -8016,7 +8075,9 @@ class LibraryStore:
             snapshot=copy.deepcopy({key:self.data[key] for key in
                 ('characters','media','rapid_queue','duplicate_cleanups','duplicate_replacements','_tracking_store')
                 if key in self.data})
-        workspace=Path(os.environ.get('LOCALAPPDATA') or Path.home()/'AppData/Local')/'LocalDuplicateReview'
+        active,workspace=local_store_locations(self.root)
+        if active != self.root:
+            raise ValueError('The Library has moved. Reopen it before checking dates.')
         result=library_photo_dates(snapshot,owner,self.root,workspace)
         with self.lock:
             if self.revision!=revision:raise ValueError('Library changed. Refresh photo dates.')
@@ -12657,7 +12718,8 @@ def main() -> None:
     parser.add_argument("--root", type=Path, default=default_library_root(), help="Override the media library folder")
     args = parser.parse_args()
 
-    store = LibraryStore(args.root.expanduser().resolve())
+    root,_ = local_store_locations(args.root.expanduser().absolute())
+    store = LibraryStore(root.resolve())
     try:
         server = MediaHTTPServer((HOST, PORT), store)
     except OSError as exc:
