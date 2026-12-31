@@ -1,11 +1,11 @@
 {
   "schema": 1,
-  "id": "outfit-revisions-2.9.98",
+  "id": "outfit-blocks-2.9.99",
   "components": [
     "standalone",
     "runtime",
     "workbench"
   ],
   "publish": true,
-  "workbench_notes": "The shared Companion lets you queue a revised outfit from a blocked request in Media Library. Describe the design change, review the selected photos and choose Queue revision. The previous attempt stays in History."
+  "workbench_notes": "In Media Library, open Outfit queue and choose Block history to see reference photos for earlier blocked attempts. Blocked now counts only current requests. The shared Companion keeps each profile’s local history separate."
 }

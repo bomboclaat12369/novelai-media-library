@@ -1,5 +1,5 @@
 {
-  "version": "2.7.123",
+  "version": "2.7.124",
   "source": "runtime-src/companion-runtime.pyw",
-  "release_build": 131
+  "release_build": 132
 }

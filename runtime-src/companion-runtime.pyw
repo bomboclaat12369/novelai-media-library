@@ -7617,8 +7617,26 @@ class LibraryStore:
                 or (receipt['variant'] != 'change' and any(r.get('variant') == receipt['variant'] for r in attempts))):
             raise ValueError('Check the outfit attempt and its preceding decision.')
 
-    def _past_outfits(self, owner, members, held):
-        """Optional display hints only. Never infer a request, approval or permission."""
+    def _wardrobe_bytes(self, name, limit):
+        # Only internal names. Never follow a link, or read a different file after checking it.
+        path = self.root
+        for part in ('media', '.wardrobe', name):
+            path = path / part
+            info = path.lstat()
+            if stat.S_ISLNK(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400:
+                raise ValueError('Invalid Wardrobe path')
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > limit:
+            raise ValueError('Invalid Wardrobe file')
+        with self._wardrobe_file(name).open('rb') as stream:
+            if not os.path.samestat(info, os.fstat(stream.fileno())):
+                raise ValueError('Wardrobe file moved')
+            raw = stream.read(limit + 1)
+        if len(raw) != info.st_size:
+            raise ValueError('Wardrobe file changed')
+        return raw
+
+    def _outfit_display_rows(self, name, schema):
+        """Optional display evidence only. Never infer a request, approval or permission."""
         def unique(pairs):
             result = dict(pairs)
             if len(result) != len(pairs):
@@ -7626,54 +7644,93 @@ class LibraryStore:
             return result
 
         try:
-            # Check the fixed parent chain before resolving anything through it.
-            path = self.root
-            for part in ('media', '.wardrobe', 'past-outfits.json'):
-                path = path / part
-                info = path.lstat()
-                if stat.S_ISLNK(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400:
-                    return []
-            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > 1048576:
-                return []
-            with self._wardrobe_file('past-outfits.json').open('rb') as stream:
-                if not os.path.samestat(info, os.fstat(stream.fileno())):
-                    return []
-                raw = stream.read(1048577)
-            if len(raw) != info.st_size:
-                return []
+            raw = self._wardrobe_bytes(name, 1048576)
             data = json.loads(raw.decode('utf-8-sig'), object_pairs_hook=unique)
         except (OSError, ValueError, RuntimeError):
             return []
 
         if (not isinstance(data, dict) or set(data) != {'schema', 'store', 'items'}
-                or data['schema'] != 'outfit-marks-1'
+                or data['schema'] != schema
                 or data['store'] != hashlib.sha256(self.data['_tracking_store'].encode()).hexdigest()
                 or not isinstance(data['items'], list) or len(data['items']) > 4000):
             return []
+        return data['items']
+
+    def _archived_blocks(self, owner):
+        # Older attempts can predate any queue entry. An independent archive PNG
+        # is display-only. A Library reference must still match its original ID and hash.
+        rows = self._outfit_display_rows('blocked-outfits.json', 'outfit-blocks-1')
+        result = []
+        for row in rows:
+            if (not isinstance(row, dict) or set(row) != {'character_id', 'title', 'stage', 'refs'}
+                    or not isinstance(row['character_id'], str) or not re.fullmatch('[a-zA-Z0-9_-]{1,128}', row['character_id'])
+                    or not isinstance(row['title'], str) or not 1 <= len(row['title']) <= 160
+                    or not row['title'].isprintable() or row['stage'] not in ('input', 'output', 'unknown')
+                    or not isinstance(row['refs'], list) or len(row['refs']) > 24):
+                return []
+            for ref in row['refs']:
+                if (not isinstance(ref, dict) or set(ref) not in ({'asset'}, {'media_id', 'sha256'})
+                        or not all(isinstance(v, str) for v in ref.values())
+                        or ('media_id' in ref and not re.fullmatch('[a-zA-Z0-9_-]{1,128}', ref['media_id']))
+                        or not re.fullmatch('[a-f0-9]{64}', ref.get('asset', ref.get('sha256')))):
+                    return []
+            if row['character_id'] == owner:
+                result.append(row)
+        return result
+
+    def blocked_outfit_preview(self, owner, digest):
+        with self.lock:
+            if not self.character(owner) or not any(ref.get('asset') == digest
+                    for row in self._archived_blocks(owner) for ref in row['refs']):
+                raise ValueError('Unknown archived reference')
+        raw = self._wardrobe_bytes('block-' + digest + '.png', 32 * 1024 * 1024)
+        if not raw.startswith(b'\x89PNG\r\n\x1a\n') or hashlib.sha256(raw).hexdigest() != digest:
+            raise ValueError('Archived reference changed')
+        return raw
+
+    def _outfit_history_check(self, owner, members, held):
         active = {mid for g in self.data.get('sets', []) if g.get('character_id') == owner
                   and g.get('kind', 'set') == 'set' and not g.get('in_purgatory') and not g.get('under_review')
                   for mid in g.get('media_ids', [])}
+
+        def visible(ref):
+            mid = ref['media_id']
+            m = self.media_item(mid)
+            return (mid not in held and m and m.get('character_id') == owner and m.get('media_type') == 'image'
+                    and m.get('sha256') == ref['sha256'] and m.get('stored_rel')
+                    and not (m.get('source') or {}).get('organizer_pending')
+                    and not any(m.get(k) for k in ('in_review', 'in_purgatory', 'flagged_for_removal',
+                                                 'reference_old', 'needs_replacement'))
+                    and (mid in active or (mid not in members and self._in_main(m))))
+        return visible
+
+    def _past_outfits(self, owner, visible):
+        rows = self._outfit_display_rows('past-outfits.json', 'outfit-marks-1')
         matches = []
-        for row in data['items']:
+        for row in rows:
             if (not isinstance(row, dict) or set(row) != {'character_id', 'media_id', 'sha256', 'kind'}
                     or not all(isinstance(row[k], str) and re.fullmatch('[a-zA-Z0-9_-]{1,128}', row[k])
                                for k in ('character_id', 'media_id'))
                     or not isinstance(row['sha256'], str) or not re.fullmatch('[a-f0-9]{64}', row['sha256'])
                     or row['kind'] not in ('completed', 'study')):
                 return []
-            mid = row['media_id']
-            if row['character_id'] != owner or mid in held:
-                continue
-            m = self.media_item(mid)
-            if (not m or m.get('character_id') != owner or m.get('media_type') != 'image'
-                    or m.get('sha256') != row['sha256'] or not m.get('stored_rel')
-                    or (m.get('source') or {}).get('organizer_pending')
-                    or any(m.get(k) for k in ('in_review', 'in_purgatory', 'flagged_for_removal',
-                                               'reference_old', 'needs_replacement'))):
-                continue
-            if mid in active or (mid not in members and self._in_main(m)):
+            if row['character_id'] == owner and visible(row):
                 matches.append(row)
         return matches
+
+    def _block_history(self, owner, versions, visible):
+        rows = self._archived_blocks(owner)
+        for entries in versions.values():
+            for event in entries:
+                if event['status'] == 'blocked':
+                    rows.append(dict(character_id=owner, request=event['id'], version=event['version'],
+                                     variant=event.get('variant'), at=event['updated_at'],
+                                     refs=[dict(media_id=mid, sha256=event['hashes'][mid]) for mid in event['media_ids']]))
+        for row in rows:
+            for i, ref in enumerate(row['refs']):
+                if 'asset' not in ref and not visible(ref):
+                    row['refs'][i] = None
+        return rows
 
     @TrackingJournal.action('manual')
     def outfit_queue(self, body):
@@ -7727,8 +7784,10 @@ class LibraryStore:
                     # Only an updated Companion can accept a design change after a block.
                     item['change_required'] = any(r['status'] == 'blocked' for r in rows)
                     items.append(dict(item, history=history, stale=stale, instructions=latest.get('instructions','')))
+                visible = self._outfit_history_check(owner, members, held)
                 return dict(items=items, instructions_limit=instruction_limit, previous_revision=previous, revision=self.revision,
-                            past_outfits=self._past_outfits(owner, members, held))
+                            past_outfits=self._past_outfits(owner, visible),
+                            block_history=self._block_history(owner, versions, visible))
 
             if action == 'list':
                 return result()
@@ -11927,6 +11986,24 @@ class MediaHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         try:
             path = urllib.parse.urlparse(self.path).path
+            block = re.fullmatch(r'/api/wardrobe/blocks/([a-zA-Z0-9_-]{1,128})/([0-9a-f]{64})', path)
+            if block:
+                if not self._wardrobe_origin():
+                    self._send_json(403, {'error':'Local Library only'})
+                    return
+                try:
+                    raw = self.store.blocked_outfit_preview(*block.groups())
+                except (OSError, ValueError, RuntimeError):
+                    self._send_json(404, {'error':'Archived reference unavailable'})
+                    return
+                self.send_response(200)
+                self.send_header('Content-Type', 'image/png')
+                self.send_header('Content-Length', str(len(raw)))
+                self.send_header('Cache-Control', 'no-store')
+                self.send_header('X-Content-Type-Options', 'nosniff')
+                self.end_headers()
+                self.wfile.write(raw)
+                return
             asset = re.fullmatch(r'/api/wardrobe/assets/([0-9a-f]{64})',path)
             if asset:
                 if not self._wardrobe_origin():

@@ -104,6 +104,7 @@ async function queueChecks(browser){
  const q=s=>page.locator('#naiOutfitDialog').locator(s);
  await q('#variants').waitFor();
  assert.ok(await q('#notes').isHidden(),'Older Companions cannot save instructions');
+ assert.ok(await q('#showBlocks').isHidden());
  assert.deepEqual(await q('#variants span').allTextContents(),
    ['Original · Blocked','Option A · Awaiting review','Option B · Blocked']);
  for(const status of ['working','completed','review']){
@@ -312,7 +313,7 @@ async function instructionChecks(page,q){
     saved.instructions=request.instructions;saved.version++;saved.status='queued';
     saved.history.push({status:'queued',media_ids:request.media_ids,version:saved.version});
    }
-   return Response.json({items:[saved],instructions_limit:1000,
+   return Response.json({items:[saved],instructions_limit:1000,block_history:window.blocks,
     previous_revision:lib.revision,revision:request.action==='list'?lib.revision:lib.revision+'n'});
   };
  });
@@ -379,6 +380,26 @@ async function instructionChecks(page,q){
  await q('#exit').click();await open();
  assert.equal(await field.inputValue(),change.instructions);
  assert.match(await q('#past').textContent(),/Blocked/);
+ await page.route('**/api/wardrobe/blocks/**',route=>route.fulfill({contentType:'image/svg+xml',
+  body:'<svg xmlns="http://www.w3.org/2000/svg" width="15" height="15"></svg>'}));
+ await page.evaluate(()=>{window.blocks=[
+  {character_id:'test',title:'Early <b>draft</b>',stage:'input',refs:[{asset:'a'.repeat(64)}]},
+  {character_id:'test',request:'s',version:3,variant:'original',refs:[null,{media_id:'left',sha256:'c'.repeat(64)}]},
+  {character_id:'other',title:'Private',refs:[]}
+ ]});
+ await refresh();
+ await field.fill('Unsaved sleeve changes');
+ assert.equal(await q('#showBlocks').textContent(),'Block history · 2');
+ await q('#showBlocks').click();
+ assert.equal(await q('#blockedList article').count(),2);
+ assert.match(await q('#blockedList').textContent(),/Early <b>draft<\/b>/);
+ assert.match(await q('#blockedList').textContent(),/Queue v3 · original · Now queued/);
+ assert.equal(await q('#blockedList small').count(),2);
+ await q('#blockedList .tile').click();
+ await q('#zoom').waitFor();
+ await page.keyboard.press('Escape');
+ await q('#backToQueue').click();
+ assert.equal(await field.inputValue(),'Unsaved sleeve changes');
  await field.fill('');
  assert.ok(await q('#next').isDisabled());
  await field.fill(change.instructions);

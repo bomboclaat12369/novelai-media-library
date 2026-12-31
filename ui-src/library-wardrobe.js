@@ -759,6 +759,16 @@ function wardrobe(doc,api) {
     footer{border-top:1px solid var(--line);background:#1e1d1a}
     #notice{font-size:13px;overflow-wrap:anywhere}
     #pastCount{color:var(--gold)}
+    #blocks{width:min(1100px,94vw);max-width:96vw;max-height:90dvh;color:var(--ink);background:#151412;
+      border:1px solid var(--line);border-radius:12px;padding:0;overscroll-behavior:contain}
+    #blocks::backdrop{background:#060503dc}
+    #blocks header{position:sticky;top:0;z-index:1;background:#24211c;border-bottom:1px solid var(--line)}
+    #blockedList{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(295px,100%),1fr));gap:12px;padding:14px}
+    #blockedList article{min-width:0;padding:12px;background:#211f1b;border-radius:10px;overflow-wrap:anywhere}
+    #blockedList .refs{display:grid;gap:6px;grid-template-columns:repeat(auto-fit,minmax(min(110px,100%),1fr));margin-top:10px}
+    #blockedList .tile{cursor:zoom-in}
+    #blockedList .tile img{height:clamp(150px,24vh,320px);aspect-ratio:auto}
+    #showBlocks{color:var(--gold)}
     #progress{accent-color:var(--gold);width:100%;height:5px;display:block;margin-top:4px}
     #zoom{max-width:97vw;max-height:97dvh;border:1px solid var(--line);border-radius:10px;padding:6px;background:#12110f;cursor:zoom-out}
     #zoom::backdrop{background:#000c}#zoom img{max-width:92vw;max-height:88dvh;object-fit:contain;display:block}#zoom small{display:block;text-align:center;padding:4px}
@@ -775,6 +785,7 @@ function wardrobe(doc,api) {
     <header class="bar">
       <div class="grow"><h1>Outfit queue <small id="person"></small></h1>
         <p>Save references locally. Nothing is generated or sent. <span id="pastCount" role="status"></span></p></div>
+      <button id="showBlocks" hidden>Block history</button>
       <button id="refresh">Refresh</button><button id="exit" aria-label="Close outfit queue" title="Close">×</button>
     </header>
     <nav aria-label="Outfit status" id="states"></nav>
@@ -785,7 +796,7 @@ function wardrobe(doc,api) {
           <select id="kind" aria-label="Source"><option value="">All sources</option><option value="set">Sets</option><option value="solo">Solo photos</option></select>
           <select id="attempt" aria-label="Attempts">
             <option value="">All attempts</option><option value="new">Never queued</option><option value="prior">Previously queued</option>
-            <option value="result">Current result</option><option value="blocked">Ever blocked</option><option value="changed">Source changed</option>
+            <option value="result">Current result</option><option value="blocked">Ever blocked in queue</option><option value="changed">Source changed</option>
           </select>
           <small id="summary"></small>
         </div>
@@ -814,6 +825,12 @@ function wardrobe(doc,api) {
       <button id="edit" hidden>Edit selection</button>
       <button id="next" class="primary" hidden>Review selection</button>
     </footer>
+    <dialog id="blocks" aria-labelledby="blockedTitle">
+      <header class="bar"><div class="grow"><h2 id="blockedTitle"></h2>
+        <p>Each card is one blocked attempt. These are the references. No image came back. Later versions may have succeeded.</p></div>
+        <button id="backToQueue">Back to queue</button></header>
+      <div id="blockedList"></div>
+    </dialog>
     <dialog id="zoom" aria-label="Full photo"><img alt=""><small>Click to close</small></dialog>
   </div>`;
   // A single solo is its own request. Never infer a Set from a matching name.
@@ -1037,13 +1054,65 @@ function wardrobe(doc,api) {
     modal.addEventListener('keydown',e=>e.stopPropagation());
     window.addEventListener('beforeunload',warn);
     compact.addEventListener('change',actions);
-    function zoom(mid){
+    function zoom(mid,archive){
       const box=el('zoom'),img=box.querySelector('img');
-      img.alt=photos.get(mid).original_name||'Reference photo';
-      img.src=photoUrl(mid,'original');
+      img.alt=photos.get(mid)?.original_name||'Archived reference';
+      img.src=archive||photoUrl(mid,'original');
       box.onclick=()=>box.close();
       box.onclose=()=>img.removeAttribute('src');
       box.showModal();
+    }
+    const blocks=el('blocks'),blockList=el('blockedList');
+    el('backToQueue').onclick=()=>blocks.close();
+    blocks.onclose=()=>blockList.replaceChildren();
+    function blockHistory(records){
+      const button=el('showBlocks');
+      button.hidden=!Array.isArray(records);
+      if(button.hidden)return;
+      const rows=records.filter(r=>r.character_id===owner);
+      button.textContent='Block history · '+rows.length;
+      button.onclick=()=>{
+        if(stale||busy||!sameLibrary())return;
+        const requests=new Map(sources.filter(s=>s.entry).map(s=>[s.entry.id,s]));
+        const eligible=new Set(sources.flatMap(s=>s.refs));
+        el('blockedTitle').textContent=person.name+' · '+rows.length+' blocked '+(rows.length===1?'attempt':'attempts');
+        blockList.replaceChildren();
+        if(!rows.length)blockList.append(make('p','No blocks recorded for this profile.'));
+        for(const row of rows){
+          const source=requests.get(row.request);
+          const card=make('article'),refs=make('div','','refs');
+          const stage={input:'Input',output:'Output'}[row.stage];
+          const caption=source?['Queue v'+row.version,row.variant,'Now '+(states[source.status]||'unavailable').toLowerCase()]:
+            ['Studio archive',stage];
+          card.append(make('strong',source?.title||row.title||'Outfit request'),make('p',caption.filter(Boolean).join(' · ')),refs);
+          row.refs.forEach((ref,index)=>{
+            const mid=ref?.media_id,archive=/^[a-f0-9]{64}$/.test(ref?.asset)?
+              '/api/wardrobe/blocks/'+encodeURIComponent(owner)+'/'+ref.asset:null;
+            const missing=make('small','Reference '+(index+1)+' unavailable');
+            if(!archive&&(!eligible.has(mid)||photos.get(mid)?.sha256!==ref?.sha256)){
+              refs.append(missing);return;
+            }
+            const tile=make('button','','tile'),image=make('img');
+            image.alt='Reference '+(index+1);
+            image.loading='lazy';image.decoding='async';
+            image.onerror=()=>tile.replaceWith(missing);
+            image.src=archive||photoUrl(mid,'thumb');
+            tile.append(image);
+            tile.onclick=()=>{if(sameLibrary())zoom(mid,archive)};
+            refs.append(tile);
+          });
+          if(!row.refs.length)refs.append(make('small','No reference saved.'));
+          blockList.append(card);
+        }
+        blocks.showModal();
+        blocks.scrollTop=0;
+      };
+      function sameLibrary(){
+        if(root.getElementById('characterSelect').value===owner&&lib===root.naiGetLibrary()&&shownRevision===lib.revision)return true;
+        if(blocks.open)blocks.close();
+        hint('The Library changed. Refresh the queue.',true);
+        return false;
+      }
     }
     function sourceRows(items,held) {
       const byKey=new Map(),heldIds=new Set(held.flatMap(g=>g.media_ids)),members=new Set(heldIds);
@@ -1117,7 +1186,7 @@ function wardrobe(doc,api) {
       el('states').replaceChildren();
       for(const [key,text] of Object.entries({'':'All',...states,unavailable:'Unavailable'})){
         if(key==='cancelled'||(key==='unavailable'&&!sources.some(s=>s.status===key)))continue;
-        const tab=make('button',text);
+        const tab=make('button',key==='blocked'?'Blocked now':text);
         tab.dataset.status=key;
         tab.append(make('b',counts.get(key)||0));
         tab.onclick=()=>{filter=key;refilter()};
@@ -1438,6 +1507,7 @@ function wardrobe(doc,api) {
         instructionLimit=data.instructions_limit||0;
         stale=false;
         sourceRows(data.items,heldSets);
+        blockHistory(data.block_history);
         checkDrafts();
         if(body.action==='queue'&&!sources.some(row=>row.key===focus&&!row.stale))throw Error(unverified);
         const past=gallery?.(lib,owner,data,heldSets);
@@ -1477,6 +1547,7 @@ function wardrobe(doc,api) {
         busy=saving=false;
         el('progress').hidden=true;
         el('work').inert=el('states').inert=stale;
+        el('showBlocks').disabled=stale;
         el('refresh').disabled=el('exit').disabled=false;
         actions();
       }

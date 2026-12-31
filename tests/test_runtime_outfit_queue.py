@@ -62,6 +62,49 @@ class OutfitQueueTests(unittest.TestCase):
     def past(self):
         return self.store.outfit_queue(dict(action='list', character_id=self.owner))['past_outfits']
 
+    def test_block_history_across_sources_and_versions(self):
+        def history(owner=self.owner):
+            return self.store.outfit_queue(dict(action='list', character_id=owner))['block_history']
+
+        other = self.store.add_character('Second')['id']
+        queued, = self.store.outfit_queue(self.request(self.b, self.a, sid=self.sid))['items']
+        blocked = self.record_status(queued, 'blocked')
+        self.store.outfit_queue(dict(self.request(self.c, sid=self.sid, expected=blocked['version']),
+                                    instructions='Add a jacket'))
+        before = self.store.db_path.read_bytes(), self.store.revision, self.store.tracking.export()
+        doc = self.past_document()
+        photo = dict(media_id=self.a, sha256=self.hashes[self.a])
+        raw = b'\x89PNG\r\n\x1a\nfixture'
+        digest = hashlib.sha256(raw).hexdigest()
+        entry = dict(character_id=self.owner, title='Older study', stage='input', refs=[photo, dict(asset=digest)])
+        doc.update(schema='outfit-blocks-1', items=[entry])
+        path = self.past_file().with_name('blocked-outfits.json')
+        path.write_text(json.dumps(doc), encoding='utf-8')
+        asset = path.with_name('block-' + digest + '.png')
+        asset.write_bytes(raw)
+        old, live = history()
+        self.assertEqual(old, entry)
+        self.assertEqual([ref['media_id'] for ref in live['refs']], [self.b, self.a])
+        self.assertEqual(live['version'], blocked['version'])
+        self.assertEqual(history(other), [])
+        self.assertEqual(self.store.blocked_outfit_preview(self.owner, digest), raw)
+        with self.assertRaises(ValueError):
+            self.store.blocked_outfit_preview(other, digest)
+        asset.write_bytes(raw + b'!')
+        with self.assertRaises(ValueError):
+            self.store.blocked_outfit_preview(self.owner, digest)
+        asset.write_bytes(raw)
+        for bad in [dict(doc, store='0'*64), dict(doc, items=[dict(entry, refs=[dict(asset='../escape')])])]:
+            path.write_text(json.dumps(bad), encoding='utf-8')
+            self.assertEqual(history(), [live])
+            with self.assertRaises(ValueError):
+                self.store.blocked_outfit_preview(self.owner, digest)
+        self.assertEqual(before, (self.store.db_path.read_bytes(), self.store.revision, self.store.tracking.export()))
+        path.write_text(json.dumps(doc), encoding='utf-8')
+        self.store.set_needs_replacement(self.a, True)
+        self.assertIsNone(history()[0]['refs'][0])
+        self.assertIsNone(history()[1]['refs'][1])
+
     def test_past_outfits_separate_owner_bound_read_only_and_reopen(self):
         other = self.store.add_character('Second')['id']
         mid = self.photo(other, 7)
