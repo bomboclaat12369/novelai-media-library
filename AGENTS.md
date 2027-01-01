@@ -28,6 +28,20 @@
   Keep unknown facts unknown, version derivations, and carry evidence through
   export/transfer/restore. Do not add routine UI clutter or click telemetry.
 
+## Coordinating work
+
+- Keep discussion and decisions with the coordinator. Prefer the existing
+  specialist for hands-on work. Keep it here when that avoids a second
+  investigation or requires coordinating a shared change. Preserve useful
+  context. Chat length alone is no reason to switch.
+- Give one owner the change and one owner the integration check. They may be
+  the same person. Record the latest decision, remaining limits and next
+  action once. Link to the owner's evidence instead of copying every trial.
+- During coordinated runs, wait for assigned workers together when possible.
+  Check changed results, blockers and suspected stalls. Recheck live state at
+  milestones and before reporting. Keep the coordinator out of its own wait
+  list. Preserve required usage checks, approvals, deadlines and stop rules.
+
 ## Troubleshooting and project skills
 
 Investigate likely causes before asking the user to troubleshoot. Locate the
